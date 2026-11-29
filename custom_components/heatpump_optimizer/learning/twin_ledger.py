@@ -1016,12 +1016,19 @@ class TwinLedger:
 
     # -- today so far ------------------------------------------------------
 
-    def today(self, now: datetime, base_model: Any = None, watts: Watts | None = None) -> dict | None:
+    def today(
+        self,
+        now: datetime,
+        base_model: Any = None,
+        watts: Watts | None = None,
+        ref_heat: float = DEFAULT_REFERENCE_HEAT_F,
+        ref_cool: float = DEFAULT_REFERENCE_COOL_F,
+    ) -> dict | None:
         """Arms on the partial day from yesterday's end temperatures (cached per hour)."""
         if self._open is None:
             return None
         local = now.astimezone(self.tz)
-        key = local.strftime("%Y-%m-%dT%H")
+        key = f"{local.strftime('%Y-%m-%dT%H')}/{ref_heat}/{ref_cool}"
         if self._today_cache and self._today_cache[0] == key:
             return self._today_cache[1]
         elapsed = int((now - self._open.start).total_seconds() // 3600)
@@ -1034,8 +1041,8 @@ class TwinLedger:
             prev,
             base_model,
             watts or Watts(3500.0, 3500.0, 10000.0),
-            DEFAULT_REFERENCE_HEAT_F,
-            DEFAULT_REFERENCE_COOL_F,
+            ref_heat,
+            ref_cool,
             None,
             build_typical_schedule(self.inputs.values(), partial.date, self.tz),
             None,
@@ -1184,7 +1191,9 @@ class TwinLedger:
 
         aux = self.aux_stats(now.astimezone(self.tz).date().isoformat())
         today_out = None
-        today_sim = self.today(now, base_model, watts) if base_model is not None or self.fit.dates else None
+        today_sim = (
+            self.today(now, base_model, watts, ref_heat, ref_cool) if base_model is not None or self.fit.dates else None
+        )
         if today_sim is not None:
             rec = today_sim["record"]
             gc = _gain_clamped(acc["gain"])

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.5
+
+### Fixed
+
+- **Twin "today" ignored the reference setting.** Today's "Holding the reference" figure was always simulated at 72°F, while the label showed the configured reference. It now uses the configured temperature.
+
 ## 0.5.4
 
 ### Fixed

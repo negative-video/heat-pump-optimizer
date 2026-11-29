@@ -75,3 +75,30 @@ class TestStartupResimulation:
         assert stub.twin_ledger.arm_stats().get("reference") is None
         # Imported days never enter the savings window
         assert stub.twin_ledger.arm_stats()["plan"]["days"] == 29
+
+
+class TestTodayReference:
+    def test_today_uses_configured_reference(self):
+        from datetime import UTC, datetime, timedelta
+
+        led = TwinLedger("UTC", 40.0, -80.0)
+        days = _synthetic_inputs(45)
+        led.fit.add_days(days[:30])
+        for d in days[30:45]:
+            led.close_day(d, rated_heat=3000, rated_cool=3000)
+        now = datetime.fromisoformat(days[-1].date).replace(tzinfo=UTC) + timedelta(days=1)
+        for i in range(120):
+            led.record_cycle(
+                now + timedelta(minutes=5 * i),
+                indoor_temp=62.0,
+                outdoor_temp=30.0,
+                hvac_mode="heat",
+                target_temp=62.0,
+                hvac_action="heating" if i % 3 == 0 else "idle",
+            )
+        at = now + timedelta(hours=9)
+        warm = led.today(at, ref_heat=72.0)["record"]["arms"]["reference"]["heat_h"]
+        cool = led.today(at, ref_heat=65.0)["record"]["arms"]["reference"]["heat_h"]
+        assert cool < warm
+        labels = {a["key"]: a for a in led.payload(at, ref_heat=65.0)["today"]["arms"]}
+        assert labels["reference"]["label"] == "Holding 65 F"
