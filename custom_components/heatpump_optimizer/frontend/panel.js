@@ -2694,7 +2694,8 @@ function dvMonths(days, W) {
     parts.push(`<line x1="${ML}" x2="${W - MR}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" class="${v === 0 ? "dv-axis" : "dv-grid"}"/>`);
     parts.push(`<text x="${ML - 6}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end">${v}</text>`);
   }
-  const bw = Math.min(40, (x(1) - x(0)) * 0.62);
+  const slot = x(1) - x(0);
+  const bw = Math.min(40, slot * 0.62);
   keys.forEach((k, i) => {
     const m = by[k];
     const cx = x(i + 0.5);
@@ -2709,14 +2710,21 @@ function dvMonths(days, W) {
     }
     parts.push(`<text x="${cx.toFixed(1)}" y="${(y(base) - 5).toFixed(1)}" text-anchor="middle">${base.toFixed(0)}</text>`);
     const mo = Number(k.slice(5, 7)) - 1;
-    parts.push(`<text x="${cx.toFixed(1)}" y="${top + h + 14}" text-anchor="middle"${mo === 0 ? ' class="dv-strong"' : ""}>${DV_MONTH[mo]}${mo === 0 || i === 0 ? " " + k.slice(2, 4) : ""}</text>`);
+    // "Nov 25" beside "Dec" ran together, so the year sits on its own line
+    // under the first column and each January. Narrow columns label every
+    // other month, counted back from the newest.
+    const yearRow = mo === 0 || i === 0;
+    if (yearRow || slot >= 28 || (keys.length - 1 - i) % 2 === 0) {
+      parts.push(`<text x="${cx.toFixed(1)}" y="${top + h + 14}" text-anchor="middle"${mo === 0 ? ' class="dv-strong"' : ""}>${DV_MONTH[mo]}</text>`);
+    }
+    if (yearRow) parts.push(`<text x="${cx.toFixed(1)}" y="${top + h + 27}" text-anchor="middle"${mo === 0 ? ' class="dv-strong"' : ""}>${k.slice(0, 4)}</text>`);
   });
   return (
     dvLegend([
       ["k-heat k-box", "Heating"],
       ["k-aux k-box", "Aux"],
       ["k-cool k-box", "Cooling"],
-    ]) + `<svg class="dv-svg" width="${W}" height="${top + h + 22}" viewBox="0 0 ${W} ${top + h + 22}" role="img" aria-label="Runtime hours by month">${parts.join("")}</svg>`
+    ]) + `<svg class="dv-svg" width="${W}" height="${top + h + 34}" viewBox="0 0 ${W} ${top + h + 34}" role="img" aria-label="Runtime hours by month">${parts.join("")}</svg>`
   );
 }
 
@@ -2884,6 +2892,16 @@ function dvTwinStrip(tw) {
   return `<section class="card dv-stats">${refCell}${effCell}${degCell}${accCell}</section>`;
 }
 
+/**
+ * Date labels under a daily chart: the first day and each month start, as
+ * [x, text] pairs. The first day is dropped when it sits too close to the
+ * month start after it ("Sep 30" used to print on top of "Oct 1").
+ */
+function dvDayLabels(labels, y) {
+  const kept = labels.length > 1 && labels[1][0] - labels[0][0] < 52 ? labels.slice(1) : labels;
+  return kept.map(([cx, text]) => `<text x="${cx.toFixed(1)}" y="${y}" text-anchor="middle">${text}</text>`).join("");
+}
+
 function dvTwinDaily(daily, W) {
   const rows = (daily || []).slice(-60);
   if (rows.length < 2) return dvEmpty(`${rows.length} days logged. Needs 2.`);
@@ -2902,6 +2920,7 @@ function dvTwinDaily(daily, W) {
   parts.push(`<text x="0" y="10">kWh</text>`);
   const bw = Math.max(2, (x(1) - x(0)) * 0.7);
   const line = [];
+  const labels = [];
   rows.forEach((r, i) => {
     const cx = x(i + 0.5);
     const yv = y(r.actual || 0);
@@ -2913,8 +2932,9 @@ function dvTwinDaily(daily, W) {
       line.length = 0;
     }
     const d = new Date(r.d + "T12:00:00");
-    if (d.getDate() === 1 || i === 0) parts.push(`<text x="${cx.toFixed(1)}" y="${top + h + 14}" text-anchor="middle">${DV_MONTH[d.getMonth()]} ${d.getDate()}</text>`);
+    if (d.getDate() === 1 || i === 0) labels.push([cx, `${DV_MONTH[d.getMonth()]} ${d.getDate()}`]);
   });
+  parts.push(dvDayLabels(labels, top + h + 14));
   if (line.length) parts.push(`<path d="${dvPath(line)}" class="dv-line dv-indoor"/>`);
   return (
     dvLegend([
@@ -3027,6 +3047,7 @@ function dvAuxDays(aux, W) {
   }
   parts.push(`<text x="0" y="10">h</text>`);
   const bw = Math.max(2, (x(1) - x(0)) * 0.7);
+  const labels = [];
   days.forEach((d, i) => {
     const cx = x(i + 0.5);
     let base = 0;
@@ -3039,8 +3060,9 @@ function dvAuxDays(aux, W) {
       base += v;
     }
     const dt = new Date(d.d + "T12:00:00");
-    if (i === 0 || dt.getDate() === 1) parts.push(`<text x="${cx.toFixed(1)}" y="${top + h + 14}" text-anchor="middle">${DV_MONTH[dt.getMonth()]} ${dt.getDate()}</text>`);
+    if (i === 0 || dt.getDate() === 1) labels.push([cx, `${DV_MONTH[dt.getMonth()]} ${dt.getDate()}`]);
   });
+  parts.push(dvDayLabels(labels, top + h + 14));
   const c = win.classes || {};
   const kwh = win.kwh || {};
   const label = aux.kwh_label === "assumed" ? " (assumed watts)" : "";

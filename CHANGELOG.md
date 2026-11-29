@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Overlapping chart labels.** Runtime by month printed the year beside the month, so "Nov 25" ran into "Dec"; the year now sits on its own line. The Twin daily and aux heat charts no longer print the first day's date on top of the next month start.
+
 ### Changed
 
 - **New installs start in monitor-only mode.** Setup now defaults to watching and learning without touching the thermostat. Existing installs keep their current mode.
@@ -9,6 +13,7 @@
 - **Money figures use Home Assistant's currency.** The dashboard no longer hardcodes "$".
 - **Device manufacturer** now reads "negative-video" instead of a personal name.
 - **Monitor-only help text** no longer mentions the removed EKF and says that a mode change needs a reload.
+- **Shorter README.** The front page is now a short introduction with screenshots. Configuration, entities, services, FAQ and math moved to `docs/`. The deprecated LP optimizer section was dropped.
 
 ## 0.5.6
 
