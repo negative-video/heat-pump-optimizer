@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4
+
+### Fixed
+
+- **Changing the twin's reference temperature left old days at the old one.** The re-simulation the twin spec calls for was never wired up, so after changing the reference, stored days kept the old figure and the savings mixed two yardsticks. On startup or reload, stored days are now re-run at the configured reference. Days whose inputs are gone (older than 60 days, and imported history) are flagged and left out of the savings figures.
+- **Now chart: forecast lines started before "now".** The indoor and outdoor forecast lines and the error fan began at the forecast hour before the current time, so they overlapped the past. They now start exactly at "now".
+
 ## 0.5.3
 
 ### Fixed

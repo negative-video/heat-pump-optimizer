@@ -1981,6 +1981,22 @@ function dvP90(dash) {
   };
 }
 
+// Drop [t, v] points before t0; when a point straddles t0, start the line
+// exactly at t0 by interpolating between the two points around it.
+function dvFrom(pts, t0) {
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const [t, v] = pts[i];
+    if (t < t0) continue;
+    if (!out.length && i > 0 && t > t0) {
+      const [tp, vp] = pts[i - 1];
+      out.push([t0, vp + ((v - vp) * (t0 - tp)) / (t - tp)]);
+    }
+    out.push([t, v]);
+  }
+  return out;
+}
+
 function dvTimeline(states, retro, dash, W) {
   const sched = findEntity(states, "schedule");
   const a = (sched && sched.attributes) || {};
@@ -2042,6 +2058,9 @@ function dvTimeline(states, retro, dash, W) {
   const parts = [];
   const xNow = x(now);
   const right = W - MR;
+  // Forecast lines start at now, not at the forecast hour before it
+  const fcInT = dvFrom(fc.filter((p) => p.in != null).map((p) => [p.t, p.in]), now);
+  const fcOutT = dvFrom(fc.filter((p) => p.out != null).map((p) => [p.t, p.out]), now);
 
   // Future shading, grids, ticks
   for (const P of [P1, P2, P3]) {
@@ -2083,10 +2102,9 @@ function dvTimeline(states, retro, dash, W) {
       parts.push(`<path d="${d}" class="dv-band"/>`);
     }
     const p90 = dvP90(dash);
-    const pts = fc.filter((p) => p.in != null && p.t >= now - DV_HOUR);
-    if (p90 && pts.length > 1) {
-      const up = pts.map((p) => [x(p.t), clampY(p.in + p90(Math.max(0, (p.t - now) / DV_HOUR)))]);
-      const dn = pts.map((p) => [x(p.t), clampY(p.in - p90(Math.max(0, (p.t - now) / DV_HOUR)))]).reverse();
+    if (p90 && fcInT.length > 1) {
+      const up = fcInT.map(([t, v]) => [x(t), clampY(v + p90((t - now) / DV_HOUR))]);
+      const dn = fcInT.map(([t, v]) => [x(t), clampY(v - p90((t - now) / DV_HOUR))]).reverse();
       parts.push(`<path d="${dvPath(up.concat(dn))}Z" class="dv-fan"/>`);
     }
   }
@@ -2148,7 +2166,7 @@ function dvTimeline(states, retro, dash, W) {
   }
 
   // Indoor
-  const fcIn = fc.filter((p) => p.in != null).map((p) => [x(p.t), y1(p.in)]);
+  const fcIn = fcInT.map(([t, v]) => [x(t), y1(v)]);
   if (fcIn.length > 1) parts.push(`<path d="${dvPath(fcIn)}" class="dv-line dv-indoor dv-dash"/>`);
   if (indoor.length > 1) {
     parts.push(`<path d="${dvPath(indoor.map((p) => [x(p[0]), y1(p[1])]))}" class="dv-line dv-indoor"/>`);
@@ -2163,7 +2181,7 @@ function dvTimeline(states, retro, dash, W) {
     parts.push(`<line x1="${ML}" x2="${right}" y1="${y2(auxF).toFixed(1)}" y2="${y2(auxF).toFixed(1)}" class="dv-mark"/>`);
     parts.push(`<text x="${right - 4}" y="${(y2(auxF) - 4).toFixed(1)}" text-anchor="end">aux ${auxF.toFixed(0)}°</text>`);
   }
-  const fcOut = fc.filter((p) => p.out != null).map((p) => [x(p.t), y2(p.out)]);
+  const fcOut = fcOutT.map(([t, v]) => [x(t), y2(v)]);
   if (fcOut.length > 1) parts.push(`<path d="${dvPath(fcOut)}" class="dv-line dv-out dv-dash"/>`);
   if (outdoor.length > 1) parts.push(`<path d="${dvPath(outdoor.map((p) => [x(p[0]), y2(p[1])]))}" class="dv-line dv-out"/>`);
 

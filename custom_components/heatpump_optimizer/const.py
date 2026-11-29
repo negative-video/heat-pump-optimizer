@@ -1,7 +1,7 @@
 """Constants for the Heat Pump Optimizer integration."""
 
 DOMAIN = "heatpump_optimizer"
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 PLATFORMS = ["sensor", "binary_sensor", "switch"]
 
 # Config keys

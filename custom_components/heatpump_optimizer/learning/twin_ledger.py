@@ -767,6 +767,7 @@ class TwinLedger:
         n = 0
         for d, rec in sorted(self.records.items()):
             if rec.get("ref") == [ref_heat, ref_cool]:
+                rec.pop("stale_reference", None)
                 continue
             inputs = self.inputs.get(d)
             if inputs is None or not rec.get("simulated"):
@@ -790,6 +791,9 @@ class TwinLedger:
                 rec["ref"] = [ref_heat, ref_cool]
                 rec.pop("stale_reference", None)
                 n += 1
+            else:
+                rec["stale_reference"] = True
+        self._today_cache = None
         return n
 
     # -- windows -----------------------------------------------------------
@@ -817,7 +821,9 @@ class TwinLedger:
         win = self.window()
         out: dict[str, dict] = {}
         for arm in ARM_ORDER:
-            recs = [r for r in win if arm in r["arms"]]
+            # A day still holding an old reference temperature would mix two
+            # yardsticks into one figure
+            recs = [r for r in win if arm in r["arms"] and not (arm == "reference" and r.get("stale_reference"))]
             if not recs:
                 continue
             delta = est = 0.0

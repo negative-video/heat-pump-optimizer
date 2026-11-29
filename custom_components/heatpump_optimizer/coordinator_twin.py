@@ -226,6 +226,45 @@ class TwinMixin:
         self.twin_ledger.metered_backfilled = series.get("power") is not None
         _LOGGER.info("Twin ledger backfilled with %d recorder days", len(self.twin_ledger.records) - before)
 
+    async def async_resimulate_twin_reference(self) -> None:
+        """Section 4.4: rerun stored days' reference arm after the reference changes.
+
+        Options take effect on reload, which runs this. Days whose inputs have
+        been pruned (and imported days, which never keep inputs) are flagged
+        stale_reference so the savings window skips them.
+        """
+        ledger = self.twin_ledger
+        ref = [*self._twin_reference()]
+        if not any(r.get("ref") != ref or r.get("stale_reference") for r in ledger.records.values()):
+            return
+        self._twin_set_location()
+        snapshot = ledger.to_dict()
+        tz = ledger.tz
+        base_model = self._get_active_model()
+
+        def _run() -> tuple[TwinLedger, int]:
+            tmp = TwinLedger.from_dict(snapshot, tz)
+            return tmp, tmp.resimulate_reference(base_model, ref[0], ref[1])
+
+        tmp, n = await self.hass.async_add_executor_job(_run)
+        stale = 0
+        for d, rec in tmp.records.items():
+            live = ledger.records.get(d)
+            if live is None:
+                continue
+            if rec.get("stale_reference"):
+                live["stale_reference"] = True
+                stale += 1
+            elif rec.get("ref") == ref:
+                if "reference" in rec.get("arms", {}):
+                    live.setdefault("arms", {})["reference"] = rec["arms"]["reference"]
+                live["ref"] = rec["ref"]
+                live.pop("stale_reference", None)
+        ledger._today_cache = None
+        self._twin_summary_cache = None
+        if n:
+            _LOGGER.info("Twin reference re-simulated for %d days at %s/%s F (%d left stale)", n, ref[0], ref[1], stale)
+
     async def _async_backfill_twin_watts(self) -> None:
         """Once, give stored days the metered watts the recorder kept.
 
