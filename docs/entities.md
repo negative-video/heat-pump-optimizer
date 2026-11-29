@@ -11,7 +11,7 @@
 | Current Phase | Optimizer phase (learning, pre-cooling, pre-heating, coasting, maintaining, idle, paused, safe_mode, preconditioning) | — |
 | Target Setpoint | Current desired thermostat setpoint | °F |
 | Next Action | Human-readable next scheduled action | — |
-| Schedule | Schedule entry count (full schedule in attributes) | — |
+| Schedule | Schedule entry count. Attributes hold the full schedule, the indoor forecast, and `forecast_basis`: whether that forecast follows the `plan` or the `thermostat`'s own schedule | — |
 | Learning Progress | Human-readable learning status | — |
 
 ### Thermal Model

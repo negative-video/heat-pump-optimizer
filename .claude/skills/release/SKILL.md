@@ -21,6 +21,16 @@ and report the issue. Do not proceed until all checks pass.
 Run `python3 -m pytest tests/ -x -q --tb=short`. If any test fails, STOP and
 report the failure with details. Do not proceed.
 
+## Step 2b: Real-History and Live-Forecast Checks
+These are local tools (gitignored, they need `tools/.env`). Where they exist,
+run both and STOP on a failure:
+- `python3 tools/replay_check.py` pulls the last ten days of the house's
+  recorder history and runs the integration's real history replay on it. It
+  fails when the model that comes out is not physical. v0.6.0 passed every
+  test and failed this.
+- `python3 tools/forecast_sanity.py` checks the model the live install has
+  now, and its published forecast.
+
 ## Step 3: Check Working Tree
 Run `git status`. If there are uncommitted changes, STOP and ask the user
 whether to include them in the release commit or abort.

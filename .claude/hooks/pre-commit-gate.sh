@@ -28,9 +28,9 @@ if echo "$COMMAND" | grep -q "git commit"; then
     exit 0
 fi
 
-# ── Gate: git tag → run validate.py + full test suite ──────────────────
+# ── Gate: git tag → run validate.py + full test suite + history replay ─
 if echo "$COMMAND" | grep -q "git tag"; then
-    echo "Pre-tag gate: running validate.py + pytest..." >&2
+    echo "Pre-tag gate: running validate.py + pytest + history replay..." >&2
     if ! python3 tools/validate.py >&2; then
         echo "" >&2
         echo "Tag blocked — fix validation errors above." >&2
@@ -40,6 +40,17 @@ if echo "$COMMAND" | grep -q "git tag"; then
         echo "" >&2
         echo "Tag blocked — fix test failures above." >&2
         exit 2
+    fi
+    # Real-history check: what this checkout learns from the house's own
+    # recorder history. Local tool and credentials, so it only runs where
+    # both exist. v0.6.0 passed every test and failed this.
+    if [ -f tools/replay_check.py ] && [ -f tools/.env ]; then
+        echo "Pre-tag gate: replaying real history..." >&2
+        if ! python3 tools/replay_check.py >&2; then
+            echo "" >&2
+            echo "Tag blocked — the model replayed from real history is not physical." >&2
+            exit 2
+        fi
     fi
     exit 0
 fi

@@ -22,7 +22,7 @@ VERSION, add a migration block.
 ## Testing
 - Run `python3 -m pytest tests/ -x -q` before committing
 - Run `python3 tools/validate.py` for structural checks (versions, translations, imports)
-- 720 tests run in ~3 seconds — always run the full suite, never skip failures
+- About 1,600 tests run in ~20 seconds — always run the full suite, never skip failures
 
 ## Import Rules
 - `coordinator.py` imports all 44+ modules — it is the import bottleneck
@@ -33,6 +33,12 @@ VERSION, add a migration block.
 Use the `/release` command. Never manually push tags without running full validation.
 The automated hooks run `tools/validate.py` before every commit and add pytest before
 every tag — do not bypass them.
+
+Tests use synthetic history. Before a release that touches learning, sensors or
+forecasting, also run the two local checks (gitignored, they need `tools/.env`):
+- `python3 tools/replay_check.py` — replays the house's real recorder history through
+  this checkout and fails on an unphysical model. The tag hook runs it when it exists.
+- `python3 tools/forecast_sanity.py` — checks the live model and its published forecast.
 
 ## Architecture
 - 44+ Python modules across 5 packages: `adapters/`, `controllers/`, `engine/`, `learning/`, root

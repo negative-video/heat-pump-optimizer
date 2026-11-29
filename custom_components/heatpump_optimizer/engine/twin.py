@@ -474,6 +474,25 @@ def _is_weekend(day: str) -> bool:
     return date.fromisoformat(day).weekday() >= 5
 
 
+def typical_pool(days: Iterable[DayInputs], today: str) -> list[DayInputs]:
+    """Recent days the household's own schedule can be read from, newest first.
+
+    Days before ``today`` on which the optimizer wrote setpoints for no more
+    than ``PLAN_MAX_CONTROLLED`` of the day, none older than
+    ``TYPICAL_MAX_AGE_DAYS``, at most ``TYPICAL_MAX_DAYS`` of them.
+    """
+    t = date.fromisoformat(today)
+    pool = [
+        d
+        for d in days
+        if d.controlled <= PLAN_MAX_CONTROLLED
+        and d.setpoints
+        and 0 < (t - date.fromisoformat(d.date)).days <= TYPICAL_MAX_AGE_DAYS
+    ]
+    pool.sort(key=lambda d: d.date, reverse=True)
+    return pool[:TYPICAL_MAX_DAYS]
+
+
 def build_typical_schedule(days: Iterable[DayInputs], today: str, tz: tzinfo) -> dict | None:
     """Household's typical schedule from recent uncontrolled days (section 4.2).
 
@@ -485,24 +504,16 @@ def build_typical_schedule(days: Iterable[DayInputs], today: str, tz: tzinfo) ->
     slot ``[mode, heat_sp, cool_sp]``, or None when there are fewer than 5
     weekdays or 2 weekend days.
     """
-    t = date.fromisoformat(today)
-    pool = [
-        d
-        for d in days
-        if d.controlled <= PLAN_MAX_CONTROLLED
-        and d.setpoints
-        and 0 < (t - date.fromisoformat(d.date)).days <= TYPICAL_MAX_AGE_DAYS
-    ]
-    pool.sort(key=lambda d: d.date, reverse=True)
-    pool = pool[:TYPICAL_MAX_DAYS]
+    pool = typical_pool(days, today)
     weekday = [d for d in pool if not _is_weekend(d.date)]
     weekend = [d for d in pool if _is_weekend(d.date)]
     if len(weekday) < TYPICAL_MIN_WEEKDAYS or len(weekend) < TYPICAL_MIN_WEEKEND:
         return None
-    return {"weekday": _typical_slots(weekday, tz), "weekend": _typical_slots(weekend, tz)}
+    return {"weekday": typical_slots(weekday, tz), "weekend": typical_slots(weekend, tz)}
 
 
-def _typical_slots(days: list[DayInputs], tz: tzinfo) -> list[list]:
+def typical_slots(days: list[DayInputs], tz: tzinfo) -> list[list]:
+    """One ``[mode, heat_sp, cool_sp]`` per 15-minute local slot across ``days``."""
     # Per day, the row in force at each local slot's midpoint.
     per_slot: list[list[list]] = [[] for _ in range(TYPICAL_SLOTS)]
     for d in days:

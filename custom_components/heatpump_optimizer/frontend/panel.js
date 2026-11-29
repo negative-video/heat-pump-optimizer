@@ -3360,6 +3360,7 @@ class HeatPumpOptimizerPanel extends HTMLElement {
     const planAt = Date.parse(findEntity(s, "schedule")?.attributes?.last_optimization || "");
     const chips = [
       this._dash?.plan?.monitor_only ? `<span class="dv-chip">Monitor only</span>` : "",
+      this._dash?.plan?.forecast_basis === "thermostat" ? `<span>forecast follows thermostat schedule</span>` : "",
       Number.isFinite(planAt) ? `<span>plan ${dvHM(planAt)}</span>` : "",
     ].join("");
     const dark = !!this._hass.themes?.darkMode;

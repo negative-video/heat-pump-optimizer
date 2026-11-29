@@ -281,6 +281,9 @@ class HeatPumpOptimizerCoordinator(
 
         # Configuration
         self._monitor_only = monitor_only
+        # What the published indoor forecast simulates: the optimizer's
+        # "plan", the "thermostat"'s own schedule, or "passive" drift.
+        self._forecast_basis = "plan"
         self.climate_entity_id = climate_entity_id
         self.weather_entity_id = weather_entity_id
         self._weather_entity_ids = weather_entity_ids or [weather_entity_id]
@@ -1832,7 +1835,30 @@ class HeatPumpOptimizerCoordinator(
         # version so tactical predictions reflect reality (no HVAC control).
         # Also clear the stale runtime metadata to avoid showing contradictory
         # numbers (e.g., 2880 min runtime but hvac:false in the forecast).
-        if schedule and self._is_learning_active() and schedule.simulation:
+        #
+        # Whenever the optimizer is not the one writing setpoints (monitor
+        # only, paused, overridden, baseline still being captured) the house
+        # follows the thermostat's own program, so the forecast does too.
+        # Forecasting the plan instead ran 2.4 F cold a day ahead on a house
+        # whose thermostat recovers hours before the plan would.
+        self._forecast_basis = "plan"
+        own_sim = None
+        if schedule and schedule.simulation and not self._optimizer_would_control:
+            try:
+                own_sim = self._thermostat_schedule_simulation(
+                    datetime.now(UTC),
+                    schedule.entries[-1].end_time,
+                    thermo_state,
+                    forecast,
+                    active_model,
+                )
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+                _LOGGER.warning("Forecast under the thermostat's schedule failed", exc_info=True)
+        if own_sim:
+            schedule.simulation = own_sim
+            self._forecast_basis = "thermostat"
+        elif schedule and self._is_learning_active() and schedule.simulation:
+            self._forecast_basis = "passive"
             passive_sim = self.simulator.simulate(
                 thermo_state.indoor_temp,
                 forecast,
@@ -2264,9 +2290,13 @@ class HeatPumpOptimizerCoordinator(
         This is what separates a baseline day from an optimized day, so it is
         derived from real control state rather than from configuration.
         """
+        return bool(self._active and self._optimizer_would_control)
+
+    @property
+    def _optimizer_would_control(self) -> bool:
+        """Whether a plan, once there is one, is what the thermostat will follow."""
         return bool(
-            self._active
-            and not self._paused
+            not self._paused
             and not self._monitor_only
             and not self.watchdog.is_override_active
             and self._baseline_ready_for_control

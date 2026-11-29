@@ -24,6 +24,14 @@ Three control layers run on top:
 2. **Tactical controller** -- Checks reality against the model every 5 minutes and nudges the setpoint if the house is drifting.
 3. **Watchdog** -- Detects manual thermostat changes, mode switches, and sensor failures.
 
+### The forecast when the integration is not in control
+
+The indoor forecast is a simulation of the house under a setpoint schedule. With control on, that schedule is the plan. In monitor-only mode, while paused, during a manual override and before control has started, the thermostat runs its own program, so the forecast simulates that instead.
+
+The program is read from what the thermostat did. The integration keeps each day's setpoints and reduces the recent days it was not controlling (up to 28, none older than 60 days) to a typical weekday and a typical weekend day in 15-minute slots: the most common mode, and the median setpoint. Two days are enough to start; weekdays and weekends get separate schedules once there are two of each. The setpoint in force now is held until the typical day next moves by half a degree or more, the way a thermostat holds a manual change until its next scheduled period. The thermostat's current mode is kept for the whole forecast.
+
+Before there are two days to read a schedule from, the thermostat's current setpoint is held for the whole forecast. The `forecast_basis` attribute of the Optimization Schedule sensor says which one is in use: `thermostat`, `plan`, or in rare cases `passive` (drift only: control is on but the model is still in its learning tier).
+
 ### Performance Profiler
 
 The profiler accumulates observed HVAC performance into solar-aware 2D lookup tables -- keyed by `(outdoor_temp, solar_condition)` -- across four modes: compressor cooling, compressor heating, auxiliary heat, and passive drift (no HVAC). Solar condition is classified from the attic temperature sensor: sunny when the attic exceeds outdoor by more than 10F, cloudy at 7-10F above outdoor, and night otherwise.

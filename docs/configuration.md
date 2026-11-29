@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Everything here is optional. After setup, open **Settings → Devices & Services → Heat Pump Optimizer → Configure**. Changes apply after you reload the integration or restart Home Assistant.
+Everything here is optional. After setup, open **Settings → Devices & Services → Heat Pump Optimizer → Configure**. Changes apply when you save them: the integration reloads itself and keeps what it has learned.
 
 ## Initialization Modes
 

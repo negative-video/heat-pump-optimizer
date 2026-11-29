@@ -62,6 +62,7 @@ class ThermalSimulator:
         dt_minutes: float = 5.0,
         passive_only: bool = False,
         initial_hvac_on: bool = False,
+        initial_mode: str | None = None,
     ) -> list[SimulationPoint]:
         """Simulate indoor temp over the schedule period.
 
@@ -74,6 +75,8 @@ class ThermalSimulator:
                 of schedule (for learning mode where HVAC is not controlled)
             initial_hvac_on: Whether the compressor is already running at the
                 start of the window (seeds the hysteresis state)
+            initial_mode: "heat" or "cool", what it is running for. Without
+                it a running compressor is not carried into the first step.
 
         Returns:
             List of SimulationPoints at each time step
@@ -89,7 +92,7 @@ class ThermalSimulator:
         cumulative_runtime = 0.0
         cumulative_aux = 0.0
         hvac_on = bool(initial_hvac_on)
-        active_mode = "off"
+        active_mode = initial_mode if hvac_on and initial_mode in ("heat", "cool") else "off"
         results: list[SimulationPoint] = []
         current_time = start_time
         begin_step = getattr(self.model, "begin_step", None)

@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": ".claude/hooks/pre-commit-gate.sh",
-            "timeout": 30
+            "timeout": 240
           }
         ]
       }

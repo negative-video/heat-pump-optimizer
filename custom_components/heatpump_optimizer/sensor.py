@@ -502,6 +502,7 @@ class ScheduleSensor(OptimizerBaseSensor):
         forecast = self.coordinator.data.get("forecast_detail")
         if forecast:
             attrs["forecast"] = forecast[:24]
+            attrs["forecast_basis"] = self.coordinator.data.get("forecast_basis", "plan")
         # Always include weather forecast — panel needs it for the weather chart
         weather = self.coordinator.data.get("weather_forecast")
         if weather:

@@ -268,6 +268,7 @@ class DataBuilderMixin:
             "forecast_deviation": self._compute_forecast_deviation(),
             "schedule_detail": self._build_schedule_detail(schedule),
             "forecast_detail": self._build_forecast_detail(schedule),
+            "forecast_basis": getattr(self, "_forecast_basis", "plan"),
             # SensorHub diagnostics
             "outdoor_temp_info": _outdoor_info,
             "indoor_temp_info": {

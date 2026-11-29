@@ -324,6 +324,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.warning("Could not save state on shutdown", exc_info=True)
 
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_ha_stop))
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     entry.runtime_data = coordinator
     is_first_entry = not active_entries
@@ -339,6 +340,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Apply saved settings by reloading the entry.
+
+    Options are read once, at setup. Without this a change saved in
+    Configure did nothing until someone reloaded the integration by hand,
+    which is how a sensor list or a comfort range could look changed and
+    not be. Learned state is saved on unload and restored on setup.
+    """
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

@@ -10,7 +10,7 @@
           "monitor_only": "Monitor only (no thermostat control)"
         },
         "data_description": {
-          "monitor_only": "On by default: the integration learns, forecasts and tracks energy, and never changes your thermostat. Turn it off here to let it set temperatures. To change it later, use Configure > Operating mode and reload the integration."
+          "monitor_only": "On by default: the integration learns, forecasts and tracks energy, and never changes your thermostat. Turn it off here to let it set temperatures. To change it later, use Configure > Operating mode."
         }
       },
       "thermal_profile": {
@@ -118,7 +118,7 @@
           "monitor_only": "Monitor only (no thermostat control)"
         },
         "data_description": {
-          "monitor_only": "When on, the integration learns, forecasts and tracks energy, and never changes your thermostat. Turn it off to let it set temperatures within your comfort range. The change applies after you reload the integration or restart Home Assistant."
+          "monitor_only": "When on, the integration learns, forecasts and tracks energy, and never changes your thermostat. Turn it off to let it set temperatures within your comfort range. The change applies as soon as you save."
         }
       },
       "advanced": {

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0
+
+### Changed
+
+- **The forecast follows your thermostat when the integration is not in control.** In monitor-only mode, while paused, during a manual override and before control has started, the indoor forecast was a simulation of the integration's own plan, which the house was not following. On the development house the plan warms up by 9:00 and the thermostat starts at 6:30, so the forecast ran cold: 2.4°F low a day ahead, worse than assuming no change. The forecast now simulates the thermostat's own program instead. The current setpoint is held until the time of day the thermostat usually changes it, then its typical weekday or weekend schedule is followed, read from the setpoints of recent days. Two days of history are enough to start; until then the current setpoint is held, where a new install used to forecast the house drifting with no heat at all.
+  - A ten-day replay of the whole integration scored its own forecasts at 0.29°F against 0.44°F at one hour, 0.69°F against 1.19°F at six hours and 0.87°F against 2.49°F at 24 hours. The bias a day ahead went from about 2.4°F to 0.4°F, and the forecast now beats assuming no change at every lead time.
+  - The forecast starts at the current time instead of the top of the hour.
+  - A compressor that is already running is carried into the forecast, so it finishes its cycle instead of restarting from rest.
+  - With control on, the forecast follows the plan as before.
+- **Saved settings apply at once.** Changes made under Configure did nothing until the integration was reloaded by hand. Saving now reloads it, and what it has learned is kept.
+- **Optimization Schedule sensor** gains a `forecast_basis` attribute: `thermostat`, `plan` or `passive`. The dashboard header says when the forecast is following the thermostat.
+- **README and docs** cover the forecast basis and no longer tell you to reload after changing a setting.
+
 ## 0.6.1
 
 ### Fixed

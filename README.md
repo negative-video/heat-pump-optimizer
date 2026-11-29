@@ -12,7 +12,7 @@ It starts in **monitor-only** mode. It watches, learns and forecasts, and does n
 
 ## What you get
 
-- **A forecast you can check.** Indoor temperature for the next 24 hours, drawn next to what actually happened, with the forecast error shown.
+- **A forecast you can check.** Indoor temperature for the next 24 hours, drawn next to what actually happened, with the forecast error shown. While it is only watching, the forecast follows your thermostat's own schedule, learned from the setpoints it has used.
 - **A measured model of your house.** How fast it drifts with the system off, and how fast the heat pump heats and cools, at each outdoor temperature. Learned from your own thermostat history, not from a spec sheet.
 - **The whole house, not one wall.** Add room temperature sensors and the model learns from the average of all of them instead of the thermostat alone.
 - **Energy views.** Runtime against outdoor temperature, by hour and by month, how long each morning warm-up took, and how much resistance strip heat ran.
@@ -46,7 +46,7 @@ Or by hand:
 
 ## Setup
 
-Setup has six screens. Only the first needs an answer; the rest are pre-filled or optional, and all of it can be changed later.
+Setup has six screens. Only the first needs an answer; the rest are pre-filled or optional, and all of it can be changed later under **Configure**. Changes apply when you save them.
 
 | Screen | What it asks |
 |--------|--------------|
@@ -63,7 +63,7 @@ A **Heat Pump** entry then appears in the sidebar.
 
 | When | What happens |
 |------|--------------|
-| **First hours** | Up to 10 days of your existing thermostat and weather history are replayed, so the model does not start from zero. The Now tab starts forecasting. |
+| **First hours** | Up to 10 days of your existing thermostat and weather history are replayed, so the model does not start from zero. The Now tab starts forecasting, against your thermostat's usual schedule once it has two days of it. |
 | **First two weeks** | Model coverage fills in for the weather you get. The Energy tab builds its hourly and daily views; its trend lines need 10 days. |
 | **About a month** | The Twin tab starts reporting. |
 | **A new season** | Heating and cooling are learned separately. The first cold snap or heat wave fills in temperatures the model has not seen yet. |
@@ -71,6 +71,8 @@ A **Heat Pump** entry then appears in the sidebar.
 ## The dashboard
 
 **Now** (shown above): the last 24 hours and the next 24. Indoor and outdoor temperature, setpoint, the planned setpoint, the range the plan promises to stay within, and when the system ran or is expected to run.
+
+The forecast describes what the house will do, so it follows whoever is setting the temperature. With control on, that is the plan. In monitor-only mode, or while the integration is paused or overridden, it is your thermostat's own program: the current setpoint is held until the time of day your thermostat usually changes it, then its typical weekday or weekend schedule is followed. A note in the header says when the forecast is following the thermostat. On the development house this cut the 24-hour forecast error from 2.5°F to 0.9°F, because the thermostat starts its morning warm-up hours before the plan would.
 
 **Model**: what has been learned. Each dot is a measured rate of temperature change at one outdoor temperature. The bars underneath show how much data backs each degree.
 
@@ -114,8 +116,7 @@ With no room sensors the model uses the thermostat's own reading, as before. Det
 ## Turning on control
 
 1. Open **Settings → Devices & Services → Heat Pump Optimizer → Configure → Operating mode**
-2. Turn off **Monitor only**
-3. Reload the integration (three-dot menu → **Reload**)
+2. Turn off **Monitor only** and save
 
 With control on, the integration:
 
@@ -124,7 +125,7 @@ With control on, the integration:
 - pre-heats or pre-cools only when its own simulation says that beats doing nothing
 - pauses for a grace period when someone changes the thermostat by hand
 
-An **Optimizer Enabled** switch stops it at any time. Turning monitor-only back on, then reloading, returns it to watching.
+An **Optimizer Enabled** switch stops it at any time. Turning monitor-only back on returns it to watching.
 
 ## More
 

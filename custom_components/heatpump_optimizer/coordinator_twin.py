@@ -16,7 +16,9 @@ from typing import Any
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_TWIN_REFERENCE_COOL_F, CONF_TWIN_REFERENCE_HEAT_F, DEFAULT_TWIN_REFERENCE_F
-from .engine.twin import parse_beestat_csv, plan_row
+from .engine.thermal_simulator import ThermalSimulator
+from .engine.thermostat_schedule import expected_entries
+from .engine.twin import parse_beestat_csv, plan_row, setpoint_row
 from .learning.twin_ledger import TRUSTED_GRADES, TwinLedger, replay_twin_history
 
 _LOGGER = logging.getLogger(__name__)
@@ -115,6 +117,44 @@ class TwinMixin:
             day, base_model=self._get_active_model(), next_top=next_top, **self._twin_close_kwargs()
         )
         self._twin_summary_cache = None
+
+    # -- forecast under the thermostat's own schedule -----------------------
+
+    def _thermostat_schedule_simulation(
+        self,
+        now: datetime,
+        end: datetime,
+        thermo_state: Any,
+        forecast: list | None,
+        model: Any,
+    ) -> list | None:
+        """Indoor forecast with the thermostat running its own program.
+
+        For the hours the optimizer is not writing setpoints: the house then
+        follows the thermostat, so that is what the forecast should follow.
+        None when there is nothing to simulate from.
+        """
+        indoor = getattr(thermo_state, "indoor_temp", None)
+        if indoor is None or not forecast or end <= now:
+            return None
+        current = setpoint_row(
+            getattr(thermo_state, "hvac_mode", None),
+            getattr(thermo_state, "target_temp", None),
+            getattr(thermo_state, "target_temp_low", None),
+            getattr(thermo_state, "target_temp_high", None),
+        )
+        entries = expected_entries(self.twin_ledger.inputs.values(), now, end, self.twin_ledger.tz, current)
+        if not entries:
+            return None
+        action = getattr(thermo_state, "hvac_action", None)
+        running = {"heating": "heat", "cooling": "cool"}.get(action)
+        return ThermalSimulator(model).simulate(
+            indoor,
+            forecast,
+            entries,
+            initial_hvac_on=running is not None,
+            initial_mode=running,
+        )
 
     # -- sensors -----------------------------------------------------------
 
