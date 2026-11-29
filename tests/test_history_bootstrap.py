@@ -461,3 +461,244 @@ class TestHistoryDataPoint:
             wind_speed_mph=None,
         )
         assert p.valid is False
+
+
+# ── The recorder path, as a real Home Assistant presents it ────────────────
+
+import asyncio  # noqa: E402
+
+_state_timestamp = hb_mod._state_timestamp
+async_bootstrap_from_history = hb_mod.async_bootstrap_from_history
+
+
+@dataclass
+class RecorderState:
+    """A recorder row: last_changed only moves when the state string does."""
+
+    state: str
+    attributes: dict[str, Any]
+    last_changed: datetime
+    last_updated: datetime
+
+
+class FakeRecorder:
+    """Stands in for the recorder instance.
+
+    ``async_db_ready`` is a future, as in Home Assistant; ``ready`` is what it
+    resolves to, or None to leave it pending.
+    """
+
+    def __init__(self, loop, ready=True, as_event=False):
+        if as_event:
+            self.async_db_ready = asyncio.Event()
+            if ready:
+                self.async_db_ready.set()
+        else:
+            self.async_db_ready = loop.create_future()
+            if ready is not None:
+                self.async_db_ready.set_result(ready)
+
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
+
+def _install_recorder(monkeypatch, recorder, states):
+    """Register stub recorder modules that hand back ``recorder`` and ``states``."""
+    rec_mod = types.ModuleType("homeassistant.components.recorder")
+    rec_mod.__path__ = []  # type: ignore[attr-defined]
+    rec_mod.get_instance = lambda hass: recorder  # type: ignore[attr-defined]
+    hist_mod = types.ModuleType("homeassistant.components.recorder.history")
+    hist_mod.get_significant_states = lambda hass, start, end, entity_ids, *rest: states  # type: ignore[attr-defined]
+    if "homeassistant.components" not in sys.modules:
+        components = types.ModuleType("homeassistant.components")
+        components.__path__ = []  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "homeassistant.components", components)
+    monkeypatch.setitem(sys.modules, "homeassistant.components.recorder", rec_mod)
+    monkeypatch.setitem(sys.modules, "homeassistant.components.recorder.history", hist_mod)
+
+
+def _heat_cool_history(hours: float = 6.0) -> dict[str, list[RecorderState]]:
+    """A thermostat left in heat_cool: every row shares one old last_changed."""
+    end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    start = end - timedelta(hours=hours)
+    mode_set = start - timedelta(days=3)
+    climate, outdoor = [], []
+    t, i = start, 0
+    while t <= end:
+        heating = (i // 6) % 2 == 0  # 30 minutes on, 30 off
+        climate.append(
+            RecorderState(
+                state="heat_cool",
+                attributes={
+                    "current_temperature": 64.0 + (0.1 * (i % 6) if heating else 0.5 - 0.1 * (i % 6)),
+                    "target_temp_low": 64.0,
+                    "target_temp_high": 76.0,
+                    "hvac_action": "heating" if heating else "idle",
+                },
+                last_changed=mode_set,
+                last_updated=t,
+            )
+        )
+        outdoor.append(
+            RecorderState(state="40.0", attributes={"unit_of_measurement": "°F"}, last_changed=t, last_updated=t)
+        )
+        t += timedelta(minutes=5)
+        i += 1
+    return {"climate.t": climate, "sensor.out": outdoor}
+
+
+def _bootstrap(monkeypatch, recorder_kwargs, states, profiler=None, baseline=None):
+    async def _go():
+        recorder = FakeRecorder(asyncio.get_running_loop(), **recorder_kwargs)
+        _install_recorder(monkeypatch, recorder, states)
+        hass = MagicMock()
+        hass.config = types.SimpleNamespace()  # no location: skips the sun lookup
+        result = await async_bootstrap_from_history(
+            hass=hass,
+            climate_entity_id="climate.t",
+            outdoor_temp_entities=["sensor.out"],
+            weather_entity_ids=[],
+            wind_speed_entity=None,
+            humidity_entities=[],
+            baseline_capture=baseline or BaselineCapture(),
+            profiler=profiler or PerformanceProfiler(),
+            max_days=1,
+        )
+        return result, recorder
+
+    return asyncio.run(_go())
+
+
+class TestRecorderPath:
+    """async_bootstrap_from_history against a recorder shaped like the real one."""
+
+    def test_future_ready_runs_the_replay(self, monkeypatch):
+        profiler = PerformanceProfiler()
+        result, _ = _bootstrap(monkeypatch, {"ready": True}, _heat_cool_history(), profiler=profiler)
+        assert result.success, result.reason
+        assert result.profiler_observations > 60
+        # Rows are spread over the window, not collapsed onto one timestamp.
+        assert profiler.total_observations > 30
+
+    def test_recorder_that_failed_to_start(self, monkeypatch):
+        result, _ = _bootstrap(monkeypatch, {"ready": False}, _heat_cool_history())
+        assert not result.success
+        assert result.reason == "recorder_not_ready"
+
+    def test_timeout_leaves_the_recorder_future_alone(self, monkeypatch):
+        monkeypatch.setattr(hb_mod, "RECORDER_READY_TIMEOUT_SECONDS", 0.01)
+        result, recorder = _bootstrap(monkeypatch, {"ready": None}, _heat_cool_history())
+        assert not result.success
+        assert result.reason == "recorder_not_ready"
+        assert not recorder.async_db_ready.cancelled()
+
+    def test_event_style_ready_still_works(self, monkeypatch):
+        result, _ = _bootstrap(monkeypatch, {"ready": True, "as_event": True}, _heat_cool_history())
+        assert result.success, result.reason
+
+    def test_rows_are_placed_by_last_updated(self):
+        changed = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        updated = changed + timedelta(days=2)
+        row = RecorderState(state="heat_cool", attributes={}, last_changed=changed, last_updated=updated)
+        assert _state_timestamp(row) == updated
+
+    def test_falls_back_to_last_changed(self):
+        changed = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        assert _state_timestamp(MockState(state="heat", attributes={}, last_changed=changed)) == changed
+
+    def test_heat_cool_actions_follow_the_rows(self):
+        states = _heat_cool_history(hours=2.0)
+        start = states["climate.t"][0].last_updated
+        end = states["climate.t"][-1].last_updated
+        points = _build_aligned_timeline(
+            climate_states=states["climate.t"],
+            outdoor_states=[(s.last_updated, 40.0) for s in states["sensor.out"]],
+            indoor_sensor_timelines=[],
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+        )
+        assert all(p.valid for p in points)
+        actions = [p.hvac_action for p in points]
+        assert actions[:6] == ["heating"] * 6
+        assert actions[6:12] == ["idle"] * 6
+        assert {p.hvac_mode for p in points} == {"heat"}
+
+
+class TestCarriedReadings:
+    """A gap between recorder rows means unchanged, up to the stale limit."""
+
+    def test_quiet_sensor_is_carried(self):
+        t0 = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+        timeline = [(t0, 65.3)]
+        assert _interpolate_numeric(timeline, t0 + timedelta(minutes=45), hb_mod.MAX_TEMP_GAP_MINUTES) == 65.3
+
+    def test_nothing_before_the_first_reading(self):
+        t0 = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+        assert _interpolate_numeric([(t0, 65.3)], t0 - timedelta(minutes=5), 180) is None
+
+    def test_outage_is_held_then_dropped(self):
+        t0 = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+        timeline = [(t0, 60.0), (t0 + timedelta(hours=8), 70.0)]
+        assert _interpolate_numeric(timeline, t0 + timedelta(hours=1), 180) == 60.0
+        assert _interpolate_numeric(timeline, t0 + timedelta(hours=4), 180) is None
+
+    def test_sensor_joining_the_average_is_not_a_rate(self):
+        profiler = PerformanceProfiler()
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+
+        def point(i, indoor, sources):
+            return HistoryDataPoint(
+                timestamp=start + timedelta(minutes=5 * i),
+                indoor_temp=indoor,
+                outdoor_temp=40.0,
+                hvac_mode="heat",
+                hvac_running=False,
+                hvac_action="idle",
+                setpoint=64.0,
+                humidity=None,
+                wind_speed_mph=None,
+                indoor_sources=sources,
+            )
+
+        # A second sensor appears at i=3 and lifts the average by a degree.
+        points = [point(i, 64.0, 1) for i in range(3)] + [point(i, 65.0, 2) for i in range(3, 6)]
+        _bootstrap_profiler(profiler, points)
+        # Two steady intervals on each side; the step between them is skipped.
+        assert profiler.total_observations == 4
+
+
+class TestThermostatCountedOnceInReplay:
+    """The replay follows the live rule: the thermostat's own sensor replaces its attribute."""
+
+    def _points(self, thermostat_sensor_timelines):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        end = start + timedelta(hours=1)
+        return _build_aligned_timeline(
+            climate_states=_make_climate_states(start, hours=1, indoor_temp_f=65.0, hvac_mode="heat"),
+            outdoor_states=[(start, 40.0), (end, 40.0)],
+            indoor_sensor_timelines=[[(start, 61.0), (end, 61.0)]],
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+            thermostat_sensor_timelines=thermostat_sensor_timelines,
+        )
+
+    def test_own_sensor_replaces_the_attribute(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        points = self._points([[(start, 64.6), (start + timedelta(hours=1), 64.6)]])
+        assert points[3].indoor_temp == pytest.approx((64.6 + 61.0) / 2)
+        assert points[3].indoor_sources == 2
+
+    def test_attribute_used_when_there_is_no_own_sensor(self):
+        points = self._points(None)
+        assert points[3].indoor_temp == pytest.approx((65.0 + 61.0) / 2)
+
+    def test_attribute_covers_before_the_sensor_has_history(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        points = self._points([[(start + timedelta(minutes=30), 64.6)]])
+        assert points[2].indoor_temp == pytest.approx((65.0 + 61.0) / 2)
+        assert points[8].indoor_temp == pytest.approx((64.6 + 61.0) / 2)
+        assert {p.indoor_sources for p in points} == {2}

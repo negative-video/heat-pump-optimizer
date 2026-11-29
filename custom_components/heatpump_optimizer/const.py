@@ -1,7 +1,7 @@
 """Constants for the Heat Pump Optimizer integration."""
 
 DOMAIN = "heatpump_optimizer"
-VERSION = "0.5.6"
+VERSION = "0.5.7"
 PLATFORMS = ["sensor", "binary_sensor", "switch"]
 DEVICE_MANUFACTURER = "negative-video"
 
@@ -194,7 +194,12 @@ DEFAULT_SOLAR_PANEL_EFFICIENCY = 0.20
 # Sensor slot defaults
 DEFAULT_SUN_ENTITY = "sun.sun"
 DEFAULT_OCCUPANCY_DEBOUNCE_MINUTES = 5
-DEFAULT_SENSOR_STALE_MINUTES = 15
+# Home Assistant only rewrites a state when the value changes, so a quiet
+# sensor in a steady room looks exactly like a dead one. Many sensors report
+# every 15 minutes and can sit on one value for an hour or more; dropping
+# them sooner makes the averaged temperature step as they come and go.
+# Sensors that are actually offline report unavailable and are skipped.
+DEFAULT_SENSOR_STALE_MINUTES = 180
 
 # Calendar-based occupancy scheduling
 CONF_CALENDAR_ENTITY = "calendar_entity"  # singular (backward compat)

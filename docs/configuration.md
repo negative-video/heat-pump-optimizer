@@ -35,6 +35,8 @@ None of these are required. Each one improves accuracy or unlocks additional fea
 | Supply duct temperature | Native aux heat detection for thermostats that don't report it (e.g., Ecobee via HomeKit). See below |
 | Door/window contact sensors | Infiltration scaling -- the profiler skips observations while open, to avoid recording an open window as building behaviour |
 
+Indoor sensors are averaged together with the thermostat's own temperature. If one of them is the thermostat's own sensor (an entity on the same device as the thermostat), it is used in place of the thermostat's reading and counted once. A sensor that stops changing is kept for 3 hours; one that reports unavailable is left out.
+
 ## Comfort and Safety Ranges
 
 - **Comfort range** (e.g., 70–78°F for cooling) — The optimizer works within this band, pre-cooling toward one end during efficient hours and coasting toward the other. Wider range = more flexibility.

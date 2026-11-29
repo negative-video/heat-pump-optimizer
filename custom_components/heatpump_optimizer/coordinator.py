@@ -689,6 +689,8 @@ class HeatPumpOptimizerCoordinator(
         # NOTE: History bootstrap moved to async_at_started callback
         # (called from __init__.py) where the recorder is guaranteed ready.
 
+        self._mark_thermostat_temp_entities()
+
         # Layer 3: Watchdog — listen for thermostat state changes
         self._unsub_state_listener = async_track_state_change_event(
             self.hass,
@@ -2146,6 +2148,23 @@ class HeatPumpOptimizerCoordinator(
         await self.async_request_refresh()
 
         _LOGGER.info("Model reset complete — learning from scratch with fresh EKF")
+
+    def _mark_thermostat_temp_entities(self) -> None:
+        """Find indoor sensors that are the thermostat's own, so it counts once."""
+        try:
+            from homeassistant.helpers import entity_registry as er
+
+            from .adapters.sensor_hub import thermostat_temp_entities
+
+            own = thermostat_temp_entities(
+                er.async_get(self.hass), self.climate_entity_id, self.sensor_hub._indoor_temp_entities
+            )
+        except Exception:  # noqa: BLE001 - never worth failing setup over
+            _LOGGER.debug("Could not check indoor sensors against the thermostat's device", exc_info=True)
+            return
+        self.sensor_hub.set_thermostat_temp_entities(own)
+        if own:
+            _LOGGER.info("Indoor sensors on the thermostat's own device, counted once with it: %s", sorted(own))
 
     def _set_counterfactual_capacity(self) -> None:
         """Set rated HVAC capacity on the counterfactual from tonnage config."""

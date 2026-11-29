@@ -360,6 +360,7 @@ class PersistenceMixin:
             max_days=DEFAULT_HISTORY_BOOTSTRAP_DAYS,
             indoor_temp_entities=self.sensor_hub._indoor_temp_entities,
             attic_temp_entity=getattr(self.sensor_hub, "_attic_temp_entity", None),
+            thermostat_temp_entities=getattr(self.sensor_hub, "_thermostat_temp_entities", None),
         )
 
         self._history_bootstrap_result = result.reason if not result.success else "ok"

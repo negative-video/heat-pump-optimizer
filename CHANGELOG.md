@@ -1,9 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.5.7
 
 ### Fixed
 
+- **The history replay never ran.** The step that waits for the recorder called a method the recorder does not have, so the 10-day replay failed at first start, after `reset_model` and from `rebootstrap`, each time logging "recorder check failed". It now waits correctly.
+- **The replay placed thermostat history at the wrong times.** On a thermostat left in one mode, every temperature, action and setpoint row was dated to when the mode last changed. Rows are now dated to when they were recorded.
+- **The replay could stall Home Assistant.** Lookups scanned the whole history for every 5-minute step, about 3 seconds of blocking on ten days of data. It now takes a fraction of a second.
+- **Quiet sensors were dropped from the average.** A sensor whose value had not changed for 15 minutes was treated as dead and left out until it changed again. Sensors that report every 15 minutes went in and out all day, which moved the averaged indoor temperature without the house changing, and switched the outdoor reading between the sensor and the forecast. A reading now stands for 3 hours, counted from the sensor's last report. Sensors that are offline are still skipped. The replay follows the same rule, and it no longer learns a rate from the step when a sensor joins or leaves the average.
+- **The thermostat could be counted twice.** If an indoor sensor belongs to the thermostat's own device, its reading was averaged in next to the thermostat's temperature, giving that one reading double weight. Such a sensor now stands in for the thermostat's temperature and is counted once. The history replay follows the same rule.
+- **Dashboard error after an update.** A browser tab left open across an update could log "the name heatpump-optimizer-panel has already been used".
 - **Overlapping chart labels.** Runtime by month printed the year beside the month, so "Nov 25" ran into "Dec"; the year now sits on its own line. The Twin daily and aux heat charts no longer print the first day's date on top of the next month start.
 
 ### Changed

@@ -142,6 +142,7 @@ adapters_pkg.sensor_hub = sh_mod
 
 SensorHub = sh_mod.SensorHub
 SensorReading = sh_mod.SensorReading
+thermostat_temp_entities = sh_mod.thermostat_temp_entities
 ForecastPoint = dt_mod.ForecastPoint
 DEFAULT_SENSOR_STALE_MINUTES = const_mod.DEFAULT_SENSOR_STALE_MINUTES
 
@@ -1210,3 +1211,103 @@ class TestReadDuctTemp:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestQuietSensors:
+    """A sensor that holds one value in a steady room is not a dead sensor."""
+
+    def test_quiet_for_half_an_hour_is_not_stale(self):
+        hass = _make_hass({"sensor.t": _make_state(65.3, age_minutes=30)})
+        hub = _make_hub(hass)
+        assert hub._is_stale(hass.states.get("sensor.t")) is False
+
+    def test_quiet_sensor_stays_in_the_average(self):
+        hass = _make_hass({
+            "sensor.bedroom": _make_state(66, unit="°F", age_minutes=35),
+            "sensor.kitchen": _make_state(62, unit="°F", age_minutes=2),
+        })
+        hub = _make_hub(hass)
+        r = hub._read_multi_temp(["sensor.bedroom", "sensor.kitchen"], "Test")
+        assert r.value == pytest.approx(64.0)
+        assert r.sensor_count == 2
+        assert r.stale is False
+
+    def test_age_counts_from_the_last_report(self):
+        s = _make_state(65.3, age_minutes=DEFAULT_SENSOR_STALE_MINUTES + 60)
+        s.last_reported = datetime.now(timezone.utc) - timedelta(minutes=5)
+        hub = _make_hub(_make_hass({}))
+        assert hub._is_stale(s) is False
+
+    def test_silent_past_the_limit_is_stale(self):
+        s = _make_state(65.3, age_minutes=DEFAULT_SENSOR_STALE_MINUTES + 60)
+        s.last_reported = datetime.now(timezone.utc) - timedelta(minutes=DEFAULT_SENSOR_STALE_MINUTES + 5)
+        hub = _make_hub(_make_hass({}))
+        assert hub._is_stale(s) is True
+
+
+class _Entry:
+    def __init__(self, device_id):
+        self.device_id = device_id
+
+
+class _Registry:
+    def __init__(self, devices):
+        self._devices = devices
+
+    def async_get(self, entity_id):
+        return _Entry(self._devices[entity_id]) if entity_id in self._devices else None
+
+
+class TestThermostatCountedOnce:
+    """A sensor on the thermostat's own device stands in for it instead of adding to it."""
+
+    def _hub(self, states):
+        hub = _make_hub(_make_hass(states), indoor_temp_entities=list(states))
+        hub._ema_alpha = 1.0  # no smoothing: read the raw average
+        return hub
+
+    def test_finds_sensors_on_the_thermostat_device(self):
+        registry = _Registry({"climate.t": "dev1", "sensor.t_temp": "dev1", "sensor.kitchen": "dev2"})
+        found = thermostat_temp_entities(registry, "climate.t", ["sensor.t_temp", "sensor.kitchen", "sensor.gone"])
+        assert found == {"sensor.t_temp"}
+
+    def test_no_device_matches_nothing(self):
+        registry = _Registry({"climate.t": None, "sensor.a": None})
+        assert thermostat_temp_entities(registry, "climate.t", ["sensor.a"]) == set()
+        assert thermostat_temp_entities(_Registry({}), "climate.t", ["sensor.a"]) == set()
+
+    def test_counted_twice_without_the_rule(self):
+        hub = self._hub({"sensor.t_temp": _make_state(66.0, unit="°F"), "sensor.kitchen": _make_state(60.0, unit="°F")})
+        r = hub.read_indoor_temp(thermostat_temp=66.0)
+        assert r.value == pytest.approx(64.0)  # (66 + 60 + 66) / 3
+        assert r.sensor_count == 3
+
+    def test_counted_once_with_the_rule(self):
+        hub = self._hub({"sensor.t_temp": _make_state(66.0, unit="°F"), "sensor.kitchen": _make_state(60.0, unit="°F")})
+        hub.set_thermostat_temp_entities({"sensor.t_temp"})
+        r = hub.read_indoor_temp(thermostat_temp=66.0)
+        assert r.value == pytest.approx(63.0)  # (60 + 66) / 2
+        assert r.sensor_count == 2
+
+    def test_the_sensor_value_replaces_the_rounded_attribute(self):
+        hub = self._hub({"sensor.t_temp": _make_state(64.94, unit="°F"), "sensor.kitchen": _make_state(62.0, unit="°F")})
+        hub.set_thermostat_temp_entities({"sensor.t_temp"})
+        r = hub.read_indoor_temp(thermostat_temp=65.0)
+        assert r.value == pytest.approx((64.94 + 62.0) / 2)
+
+    def test_falls_back_to_the_attribute_when_the_sensor_is_down(self):
+        hub = self._hub({"sensor.t_temp": _make_state("unavailable"), "sensor.kitchen": _make_state(62.0, unit="°F")})
+        hub.set_thermostat_temp_entities({"sensor.t_temp"})
+        r = hub.read_indoor_temp(thermostat_temp=65.0)
+        assert r.value == pytest.approx(63.5)
+
+    def test_leaving_the_thermostat_out_leaves_its_sensor_out_too(self):
+        hub = self._hub({"sensor.t_temp": _make_state(66.0, unit="°F"), "sensor.kitchen": _make_state(60.0, unit="°F")})
+        hub.set_thermostat_temp_entities({"sensor.t_temp"})
+        r = hub.read_indoor_temp(thermostat_temp=None)
+        assert r.value == pytest.approx(60.0)
+
+    def test_only_listed_sensors_are_marked(self):
+        hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
+        hub.set_thermostat_temp_entities({"sensor.elsewhere"})
+        assert hub._thermostat_temp_entities == set()

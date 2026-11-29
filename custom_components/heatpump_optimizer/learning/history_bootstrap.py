@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -24,6 +25,7 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.util.unit_conversion import TemperatureConverter
 
+from ..const import DEFAULT_SENSOR_STALE_MINUTES
 from .baseline_capture import BaselineCapture
 from .performance_profiler import PerformanceProfiler
 
@@ -38,8 +40,12 @@ MAX_DT_HOURS = 1.0
 
 # Minimum data thresholds
 MIN_VALID_POINTS = 12  # ~1 hour of data
-MAX_TEMP_GAP_MINUTES = 15  # indoor temp interpolation limit
-MAX_OUTDOOR_GAP_MINUTES = 30  # outdoor temp interpolation limit
+# The recorder stores a row only when a value changes, so a gap between rows
+# means "unchanged", not "missing". A reading is carried for as long as the
+# live sensor hub would still trust it.
+MAX_TEMP_GAP_MINUTES = DEFAULT_SENSOR_STALE_MINUTES  # indoor temp interpolation limit
+MAX_OUTDOOR_GAP_MINUTES = DEFAULT_SENSOR_STALE_MINUTES  # outdoor temp interpolation limit
+RECORDER_READY_TIMEOUT_SECONDS = 30.0
 
 
 @dataclass
@@ -57,6 +63,7 @@ class HistoryDataPoint:
     wind_speed_mph: float | None
     attic_temp: float | None = None  # °F, for solar-aware profiler binning
     sun_elevation: float | None = None  # degrees above horizon
+    indoor_sources: int = 0  # how many readings the indoor average came from
 
     @property
     def valid(self) -> bool:
@@ -75,6 +82,20 @@ class BootstrapResult:
     final_confidence: float = 0.0
 
 
+async def _async_wait_recorder_ready(recorder: Any, timeout: float) -> bool:
+    """Wait until the recorder's database can be queried.
+
+    ``async_db_ready`` is a future that resolves to False when the recorder
+    failed to start. It is shielded because a timeout would otherwise cancel
+    the recorder's own future.
+    """
+    ready = recorder.async_db_ready
+    if hasattr(ready, "wait"):  # an asyncio.Event rather than a future
+        await asyncio.wait_for(ready.wait(), timeout=timeout)
+        return True
+    return bool(await asyncio.wait_for(asyncio.shield(ready), timeout=timeout))
+
+
 async def async_bootstrap_from_history(
     hass: HomeAssistant,
     climate_entity_id: str,
@@ -87,6 +108,7 @@ async def async_bootstrap_from_history(
     max_days: int = 10,
     indoor_temp_entities: list[str] | None = None,
     attic_temp_entity: str | None = None,
+    thermostat_temp_entities: set[str] | None = None,
 ) -> BootstrapResult:
     """Bootstrap learning subsystems from Home Assistant recorder history.
 
@@ -98,8 +120,9 @@ async def async_bootstrap_from_history(
         from homeassistant.components.recorder import get_instance
 
         recorder = get_instance(hass)
-        # async_db_ready is an asyncio.Event in HA 2025.1+ (our minimum version)
-        await asyncio.wait_for(recorder.async_db_ready.wait(), timeout=30.0)
+        if not await _async_wait_recorder_ready(recorder, RECORDER_READY_TIMEOUT_SECONDS):
+            _LOGGER.warning("History bootstrap: recorder database did not start")
+            return BootstrapResult(success=False, reason="recorder_not_ready")
     except ImportError:
         _LOGGER.warning("History bootstrap: recorder component not available")
         return BootstrapResult(success=False, reason="recorder_not_available")
@@ -184,9 +207,16 @@ async def async_bootstrap_from_history(
         return BootstrapResult(success=False, reason="insufficient_history")
 
     # 3. Build timelines and align to grid
+    # Sensors on the thermostat's own device stand in for its reading, as
+    # they do live, so the thermostat is counted once.
+    own = set(thermostat_temp_entities or ())
     indoor_sensor_timelines = _collect_indoor_temp_timelines(
         states,
-        indoor_temp_entities or [],
+        [entity_id for entity_id in indoor_temp_entities or [] if entity_id not in own],
+    )
+    thermostat_sensor_timelines = _collect_indoor_temp_timelines(
+        states,
+        [entity_id for entity_id in indoor_temp_entities or [] if entity_id in own],
     )
     data_points = _build_aligned_timeline(
         climate_states=climate_states,
@@ -199,6 +229,7 @@ async def async_bootstrap_from_history(
         attic_states=_collect_sensor_states(states, [attic_temp_entity] if attic_temp_entity else []) or None,
         latitude=hass.config.latitude if hasattr(hass.config, "latitude") else None,
         longitude=hass.config.longitude if hasattr(hass.config, "longitude") else None,
+        thermostat_sensor_timelines=thermostat_sensor_timelines,
     )
 
     valid_points = [p for p in data_points if p.valid]
@@ -248,6 +279,7 @@ def _build_aligned_timeline(
     attic_states: list[tuple[datetime, float]] | None = None,
     latitude: float | None = None,
     longitude: float | None = None,
+    thermostat_sensor_timelines: list[list[tuple[datetime, float]]] | None = None,
 ) -> list[HistoryDataPoint]:
     """Build a 5-minute aligned timeline from raw recorder states."""
 
@@ -292,12 +324,7 @@ def _build_aligned_timeline(
                     # Use indoor vs outdoor temp to pick a season-appropriate
                     # mode so the profiler doesn't skip these as "off".
                     indoor = attrs.get("current_temperature")
-                    outdoor = None
-                    for ots, oval in outdoor_states:
-                        if ots <= ts:
-                            outdoor = oval
-                        else:
-                            break
+                    outdoor = _forward_fill_numeric(outdoor_states, ts)
                     if indoor is not None and outdoor is not None:
                         try:
                             mode = "cool" if float(outdoor) > float(indoor) else "heat"
@@ -333,6 +360,11 @@ def _build_aligned_timeline(
             except (ValueError, TypeError):
                 pass
 
+    # Recorder rows arrive in time order; sorting keeps the lookups below
+    # correct if a caller passes them otherwise.
+    for timeline in (indoor_timeline, mode_timeline, action_timeline, setpoint_timeline):
+        timeline.sort(key=lambda item: item[0])
+
     # Generate 5-minute grid
     grid_times = []
     t = start_time
@@ -348,8 +380,17 @@ def _build_aligned_timeline(
         # matching the live SensorHub's multi-sensor averaging behavior.
         indoor_readings: list[float] = []
 
+        # The thermostat's reading: its own sensor entity when one is
+        # configured (finer than the climate attribute), else the attribute.
+        own_values = [
+            value
+            for timeline in thermostat_sensor_timelines or []
+            if (value := _interpolate_numeric(timeline, grid_time, MAX_TEMP_GAP_MINUTES)) is not None
+        ]
         climate_temp = _interpolate_numeric(indoor_timeline, grid_time, MAX_TEMP_GAP_MINUTES)
-        if climate_temp is not None:
+        if own_values:
+            indoor_readings.append(sum(own_values) / len(own_values))
+        elif climate_temp is not None:
             indoor_readings.append(climate_temp)
 
         for sensor_tl in indoor_sensor_timelines:
@@ -389,6 +430,7 @@ def _build_aligned_timeline(
                 wind_speed_mph=wind,
                 attic_temp=attic,
                 sun_elevation=sun_elev,
+                indoor_sources=len(indoor_readings),
             )
         )
 
@@ -524,12 +566,21 @@ def _bootstrap_profiler(
     Returns number of observations recorded.
     """
     count = 0
+    previous_sources: int | None = None
     for point in data_points:
         if not point.valid:
             # Reset profiler's internal tracking on gaps
             profiler._previous_indoor_temp = None
             profiler._previous_timestamp = None
+            previous_sources = None
             continue
+
+        # A sensor joining or leaving the average moves it without the house
+        # changing temperature, so that step must not be learned as a rate.
+        if previous_sources is not None and point.indoor_sources != previous_sources:
+            profiler._previous_indoor_temp = None
+            profiler._previous_timestamp = None
+        previous_sources = point.indoor_sources
 
         profiler.record_observation(
             indoor_temp=point.indoor_temp,
@@ -555,56 +606,30 @@ def _interpolate_numeric(
     target: datetime,
     max_gap_minutes: float,
 ) -> float | None:
-    """Linear interpolation between bracketing readings.
+    """Value at ``target``, interpolated between the readings on either side.
 
-    Returns None if no readings exist within max_gap_minutes of the target.
+    A reading stands until the next one arrives, for at most
+    ``max_gap_minutes``. Returns None before the first reading and once the
+    latest one is older than that.
     """
-    if not timeline:
+    index = bisect_right(timeline, target, key=lambda item: item[0])
+    if index == 0:
         return None
 
     max_gap = timedelta(minutes=max_gap_minutes)
-
-    # Binary search for insertion point
-    lo, hi = 0, len(timeline) - 1
-
-    # Quick bounds check
-    if target <= timeline[0][0]:
-        if (timeline[0][0] - target) <= max_gap:
-            return timeline[0][1]
+    t_before, v_before = timeline[index - 1]
+    if (target - t_before) > max_gap:
         return None
-    if target >= timeline[-1][0]:
-        if (target - timeline[-1][0]) <= max_gap:
-            return timeline[-1][1]
-        return None
-
-    # Find bracketing pair
-    while lo < hi - 1:
-        mid = (lo + hi) // 2
-        if timeline[mid][0] <= target:
-            lo = mid
-        else:
-            hi = mid
-
-    t_before, v_before = timeline[lo]
-    t_after, v_after = timeline[hi]
-
-    # Check gap limits
-    if (target - t_before) > max_gap or (t_after - target) > max_gap:
-        # Use nearest if within gap
-        gap_before = abs((target - t_before).total_seconds())
-        gap_after = abs((t_after - target).total_seconds())
-        if gap_before <= max_gap.total_seconds():
-            return v_before
-        if gap_after <= max_gap.total_seconds():
-            return v_after
-        return None
-
-    # Linear interpolation
-    total_seconds = (t_after - t_before).total_seconds()
-    if total_seconds == 0:
+    if index == len(timeline):
         return v_before
 
-    frac = (target - t_before).total_seconds() / total_seconds
+    t_after, v_after = timeline[index]
+    span = t_after - t_before
+    if span > max_gap or span.total_seconds() <= 0:
+        # The next reading is on the far side of an outage: hold, don't ramp.
+        return v_before
+
+    frac = (target - t_before).total_seconds() / span.total_seconds()
     return v_before + frac * (v_after - v_before)
 
 
@@ -613,15 +638,8 @@ def _forward_fill_str(
     target: datetime,
 ) -> str | None:
     """Forward-fill: return most recent value at or before target."""
-    if not timeline:
-        return None
-
-    result = None
-    for ts, val in timeline:
-        if ts > target:
-            break
-        result = val
-    return result
+    index = bisect_right(timeline, target, key=lambda item: item[0])
+    return timeline[index - 1][1] if index else None
 
 
 def _forward_fill_numeric(
@@ -629,30 +647,24 @@ def _forward_fill_numeric(
     target: datetime,
 ) -> float | None:
     """Forward-fill: return most recent numeric value at or before target."""
-    if not timeline:
-        return None
-
-    result = None
-    for ts, val in timeline:
-        if ts > target:
-            break
-        result = val
-    return result
+    index = bisect_right(timeline, target, key=lambda item: item[0])
+    return timeline[index - 1][1] if index else None
 
 
 # ── State parsing helpers ───────────────────────────────────────────────
 
 
 def _state_timestamp(state: Any) -> datetime | None:
-    """Extract timestamp from a recorder state object."""
-    try:
-        ts = state.last_changed
-        if ts is not None:
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=UTC)
-            return ts
-    except AttributeError:
-        pass
+    """Extract timestamp from a recorder state object.
+
+    ``last_updated`` is when the row was written. ``last_changed`` only moves
+    when the state string does, so on a thermostat left in one mode every
+    temperature, action and setpoint row would carry the same stale time.
+    """
+    for name in ("last_updated", "last_changed"):
+        ts = getattr(state, name, None)
+        if isinstance(ts, datetime):
+            return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
     return None
 
 

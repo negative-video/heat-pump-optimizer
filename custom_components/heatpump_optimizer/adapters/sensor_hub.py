@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 # Avoid circular import — AreaOccupancyManager is only used for type hints
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import (
     UnitOfPressure,
@@ -59,6 +59,22 @@ class SensorReading:
     stale: bool = False  # True if > DEFAULT_SENSOR_STALE_MINUTES old
     sensor_count: int = 1  # Number of sensors contributing to this reading
     max_spread: float = 0.0  # Max difference between sensors (for divergence detection)
+
+
+def thermostat_temp_entities(registry: Any, climate_entity_id: str, candidates: list[str]) -> set[str]:
+    """Sensors in ``candidates`` that belong to the thermostat's own device.
+
+    A thermostat usually exposes its temperature twice: as an attribute of
+    the climate entity and as a sensor entity on the same device. Listing
+    that sensor as an indoor sensor would otherwise count one reading twice.
+    """
+    climate = registry.async_get(climate_entity_id)
+    device_id = getattr(climate, "device_id", None)
+    if not device_id:
+        return set()
+    return {
+        entity_id for entity_id in candidates if getattr(registry.async_get(entity_id), "device_id", None) == device_id
+    }
 
 
 class SensorHub:
@@ -118,6 +134,9 @@ class SensorHub:
         # Indoor
         self._indoor_temp_entities = indoor_temp_entities or []
         self._indoor_humidity_entities = indoor_humidity_entities or []
+        # Indoor sensors that are the thermostat's own reading (same device).
+        # They stand in for the thermostat's temperature instead of adding to it.
+        self._thermostat_temp_entities: set[str] = set()
 
         # Energy/solar
         self._solar_production_entity = solar_production_entity
@@ -233,10 +252,19 @@ class SensorHub:
         return value, unit
 
     def _is_stale(self, state) -> bool:
-        """Check if a state object's last_updated is too old."""
-        if state is None or state.last_updated is None:
+        """Check if a sensor has been silent for too long.
+
+        Age is counted from the last report, which moves even when the value
+        is unchanged; ``last_updated`` only moves when it changes.
+        """
+        if state is None:
             return True
-        age_min = (datetime.now(UTC) - state.last_updated).total_seconds() / 60
+        heard = getattr(state, "last_reported", None)
+        if not isinstance(heard, datetime):
+            heard = state.last_updated
+        if heard is None:
+            return True
+        age_min = (datetime.now(UTC) - heard).total_seconds() / 60
         return age_min > DEFAULT_SENSOR_STALE_MINUTES
 
     def _now(self) -> datetime:
@@ -573,6 +601,23 @@ class SensorHub:
             source += f"(-{excluded_count})"
         return avg, thermostat_excluded, source
 
+    def set_thermostat_temp_entities(self, entity_ids: set[str]) -> None:
+        """Mark indoor sensors that are the thermostat's own reading."""
+        self._thermostat_temp_entities = set(entity_ids) & set(self._indoor_temp_entities)
+
+    def _thermostat_reading(self, thermostat_temp: float | None) -> float | None:
+        """The thermostat's temperature, counted once.
+
+        When one of the indoor sensors is the thermostat's own, its value is
+        used in place of the climate entity's (which is often rounded to a
+        whole degree). None stays None: the caller left the thermostat out.
+        """
+        if thermostat_temp is None or not self._thermostat_temp_entities:
+            return thermostat_temp
+        others = set(self._indoor_temp_entities) - self._thermostat_temp_entities
+        own = self._get_fresh_indoor_entity_values(exclude_entities=others)
+        return sum(own) / len(own) if own else thermostat_temp
+
     def read_indoor_temp(
         self,
         thermostat_temp: float | None = None,
@@ -585,8 +630,10 @@ class SensorHub:
         source = "thermostat"
         sensor_count = 1
 
-        # ── Humidity-gated squelching (wet rooms)
-        squelched = self._get_squelched_entities()
+        # ── Humidity-gated squelching (wet rooms), and the thermostat's own
+        # sensor, which enters through thermostat_temp instead.
+        thermostat_temp = self._thermostat_reading(thermostat_temp)
+        squelched = self._get_squelched_entities() | self._thermostat_temp_entities
 
         # ── Median-filter mode (requires ≥3 sensors for reliable outlier rejection)
         if self._blend_mode == BLEND_MODE_MEDIAN and self._indoor_temp_entities:
@@ -1186,4 +1233,5 @@ class SensorHub:
             "stale": reading.stale if reading else True,
             "entity_count": len(self._indoor_temp_entities),
             "entities": self._indoor_temp_entities,
+            "thermostat_entities": sorted(self._thermostat_temp_entities),
         }

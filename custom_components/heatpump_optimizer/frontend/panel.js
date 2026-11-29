@@ -5004,4 +5004,8 @@ const PANEL_CSS = `
   .dv-inbar i { display: block; height: 8px; border-radius: 0 4px 4px 0; background: var(--s-heat); }
 `;
 
-customElements.define("heatpump-optimizer-panel", HeatPumpOptimizerPanel);
+// The script can be evaluated twice in one tab (an update changes its URL
+// while the old copy is still loaded); defining the element again throws.
+if (!customElements.get("heatpump-optimizer-panel")) {
+  customElements.define("heatpump-optimizer-panel", HeatPumpOptimizerPanel);
+}
