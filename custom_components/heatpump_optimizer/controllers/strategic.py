@@ -67,7 +67,13 @@ class StrategicPlanner:
     """Decides when and how to re-optimize the HVAC schedule."""
 
     optimizer: ScheduleOptimizer
-    resist_balance_point: float  # From performance model (~50.2°F)
+    resist_balance_point: float  # Outdoor temp of zero drift, from the performance model
+    # Outdoor temperatures at which the house, unaided, sits exactly at its
+    # cooling limit and at its heating limit (PerformanceModel.free_running_outdoor).
+    # None until the coordinator supplies them; mode detection then falls
+    # back to the balance point alone.
+    cool_threshold: float | None = None
+    heat_threshold: float | None = None
     reoptimize_interval_hours: float = 4.0
 
     sleep_config: dict | None = None
@@ -421,8 +427,15 @@ class StrategicPlanner:
             )
             bp = 50.0
 
+        # The balance point is where the house holds whatever temperature the
+        # drift data was recorded at, which in winter is well below the
+        # cooling limit. Cooling is only on the table when the coming hours
+        # average warm enough to lift the house to that limit; without this
+        # check a 37 F morning ahead of a mild afternoon planned for cooling.
+        cooling_possible = self.cool_threshold is None or avg > self.cool_threshold
+
         # Well above balance point -> cooling
-        if avg > bp + MODE_SWITCH_HYSTERESIS_F:
+        if avg > bp + MODE_SWITCH_HYSTERESIS_F and cooling_possible:
             return "cool"
 
         # Well below balance point -> heating
@@ -430,7 +443,7 @@ class StrategicPlanner:
             return "heat"
 
         # Near balance point -- use peak/trough to decide
-        warm_peak = max_temp > bp + 10
+        warm_peak = max_temp > bp + 10 and cooling_possible
         cold_trough = min_temp < bp - 10
         if warm_peak and cold_trough:
             # Both sides are in the look-ahead. Testing the warm peak first
@@ -443,6 +456,11 @@ class StrategicPlanner:
         if warm_peak:
             return "cool"
         if cold_trough:
+            return "heat"
+
+        # Cooling is ruled out and some coming hour is cold enough that the
+        # house would slip under its heating limit.
+        if not cooling_possible and self.heat_threshold is not None and min_temp < self.heat_threshold:
             return "heat"
 
         # Truly mild -- HVAC probably not needed

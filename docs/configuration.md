@@ -23,7 +23,7 @@ None of these are required. Each one improves accuracy or unlocks additional fea
 | Solar irradiance | Direct irradiance measurement for solar gain (highest priority in irradiance hierarchy) |
 | UV index | Smooth, hourly irradiance proxy — blended with cloud cover for more accurate solar modeling than cloud cover alone |
 | Barometric pressure | Atmospheric pressure corrections to COP |
-| Indoor temperature (multi) | Room-weighted averages instead of a single thermostat reading |
+| Indoor temperature (multi) | A whole-house average for the dashboard and the feels-like temperature (see the note below) |
 | Indoor humidity | Humidity-adjusted apparent temperature for comfort |
 | HVAC power | Actual power draw for energy accounting (otherwise uses a default wattage) |
 | Solar production | Net energy calculations — subtracts self-consumed solar |
@@ -35,7 +35,7 @@ None of these are required. Each one improves accuracy or unlocks additional fea
 | Supply duct temperature | Native aux heat detection for thermostats that don't report it (e.g., Ecobee via HomeKit). See below |
 | Door/window contact sensors | Infiltration scaling -- the profiler skips observations while open, to avoid recording an open window as building behaviour |
 
-Indoor sensors are averaged together with the thermostat's own temperature. If one of them is the thermostat's own sensor (an entity on the same device as the thermostat), it is used in place of the thermostat's reading and counted once. A sensor that stops changing is kept for 3 hours; one that reports unavailable is left out.
+Indoor sensors are averaged together with the thermostat's own temperature. That average is what the dashboard shows as indoor temperature, and it feeds the feels-like temperature and the check for sensors that disagree. The model itself learns from, forecasts and plans against the thermostat's own reading, because that is the reading the thermostat acts on. If one of the indoor sensors is the thermostat's own (an entity on the same device as the thermostat), it is used in place of the thermostat's reading and counted once. A sensor that stops changing is kept for 3 hours; one that reports unavailable is left out.
 
 ## Comfort and Safety Ranges
 

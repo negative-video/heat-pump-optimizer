@@ -37,6 +37,17 @@ DEFAULT_AUX_POWER_WATTS = 10000.0
 # was actually recorded at and never needs this.
 NOMINAL_INDOOR_F = 72.0
 
+# The default model's passive drift, stated as physics: with the system off
+# the house relaxes toward (outdoor + offset) at this rate per degree of
+# distance. The offset is what people, appliances and sun hold the house
+# above outdoors without help; a measured house sat about 7 F up, averaged
+# over day and night. The table this replaced crossed zero at 50 F outdoors
+# for a 72 F house, a 22 F offset: with the heat off and 60 F outside it
+# forecast 65 F rising to 74 F in a day.
+DEFAULT_DRIFT_SLOPE = 0.03  # F/hr per F, a 33-hour time constant
+DEFAULT_FREE_RUNNING_OFFSET_F = 7.0
+DEFAULT_RESIST_BALANCE_POINT_F = NOMINAL_INDOOR_F - DEFAULT_FREE_RUNNING_OFFSET_F
+
 # Floor on the drift slope used for the indoor correction (F/hr per F).
 # Physics fixes its sign: a warmer house loses heat faster, so drift must
 # fall as indoor temperature rises. A fitted slope at or below zero (a noisy
@@ -68,7 +79,8 @@ class PerformanceModel:
         self._heat_trendline = profile_data["temperature"]["heat_1"]["linear_trendline"]
 
         # Passive drift (resist): outdoor_temp -> °F/hr
-        # Negative below ~50°F (house cools), positive above (house warms)
+        # Negative below the balance point (house cools), positive above it,
+        # at the indoor temperature the table was recorded at.
         resist_raw = profile_data["temperature"]["resist"]["deltas"]
         self._resist_deltas = {int(k): v for k, v in resist_raw.items()}
         self._resist_trendline = profile_data["temperature"]["resist"]["linear_trendline"]
@@ -97,7 +109,8 @@ class PerformanceModel:
 
         # Balance points
         self.heat_balance_point = profile_data["balance_point"].get("heat_1")  # 24.9°F
-        self.resist_balance_point = profile_data["balance_point"].get("resist")  # 50.2°F
+        # Outdoor temperature of zero drift at the table's own indoor anchor.
+        self.resist_balance_point = profile_data["balance_point"].get("resist")
 
         # System info
         self.cool_differential = profile_data.get("differential", {}).get("cool", 1.0)
@@ -147,9 +160,10 @@ class PerformanceModel:
             heat_deltas[t] = max(heat_deltas[t], 0.2)
             heat_deltas[t] = min(heat_deltas[t], 2.0)
 
-        # Passive drift: negative below ~50°F, positive above
+        # Passive drift for a house at NOMINAL_INDOOR_F: zero when outdoors
+        # is DEFAULT_FREE_RUNNING_OFFSET_F below indoors.
         for t in range(-5, 106):
-            resist_deltas[t] = 0.03 * (t - 50)
+            resist_deltas[t] = DEFAULT_DRIFT_SLOPE * (t - DEFAULT_RESIST_BALANCE_POINT_F)
 
         data = {
             "temperature": {
@@ -163,13 +177,17 @@ class PerformanceModel:
                 },
                 "resist": {
                     "deltas": {str(k): v for k, v in resist_deltas.items()},
-                    "linear_trendline": {"slope": 0.03, "intercept": -1.5},
+                    "linear_trendline": {
+                        "slope": DEFAULT_DRIFT_SLOPE,
+                        "intercept": -DEFAULT_DRIFT_SLOPE * DEFAULT_RESIST_BALANCE_POINT_F,
+                    },
+                    "indoor_anchor_mean": NOMINAL_INDOOR_F,
                 },
                 "auxiliary_heat_1": None,
             },
             "balance_point": {
                 "heat_1": 25.0,
-                "resist": 50.0,
+                "resist": DEFAULT_RESIST_BALANCE_POINT_F,
             },
             "differential": {
                 "cool": 1.0,
@@ -386,8 +404,9 @@ class PerformanceModel:
     ) -> float:
         """Indoor F change per hour with HVAC off (passive thermal drift).
 
-        This IS the building's thermal model, measured directly.
-        Negative below ~50F (house loses heat), positive above (house gains heat).
+        This IS the building's thermal model, measured directly. Negative
+        when the house is warmer than outdoors plus its free gains (it loses
+        heat), positive when it is cooler than that.
 
         When solar_condition is provided ("sunny", "cloudy", or "night") and
         solar-specific trendlines are available, uses the condition-specific
@@ -422,6 +441,29 @@ class PerformanceModel:
         # The indoor correction always uses the aggregate drift slope, which
         # rests on every observation, never a solar-condition fit.
         return base - self._drift_slope() * (indoor_temp - self.indoor_anchor("resist", outdoor_temp))
+
+    def free_running_outdoor(self, indoor_temp: float) -> float | None:
+        """Outdoor temperature at which a house at ``indoor_temp`` holds steady unaided.
+
+        Colder than this outdoors and the house falls below ``indoor_temp``
+        without heat; warmer and it rises above it without cooling. The
+        ``resist`` balance point is this same quantity for the indoor
+        temperature the drift table happened to be recorded at, which is why
+        it cannot be compared with a comfort limit directly.
+
+        Uses the aggregate drift line, so it extrapolates past the outdoor
+        range seen so far. None when there is no usable line.
+        """
+        line = self._resist_trendline or {}
+        try:
+            slope = float(line["slope"])
+            intercept = float(line["intercept"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if slope <= 0:
+            return None
+        anchor = self._indoor_anchor_means.get("resist", NOMINAL_INDOOR_F)
+        return (self._drift_slope() * (indoor_temp - anchor) - intercept) / slope
 
     def _drift_slope(self) -> float:
         """Aggregate drift slope for indoor corrections, floored at a small

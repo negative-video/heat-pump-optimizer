@@ -348,6 +348,13 @@ class PersistenceMixin:
         """
         from .learning.history_bootstrap import async_bootstrap_from_history
 
+        # Live learning records the thermostat's own temperature, because that
+        # is the reading the thermostat acts on. The replay must learn from
+        # the same signal, so of the configured indoor sensors it is given
+        # only the thermostat's own (a finer copy of that reading); room
+        # sensors are left out, as they are live.
+        thermostat_sensors = set(getattr(self.sensor_hub, "_thermostat_temp_entities", None) or ())
+
         result = await async_bootstrap_from_history(
             hass=self.hass,
             climate_entity_id=self.climate_entity_id,
@@ -358,9 +365,9 @@ class PersistenceMixin:
             baseline_capture=self.baseline_capture,
             profiler=self.profiler,
             max_days=DEFAULT_HISTORY_BOOTSTRAP_DAYS,
-            indoor_temp_entities=self.sensor_hub._indoor_temp_entities,
+            indoor_temp_entities=sorted(thermostat_sensors),
             attic_temp_entity=getattr(self.sensor_hub, "_attic_temp_entity", None),
-            thermostat_temp_entities=getattr(self.sensor_hub, "_thermostat_temp_entities", None),
+            thermostat_temp_entities=thermostat_sensors,
         )
 
         self._history_bootstrap_result = result.reason if not result.success else "ok"

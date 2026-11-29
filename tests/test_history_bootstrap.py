@@ -702,3 +702,34 @@ class TestThermostatCountedOnceInReplay:
         assert points[2].indoor_temp == pytest.approx((65.0 + 61.0) / 2)
         assert points[8].indoor_temp == pytest.approx((64.6 + 61.0) / 2)
         assert {p.indoor_sources for p in points} == {2}
+
+
+class TestReplayUsesTheLiveSignal:
+    """Live learning records the thermostat's reading; the replay must be given the same."""
+
+    def test_coordinator_hands_the_replay_only_the_thermostat_sensors(self):
+        source = open(os.path.join(CC, "coordinator_persistence.py"), encoding="utf-8").read()
+        assert "indoor_temp_entities=sorted(thermostat_sensors)" in source
+        assert "thermostat_temp_entities=thermostat_sensors" in source
+        assert "indoor_temp_entities=self.sensor_hub._indoor_temp_entities" not in source
+
+    def test_live_learning_records_the_thermostat_reading(self):
+        source = open(os.path.join(CC, "coordinator.py"), encoding="utf-8").read()
+        start = source.index("self._last_profiler_status = self.profiler.record_observation(")
+        assert "indoor_temp=thermo_state.indoor_temp," in source[start : start + 200]
+
+    def test_replay_with_only_the_thermostat_sensor_ignores_nothing_else(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        end = start + timedelta(hours=1)
+        points = _build_aligned_timeline(
+            climate_states=_make_climate_states(start, hours=1, indoor_temp_f=65.0, hvac_mode="heat"),
+            outdoor_states=[(start, 40.0), (end, 40.0)],
+            indoor_sensor_timelines=[],
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+            thermostat_sensor_timelines=[[(start, 64.6), (end, 64.6)]],
+        )
+        assert {round(p.indoor_temp, 2) for p in points} == {64.6}
+        assert {p.indoor_sources for p in points} == {1}

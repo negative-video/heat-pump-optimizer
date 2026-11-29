@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.8
+
+### Fixed
+
+- **The default model forecast a warming house.** Before the model has learned anything (a new install, or after a reset) the built-in default is used. Its drift curve described a house that sits 22°F above outdoors with no heat: with the system off, 65°F indoors and 60°F outside, it forecast 74°F a day later. The default now settles 7°F above outdoors. Heating and cooling rates are unchanged.
+- **Cooling planned on cold mornings.** The planner chose its mode from a balance point that says nothing about the cooling limit, so a 37°F morning ahead of a mild afternoon was planned as "cool". Cooling is now planned only when the coming hours average warm enough to lift the house to its cooling limit. In a ten-day replay this removed every such hour (7 of 240).
+- **A balance point from a few hours of data was trusted.** Three hours into learning the fitted balance point could be 31°F, which planned cooling in freezing weather. It is now used only once the drift fit has enough data.
+- **The history replay learned from a different temperature than live learning.** Live learning records the thermostat's own reading; the replay added in 0.5.7 averaged in the room sensors. The replay now uses the thermostat's reading too (its own sensor entity when one is configured, which is finer than the thermostat entity's rounded value).
+
+### Changed
+
+- **Docs: what the indoor sensors feed.** The configuration guide and FAQ said room sensors and the blending options protect the model. They shape the whole-house average on the dashboard and the feels-like temperature; the model learns from the thermostat's reading.
+
 ## 0.5.7
 
 ### Fixed

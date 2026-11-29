@@ -101,7 +101,7 @@ class TestPerformanceModelDefaults:
     def test_from_defaults_creates_valid_model(self):
         model = PerformanceModel.from_defaults()
         assert model is not None
-        assert model.resist_balance_point == 50.0
+        assert model.resist_balance_point == 65.0
         assert model.heat_balance_point == 25.0
 
     def test_cooling_deltas_are_negative(self):

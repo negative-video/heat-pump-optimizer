@@ -1745,10 +1745,19 @@ class HeatPumpOptimizerCoordinator(
         # from a trendline fit to real observations) over the adaptive model's
         # EKF formula, which amplifies small T_mass-T_air gaps by R_int_inv/R_inv
         # and regularly produces absurd values (1000 F+) when poorly converged.
+        # A drift line fitted on a few hours can land anywhere (31 F was seen
+        # three hours into learning, which planned cooling on a freezing
+        # morning), so it is only adopted once the fit has enough data.
         profiler_data = self.profiler.to_profile_data()
         profiler_bp = profiler_data.get("balance_point", {}).get("resist")
-        if profiler_bp is not None:
+        if profiler_bp is not None and self.profiler.has_sufficient_data("resist"):
             self.strategic.resist_balance_point = profiler_bp
+        elif not self.profiler.has_sufficient_data("resist"):
+            self.strategic.resist_balance_point = self.model.resist_balance_point or 50.0
+
+        # Where the comfort limits sit against the weather, for mode detection.
+        self.strategic.cool_threshold = active_model.free_running_outdoor(comfort_cool[1])
+        self.strategic.heat_threshold = active_model.free_running_outdoor(comfort_heat[0])
 
         # Temporarily swap model for optimization if using adaptive model
         original_model = self.optimizer.model

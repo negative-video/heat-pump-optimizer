@@ -101,7 +101,7 @@ class TestFromDefaults:
     def test_balance_points_set(self):
         model = PerformanceModel.from_defaults()
         assert model.heat_balance_point == 25.0
-        assert model.resist_balance_point == 50.0
+        assert model.resist_balance_point == 65.0
 
     def test_setpoints_set(self):
         model = PerformanceModel.from_defaults()
@@ -295,21 +295,21 @@ class TestPassiveDrift:
     """Tests for passive_drift (resist) behavior."""
 
     def test_negative_below_balance_point(self):
-        """Below resist balance point (~50F), house loses heat (negative drift)."""
+        """Below resist balance point (65F), house loses heat (negative drift)."""
         model = PerformanceModel.from_defaults()
         drift = model.passive_drift(30.0)
         assert drift < 0, f"Expected negative drift below balance, got {drift}"
 
     def test_positive_above_balance_point(self):
-        """Above resist balance point (~50F), house gains heat (positive drift)."""
+        """Above resist balance point (65F), house gains heat (positive drift)."""
         model = PerformanceModel.from_defaults()
         drift = model.passive_drift(70.0)
         assert drift > 0, f"Expected positive drift above balance, got {drift}"
 
     def test_near_zero_at_balance_point(self):
-        """At the resist balance point (~50F), drift should be near zero."""
+        """At the resist balance point (65F for a 72F house), drift should be near zero."""
         model = PerformanceModel.from_defaults()
-        drift = model.passive_drift(50.0)
+        drift = model.passive_drift(65.0)
         assert abs(drift) < 0.1, f"Expected near-zero drift at balance point, got {drift}"
 
     def test_magnitude_increases_with_distance_from_balance(self):
@@ -673,4 +673,4 @@ class TestSummary:
         model = PerformanceModel.from_defaults()
         result = model.summary()
         assert "25.0" in result
-        assert "50.0" in result
+        assert "65.0" in result

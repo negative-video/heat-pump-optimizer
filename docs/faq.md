@@ -338,6 +338,8 @@ The problem is that this blending is invisible to any software reading the therm
 
 **If you suspect this is happening**, the `Cross-Sensor Temp Spread` diagnostic sensor is the best first check. Add one or more additional room temperature sensors, then watch the spread between those and your thermostat overnight. A sustained divergence of 2–5°F during sleeping hours that collapses in the morning is the signature pattern.
 
+> **Current limitation:** the model learns from, forecasts and plans against the thermostat's own reading, whatever mode is chosen here. The modes below clean up the whole-house average shown on the dashboard and used for the feels-like temperature; they do not yet keep blending out of the model.
+
 **To address it**, go to **Configure → Indoor Temp Blending** and choose a mitigation mode:
 
 - **Occupancy-Based** — Uses the thermostat's own occupancy sensor. When the thermostat's area is unoccupied but people are home, the thermostat reading is excluded and the integration relies on your other room sensors. This is the most precise option for Ecobee/Nest users because it directly detects the condition that triggers blending.

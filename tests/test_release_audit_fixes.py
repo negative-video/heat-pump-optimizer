@@ -586,3 +586,64 @@ class TestSavingsLedger:
         assert restored.today_report().total_actual_kwh == pytest.approx(
             tracker.today_report().total_actual_kwh
         )
+
+
+class TestModeAgainstComfortLimits:
+    """Cooling is planned only when the weather can lift the house to its cooling limit.
+
+    The balance point is where the house holds the temperature its drift data
+    was recorded at (about 63 F in a winter-learned model), so "warmer than
+    the balance point" does not mean "needs cooling". Replaying ten November
+    days planned cooling on six sub-50 F mornings because of this.
+    """
+
+    def test_cold_morning_before_a_mild_afternoon_is_heat(self):
+        forecast = _forecast([37, 46, 55, 61, 65, 67, 67, 64])  # averages 57.75
+        before = _planner()
+        before.resist_balance_point = 52.5
+        assert before.detect_mode(forecast) == "cool"
+        planner = _planner(cool_threshold=66.0, heat_threshold=53.0)
+        planner.resist_balance_point = 52.5
+        assert planner.detect_mode(forecast) == "heat"
+
+    def test_mild_day_that_cannot_reach_the_cooling_limit_is_not_cool(self):
+        planner = _planner(cool_threshold=69.0, heat_threshold=56.0)
+        assert planner.detect_mode(_forecast([62] * 8)) == "off"
+        assert planner.detect_mode(_forecast([62, 60, 58, 55, 53, 52, 52, 54])) == "heat"
+
+    def test_hot_weather_is_still_cool(self):
+        planner = _planner(cool_threshold=69.0, heat_threshold=56.0)
+        assert planner.detect_mode(_forecast([85] * 8)) == "cool"
+        assert planner.detect_mode(_forecast([72, 75, 78, 80, 80, 78, 75, 72])) == "cool"
+
+    def test_cold_weather_is_still_heat(self):
+        planner = _planner(cool_threshold=69.0, heat_threshold=56.0)
+        assert planner.detect_mode(_forecast([30] * 8)) == "heat"
+
+    def test_without_limits_the_balance_point_decides_as_before(self):
+        planner = _planner()
+        assert planner.cool_threshold is None
+        assert planner.detect_mode(_forecast([62] * 8)) == "cool"
+
+
+class TestFreeRunningOutdoor:
+    def test_default_model_sits_seven_degrees_above_outdoors(self):
+        model = PerformanceModel.from_defaults()
+        assert model.free_running_outdoor(76.0) == pytest.approx(69.0)
+        assert model.free_running_outdoor(63.0) == pytest.approx(56.0)
+
+    def test_matches_where_drift_crosses_zero(self):
+        model = PerformanceModel.from_defaults()
+        for indoor in (60.0, 68.0, 76.0):
+            assert model.passive_drift(model.free_running_outdoor(indoor), indoor) == pytest.approx(0.0, abs=1e-6)
+
+    def test_shifts_with_the_indoor_the_table_was_recorded_at(self):
+        # Drift line crossing zero at 50 F, recorded with the house at 63 F.
+        model = _model(anchor=63.0)
+        assert model.free_running_outdoor(63.0) == pytest.approx(50.0)
+        assert model.free_running_outdoor(76.0) == pytest.approx(63.0)
+
+    def test_no_usable_line_gives_none(self):
+        model = PerformanceModel.from_defaults()
+        model._resist_trendline = {"slope": 0.0, "intercept": 1.0}
+        assert model.free_running_outdoor(70.0) is None
