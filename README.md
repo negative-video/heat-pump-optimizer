@@ -92,7 +92,7 @@ The integration also creates about 65 entities for your own dashboards and autom
 
 A thermostat measures one spot. If that spot gets afternoon sun, or the thermostat blends in a remote sensor when a room is occupied, the model learns that as if the whole house did it.
 
-Add indoor temperature sensors under **Configure → Air Sensors** and the model learns from, forecasts and plans against the average of all of them, the thermostat included. The average is kept on the thermostat's scale, so your comfort range and setpoints still mean what they say.
+Add indoor temperature sensors during setup, or later under **Configure → Advanced settings → Indoor sensing**, and the model learns from, forecasts and plans against the average of all of them, the thermostat included. The average is kept on the thermostat's scale, so your comfort range and setpoints still mean what they say.
 
 On the house this was developed on, two weeks of history gave these forecast errors:
 
@@ -107,6 +107,7 @@ Those figures use the heating runtime and weather that actually happened, so the
 - Put sensors in rooms that differ: sunny and shaded sides, upstairs and down.
 - Leave out a sensor that sits in moving air or next to equipment. One noisy sensor costs more than it adds.
 - A sensor that goes quiet is kept for 3 hours; one that reports unavailable is dropped until it returns.
+- A sensor reading more than 6°F from the rest is left out until it has been back in line for an hour, so one that gets moved or covered does not drag the average.
 
 With no room sensors the model uses the thermostat's own reading, as before. Details are in the [configuration guide](docs/configuration.md#optional-sensors).
 

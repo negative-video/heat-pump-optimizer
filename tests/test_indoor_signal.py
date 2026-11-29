@@ -99,3 +99,65 @@ class TestPersistence:
         assert signal.offset == pytest.approx(0.6)
         signal.seed(3.0)
         assert signal.offset == pytest.approx(0.6)
+
+
+ReadingScreen = mod.ReadingScreen
+OUTLIER_F = mod.OUTLIER_F
+REJOIN_CYCLES = mod.REJOIN_CYCLES
+
+HOUSE = {"thermostat": 64.5, "sitting": 62.5, "kitchen": 63.0}
+
+
+class TestReadingScreen:
+    def test_normal_rooms_all_count(self):
+        kept, moved = ReadingScreen().screen({"thermostat": 64.5, "bedroom": 67.0, "sitting": 62.0, "kitchen": 63.0})
+        assert len(kept) == 4
+        assert moved is False
+
+    def test_sensor_far_from_the_rest_is_left_out(self):
+        screen = ReadingScreen()
+        kept, _ = screen.screen({**HOUSE, "kitchen": 45.0})
+        assert set(kept) == {"thermostat", "sitting"}
+
+    def test_two_readings_cannot_be_judged(self):
+        kept, moved = ReadingScreen().screen({"thermostat": 64.0, "kitchen": 40.0})
+        assert len(kept) == 2
+        assert moved is False
+
+    def test_returning_sensor_waits_an_hour(self):
+        screen = ReadingScreen()
+        screen.screen({**HOUSE, "kitchen": 45.0})
+        for _ in range(REJOIN_CYCLES - 1):
+            kept, _ = screen.screen(HOUSE)
+            assert "kitchen" not in kept
+        kept, _ = screen.screen(HOUSE)
+        assert "kitchen" in kept
+
+    def test_sensor_jumping_alone_is_flagged(self):
+        screen = ReadingScreen()
+        screen.screen(HOUSE)
+        _, moved = screen.screen({**HOUSE, "kitchen": 61.2})  # 1.8 F in one cycle, others still
+        assert moved is True
+
+    def test_whole_house_moving_together_is_not_flagged(self):
+        screen = ReadingScreen()
+        screen.screen(HOUSE)
+        _, moved = screen.screen({k: v + 1.5 for k, v in HOUSE.items()})
+        assert moved is False
+
+    def test_never_discards_everything(self):
+        kept, _ = ReadingScreen().screen({"a": 40.0, "b": 60.0, "c": 80.0})
+        assert kept
+
+    def test_fridge_evening_never_reaches_the_average(self):
+        """The event that prompted this: one of three sensors fell to 29 F over an evening."""
+        screen = ReadingScreen()
+        screen.screen(HOUSE)
+        kitchen, clean = 63.0, True
+        for step in range(60):
+            kitchen = max(29.0, kitchen - 1.5) if step < 30 else min(63.0, kitchen + 0.6)
+            kept, moved = screen.screen({**HOUSE, "kitchen": kitchen})
+            if "kitchen" in kept and not moved and abs(kitchen - 63.0) > 0.01:
+                # The only readings that may slip through are within the outlier band and slow.
+                clean = clean and abs(kitchen - 63.5) <= OUTLIER_F
+        assert clean

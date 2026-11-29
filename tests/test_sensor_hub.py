@@ -1355,3 +1355,41 @@ class TestRawIndoorReading:
         info = hub.get_indoor_temp_info(66.0)
         assert info["value"] == round(r.value, 1)
         assert hub._ema_indoor_temp == smoothed_before
+
+
+class TestSensorScreenInTheAverage:
+    """One misbehaving sensor must not drag the whole-house average."""
+
+    def _hub(self, states):
+        hub = _make_hub(_make_hass(states), indoor_temp_entities=list(states))
+        hub._ema_alpha = 1.0
+        return hub
+
+    def test_sensor_in_a_fridge_is_left_out(self):
+        hub = self._hub({
+            "sensor.sitting": _make_state(62.5, unit="°F"),
+            "sensor.kitchen": _make_state(29.4, unit="°F"),
+        })
+        r = hub.read_indoor_temp(thermostat_temp=64.5)
+        assert r.raw_value == pytest.approx(63.5)
+        assert r.source == "average:2(-1)"
+
+    def test_jump_is_flagged_for_the_learner(self):
+        states = {
+            "sensor.sitting": _make_state(62.5, unit="°F"),
+            "sensor.kitchen": _make_state(63.0, unit="°F"),
+        }
+        hub = self._hub(states)
+        assert hub.read_indoor_temp(thermostat_temp=64.5).moved_alone is False
+        states["sensor.kitchen"] = _make_state(61.0, unit="°F")
+        assert hub.read_indoor_temp(thermostat_temp=64.5).moved_alone is True
+
+    def test_peek_does_not_advance_the_screen(self):
+        states = {
+            "sensor.sitting": _make_state(62.5, unit="°F"),
+            "sensor.kitchen": _make_state(63.0, unit="°F"),
+        }
+        hub = self._hub(states)
+        hub.read_indoor_temp(thermostat_temp=64.5)
+        hub.read_indoor_temp(thermostat_temp=None, peek=True)
+        assert set(hub._reading_screen._previous) == {"sensor.sitting", "sensor.kitchen", "thermostat"}

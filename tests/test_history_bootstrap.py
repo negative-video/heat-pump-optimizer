@@ -799,3 +799,38 @@ class TestWholeHouseSignalInReplay:
         assert points[-1].indoor_temp - points[0].indoor_temp == pytest.approx(1.0)
         # And its mean sits on the thermostat's reading.
         assert sum(p.indoor_temp for p in points) / len(points) == pytest.approx(65.0)
+
+
+class TestReplayScreensSensors:
+    """A sensor that leaves the house mid-history must not teach the model a cooling house."""
+
+    def test_fridge_evening_is_not_learned(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        end = start + timedelta(hours=8)
+        steady = [(start + timedelta(minutes=5 * i), 62.0) for i in range(97)]
+        fridge = []
+        value = 63.0
+        for i in range(97):
+            if 24 <= i < 44:
+                value = max(29.0, value - 1.7)  # into the fridge
+            elif i >= 60:
+                value = min(63.0, value + 0.6)  # back on the counter, warming up
+            fridge.append((start + timedelta(minutes=5 * i), value))
+        points = _build_aligned_timeline(
+            climate_states=_make_climate_states(start, hours=8, indoor_temp_f=64.0, hvac_mode="heat"),
+            outdoor_states=[(start, 68.0), (end, 68.0)],
+            indoor_sensor_timelines=[steady, fridge],
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+        )
+        # While it is far from the others it is not in the average at all.
+        assert points[40].indoor_sources == 2
+        assert points[40].indoor_temp == pytest.approx(63.0)
+        profiler = PerformanceProfiler()
+        _bootstrap_profiler(profiler, points)
+        resist = profiler._bins["resist"]
+        worst = min(acc.mean_delta for acc in resist.values())
+        # The house held steady all evening: nothing like a cooling rate was recorded.
+        assert worst > -0.6

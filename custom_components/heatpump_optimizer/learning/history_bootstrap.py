@@ -26,6 +26,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from ..const import DEFAULT_SENSOR_STALE_MINUTES
+from ..engine.indoor_signal import ReadingScreen
 from .baseline_capture import BaselineCapture
 from .performance_profiler import PerformanceProfiler
 
@@ -65,6 +66,7 @@ class HistoryDataPoint:
     sun_elevation: float | None = None  # degrees above horizon
     indoor_sources: int = 0  # how many readings the indoor average came from
     thermostat_temp: float | None = None  # °F, the thermostat's own reading
+    moved_alone: bool = False  # one indoor sensor jumped this step while the rest did not
 
     @property
     def valid(self) -> bool:
@@ -403,11 +405,12 @@ def _build_aligned_timeline(
 
     # Build aligned data points
     data_points: list[HistoryDataPoint] = []
+    screen = ReadingScreen()
 
     for grid_time in grid_times:
         # Average all available indoor temp sensors at this grid point,
         # matching the live SensorHub's multi-sensor averaging behavior.
-        indoor_readings: list[float] = []
+        indoor_readings: dict[str, float] = {}
 
         # The thermostat's reading: its own sensor entity when one is
         # configured (finer than the climate attribute), else the attribute.
@@ -419,14 +422,19 @@ def _build_aligned_timeline(
         climate_temp = _interpolate_numeric(indoor_timeline, grid_time, MAX_TEMP_GAP_MINUTES)
         thermostat_temp = sum(own_values) / len(own_values) if own_values else climate_temp
         if thermostat_temp is not None:
-            indoor_readings.append(thermostat_temp)
+            indoor_readings["thermostat"] = thermostat_temp
 
-        for sensor_tl in indoor_sensor_timelines:
+        for index, sensor_tl in enumerate(indoor_sensor_timelines):
             val = _interpolate_numeric(sensor_tl, grid_time, MAX_TEMP_GAP_MINUTES)
             if val is not None:
-                indoor_readings.append(val)
+                indoor_readings[f"sensor{index}"] = val
 
-        indoor_temp = sum(indoor_readings) / len(indoor_readings) if indoor_readings else None
+        # The same screen the live average goes through: a sensor far from
+        # the rest is left out, and one that jumps alone is flagged.
+        moved_alone = False
+        if indoor_readings:
+            indoor_readings, moved_alone = screen.screen(indoor_readings)
+        indoor_temp = sum(indoor_readings.values()) / len(indoor_readings) if indoor_readings else None
         outdoor_temp = _interpolate_numeric(outdoor_states, grid_time, MAX_OUTDOOR_GAP_MINUTES)
         hvac_mode = _forward_fill_str(mode_timeline, grid_time) or "off"
         hvac_action = _forward_fill_str(action_timeline, grid_time)
@@ -460,6 +468,7 @@ def _build_aligned_timeline(
                 sun_elevation=sun_elev,
                 indoor_sources=len(indoor_readings),
                 thermostat_temp=thermostat_temp,
+                moved_alone=moved_alone,
             )
         )
 
@@ -606,7 +615,7 @@ def _bootstrap_profiler(
 
         # A sensor joining or leaving the average moves it without the house
         # changing temperature, so that step must not be learned as a rate.
-        if previous_sources is not None and point.indoor_sources != previous_sources:
+        if (previous_sources is not None and point.indoor_sources != previous_sources) or point.moved_alone:
             profiler._previous_indoor_temp = None
             profiler._previous_timestamp = None
         previous_sources = point.indoor_sources

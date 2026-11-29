@@ -946,9 +946,10 @@ class HeatPumpOptimizerCoordinator(
             includes_rooms=bool(indoor_temp_reading and indoor_temp_reading.includes_rooms),
             composition=indoor_temp_reading.source if indoor_temp_reading else None,
         )
-        if self.indoor_signal.composition_changed:
-            # A sensor joined or left the average: that step is not the house
-            # changing temperature and must not be learned as a rate.
+        if self.indoor_signal.composition_changed or (indoor_temp_reading and indoor_temp_reading.moved_alone):
+            # A sensor joined or left the average, or jumped on its own: that
+            # step is not the house changing temperature and must not be
+            # learned as a rate.
             self.profiler._previous_indoor_temp = None
             self.profiler._previous_timestamp = None
         thermo_state = self._in_model_terms(thermo_state)

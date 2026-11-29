@@ -42,6 +42,7 @@ from ..const import (
     DEFAULT_SENSOR_STALE_MINUTES,
 )
 from ..engine.data_types import ForecastPoint
+from ..engine.indoor_signal import ReadingScreen
 
 if TYPE_CHECKING:
     from .area_occupancy import AreaOccupancyManager
@@ -61,6 +62,7 @@ class SensorReading:
     max_spread: float = 0.0  # Max difference between sensors (for divergence detection)
     raw_value: float | None = None  # The same reading before smoothing (indoor temperature only)
     includes_rooms: bool = False  # Indoor temperature: something other than the thermostat is in it
+    moved_alone: bool = False  # Indoor temperature: one sensor jumped this cycle while the rest did not
 
 
 def thermostat_temp_entities(registry: Any, climate_entity_id: str, candidates: list[str]) -> set[str]:
@@ -140,6 +142,7 @@ class SensorHub:
         # They stand in for the thermostat's temperature instead of adding to it.
         self._thermostat_temp_entities: set[str] = set()
         self._last_indoor_reading: SensorReading | None = None
+        self._reading_screen = ReadingScreen()
 
         # Energy/solar
         self._solar_production_entity = solar_production_entity
@@ -562,6 +565,20 @@ class SensorHub:
                 values.append(value)
         return values
 
+    def _fresh_indoor_values(self, exclude_entities: set[str] | None = None) -> dict[str, float]:
+        """Fresh °F reading of each configured indoor sensor, by entity id."""
+        values: dict[str, float] = {}
+        for eid in self._indoor_temp_entities:
+            if exclude_entities and eid in exclude_entities:
+                continue
+            value, unit = self._read_entity_with_unit(eid, -80.0, 200.0, "Indoor temp")
+            if value is None or self._is_stale(self.hass.states.get(eid)):
+                continue
+            if unit == UnitOfTemperature.CELSIUS or unit == "°C":
+                value = TemperatureConverter.convert(value, UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
+            values[eid] = value
+        return values
+
     def _median_filter_indoor_temps(
         self,
         entity_values: list[float],
@@ -670,35 +687,42 @@ class SensorHub:
             # Fall through if no sensors returned
 
         # ── Standard mode (occupancy/schedule exclusion handled by caller via thermostat_temp=None)
-        # 1. Additional room sensors
-        reading = self._read_multi_temp(
-            self._indoor_temp_entities,
-            "Indoor temp",
-            exclude_entities=squelched,
-        )
-        if reading and not reading.stale:
-            # If thermostat also available, include it in the average
+        # Room sensors that are answering, plus the thermostat when it is
+        # allowed in. A sensor far from the rest is left out (ReadingScreen).
+        moved_alone = False
+        readings = self._fresh_indoor_values(exclude_entities=squelched)
+        if readings:
             if thermostat_temp is not None:
-                count = reading.sensor_count
-                total = reading.value * count + thermostat_temp
-                raw_value = total / (count + 1)
-                source = f"average:{count + 1}"
-                sensor_count = count + 1
+                readings["thermostat"] = thermostat_temp
+            kept = readings
+            if not peek:
+                kept, moved_alone = self._reading_screen.screen(readings)
+            rooms = [key for key in kept if key != "thermostat"]
+            raw_value = sum(kept.values()) / len(kept)
+            sensor_count = len(kept)
+            includes_rooms = bool(rooms)
+            if len(kept) == 1:
+                source = f"entity:{rooms[0]}" if rooms else "thermostat"
             else:
-                raw_value = reading.value
-                source = reading.source
-                sensor_count = reading.sensor_count
-            includes_rooms = True
+                source = f"average:{len(kept)}"
+            if len(kept) < len(readings):
+                source += f"(-{len(readings) - len(kept)})"
         elif thermostat_temp is not None:
-            # 2. Thermostat only
+            # Thermostat only
             raw_value = thermostat_temp
 
         if raw_value is None:
             return None
-        return self._indoor_reading(raw_value, source, sensor_count, includes_rooms, peek)
+        return self._indoor_reading(raw_value, source, sensor_count, includes_rooms, peek, moved_alone)
 
     def _indoor_reading(
-        self, raw_value: float, source: str, sensor_count: int, includes_rooms: bool, peek: bool
+        self,
+        raw_value: float,
+        source: str,
+        sensor_count: int,
+        includes_rooms: bool,
+        peek: bool,
+        moved_alone: bool = False,
     ) -> SensorReading:
         """Package an indoor average, smoothing it unless this is a peek."""
         if peek:
@@ -714,6 +738,7 @@ class SensorHub:
             sensor_count=sensor_count,
             raw_value=raw_value,
             includes_rooms=includes_rooms,
+            moved_alone=moved_alone,
         )
         if not peek:
             self._last_indoor_reading = reading

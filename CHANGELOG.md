@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+### Fixed
+
+- **One stray sensor could wreck the whole-house model.** 0.6.0 averaged every indoor sensor with no check. On the development house a sensor had spent an evening in a fridge ten days earlier; the history replay took its 29°F as the house cooling and learned a drift line that had the house falling to 53°F with 80°F outside. With three or more readings, one that is more than 6°F from the median is now left out of the average until it has been back in line for an hour, and a cycle in which one sensor jumps more than 1°F while the others hold still is not learned from. The same screen runs live and in the replay.
+- **README pointed at the wrong settings page** for adding room sensors after setup.
+
 ## 0.6.0
 
 ### Changed
