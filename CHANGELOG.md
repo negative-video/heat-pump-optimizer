@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **New installs start in monitor-only mode.** Setup now defaults to watching and learning without touching the thermostat. Existing installs keep their current mode.
+- **Weekend warm-by default is 9:00 instead of 12:00.** Existing installs that relied on the old default keep 12:00.
+- **Money figures use Home Assistant's currency.** The dashboard no longer hardcodes "$".
+- **Device manufacturer** now reads "negative-video" instead of a personal name.
+- **Monitor-only help text** no longer mentions the removed EKF and says that a mode change needs a reload.
+
 ## 0.5.6
 
 ### Fixed

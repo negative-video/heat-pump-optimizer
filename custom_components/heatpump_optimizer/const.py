@@ -3,6 +3,7 @@
 DOMAIN = "heatpump_optimizer"
 VERSION = "0.5.6"
 PLATFORMS = ["sensor", "binary_sensor", "switch"]
+DEVICE_MANUFACTURER = "negative-video"
 
 # Config keys
 CONF_MONITOR_ONLY = "monitor_only"
@@ -309,7 +310,7 @@ MORNING_RECOVERY_AT_SLEEP_END = "sleep_end"
 
 DEFAULT_MORNING_RECOVERY_MODE = MORNING_RECOVERY_WARM_BY
 DEFAULT_MORNING_WEEKDAY_TIME = "09:00"
-DEFAULT_MORNING_WEEKEND_TIME = "12:00"
+DEFAULT_MORNING_WEEKEND_TIME = "09:00"
 DEFAULT_MORNING_WARM_OUTDOOR_TEMP = 35.0
 
 # Humidity-gated sensor squelching (wet room exclusion)

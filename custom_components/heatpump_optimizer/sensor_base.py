@@ -14,7 +14,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_MODEL_CONFIDENCE_THRESHOLD, DOMAIN, VERSION
+from .const import DEFAULT_MODEL_CONFIDENCE_THRESHOLD, DEVICE_MANUFACTURER, DOMAIN, VERSION
 from .coordinator import HeatPumpOptimizerCoordinator
 
 
@@ -37,7 +37,7 @@ class OptimizerBaseSensor(CoordinatorEntity, SensorEntity):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name="Heat Pump Optimizer",
-            manufacturer="Gerald Burkett",
+            manufacturer=DEVICE_MANUFACTURER,
             model="Heat Pump Optimizer",
             sw_version=VERSION,
             entry_type=None,

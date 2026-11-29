@@ -368,7 +368,7 @@ When the sleep heating minimum is below the daytime heating minimum, something h
 | Setting | Default |
 |---------|---------|
 | **Weekday time** | 9:00 AM |
-| **Weekend time** | 12:00 PM |
+| **Weekend time** | 9:00 AM |
 | **Interim temperature** | Halfway between the sleep and daytime minimums |
 | **Outdoor temperature to finish at** | 35°F |
 

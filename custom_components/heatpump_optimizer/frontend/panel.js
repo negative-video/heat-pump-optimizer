@@ -56,7 +56,27 @@ const ENTITY_ALIASES = {
 // match below remains for entities without a key (binary sensors, the
 // switch) and for frontends that do not expose the registry.
 let ENTITY_IDS_BY_KEY = {};
+
+// Symbol for Home Assistant's configured currency, refreshed with the
+// entity index. Money figures used to be hardcoded to "$".
+let CUR = "$";
+function currencySymbol(hass) {
+  const code = hass && hass.config && hass.config.currency;
+  if (!code || code === "USD") return "$";
+  try {
+    const part = new Intl.NumberFormat(undefined, { style: "currency", currency: code, currencyDisplay: "narrowSymbol" })
+      .formatToParts(0)
+      .find((x) => x.type === "currency");
+    // A lettered symbol ("kr", "CHF") needs a space before the figure.
+    if (part) return esc(/[A-Za-z.]$/.test(part.value) ? part.value + " " : part.value);
+  } catch {
+    // Unknown code or no Intl: fall through to the code itself.
+  }
+  return esc(code) + " ";
+}
+
 function indexEntities(hass) {
+  CUR = currencySymbol(hass);
   const out = {};
   const registry = hass && hass.entities;
   if (registry) {
@@ -364,7 +384,7 @@ function renderDecisionCard(states, hass) {
       const parts = [];
       if (a.temperature_gap != null) parts.push(`${Number(a.temperature_gap).toFixed(1)}\u00b0 gap`);
       if (a.estimated_energy_kwh != null) parts.push(`~${Number(a.estimated_energy_kwh).toFixed(1)} kWh`);
-      if (a.estimated_cost != null) parts.push(`~$${Number(a.estimated_cost).toFixed(2)}`);
+      if (a.estimated_cost != null) parts.push(`~${CUR}${Number(a.estimated_cost).toFixed(2)}`);
       if (parts.length) {
         const startTime = a.scheduled_start
           ? new Date(a.scheduled_start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
@@ -473,7 +493,7 @@ function renderSavingsCard(states, hass, isProjected = false) {
   if (hasValue(copSavings) && Number(copSavings.state) > 0)
     chips.push(`<span class="chip">COP ${fmt(copSavings, 2)} kWh</span>`);
   if (hasValue(rateSavings) && Number(rateSavings.state) > 0)
-    chips.push(`<span class="chip">Rate $${fmt(rateSavings, 2)}</span>`);
+    chips.push(`<span class="chip">Rate ${CUR}${fmt(rateSavings, 2)}</span>`);
   if (hasValue(carbonSavings) && Number(carbonSavings.state) > 0)
     chips.push(`<span class="chip">Carbon ${fmt(carbonSavings, 0)}g</span>`);
   if (hasValue(auxHeatKwh) && Number(auxHeatKwh.state) > 0)
@@ -496,7 +516,7 @@ function renderSavingsCard(states, hass, isProjected = false) {
       ${projectedBanner}
       ${tierNote}
       <div class="savings-grid">
-        ${hasValue(savingsCost) ? `<div class="savings-item"><span class="savings-value">$${fmt(savingsCost, 2)}</span><span class="savings-unit">saved</span></div>` : ""}
+        ${hasValue(savingsCost) ? `<div class="savings-item"><span class="savings-value">${CUR}${fmt(savingsCost, 2)}</span><span class="savings-unit">saved</span></div>` : ""}
         ${hasValue(savingsKwh) ? `<div class="savings-item"><span class="savings-value">${fmt(savingsKwh, 2)}</span><span class="savings-unit">kWh</span></div>` : ""}
         ${hasValue(savingsCo2) ? `<div class="savings-item"><span class="savings-value">${fmt(savingsCo2, 0)}</span><span class="savings-unit">g CO\u2082</span></div>` : ""}
         ${hasValue(comfortHours) ? `<div class="savings-item"><span class="savings-value">+${fmt(comfortHours)}</span><span class="savings-unit">comfort hrs</span></div>` : ""}
@@ -506,7 +526,7 @@ function renderSavingsCard(states, hass, isProjected = false) {
       ${copLine}
       <div class="alltime-row">
         All time:
-        ${hasValue(cumulCost) ? ` $${fmt(cumulCost, 2)}` : ""}
+        ${hasValue(cumulCost) ? ` ${CUR}${fmt(cumulCost, 2)}` : ""}
         ${hasValue(cumulKwh) ? ` \u00b7 ${fmt(cumulKwh, 1)} kWh` : ""}
         ${hasValue(cumulCo2) ? ` \u00b7 ${fmt(cumulCo2, 1)} kg CO\u2082` : ""}
       </div>
@@ -717,7 +737,7 @@ function renderEnvironmentCard(states, hass) {
   // Electricity rate (from outdoor_temp_source attributes)
   if (outdoor?.attributes?.electricity_rate != null) {
     const rate = Number(outdoor.attributes.electricity_rate);
-    items.push(`<div class="env-item"><span class="env-label">Elec Rate</span><span class="env-value">$${rate.toFixed(rate < 0.1 ? 4 : 3)}/kWh</span></div>`);
+    items.push(`<div class="env-item"><span class="env-label">Elec Rate</span><span class="env-value">${CUR}${rate.toFixed(rate < 0.1 ? 4 : 3)}/kWh</span></div>`);
   }
 
   // CO2 intensity
@@ -1367,7 +1387,7 @@ function renderUnifiedTimeline(states, _hass, retro) {
     const a = precond.attributes;
     const parts = [`Arrival: ${a.arrival_time}`];
     if (a.energy_estimate != null) parts.push(`${Number(a.energy_estimate).toFixed(1)} kWh`);
-    if (a.cost_estimate != null) parts.push(`$${Number(a.cost_estimate).toFixed(2)}`);
+    if (a.cost_estimate != null) parts.push(`${CUR}${Number(a.cost_estimate).toFixed(2)}`);
     footerNote += `<div class="timeline-precond">${parts.join(" \u00b7 ")}</div>`;
   }
 
@@ -2310,7 +2330,7 @@ function dvInputs(states) {
   });
   const occ = findEntity(states, "occupancy_forecast");
   if (occ) rows.push(`<tr><td>occupancy</td><td class="dv-mono">${esc((occ.attributes && occ.attributes.source) || "")}</td><td>${esc(occ.state)}</td></tr>`);
-  if (a.electricity_rate != null) rows.push(`<tr><td>rate</td><td class="dv-mono">$${dvFmt(a.electricity_rate, 4)} / kWh</td><td></td></tr>`);
+  if (a.electricity_rate != null) rows.push(`<tr><td>rate</td><td class="dv-mono">${CUR}${dvFmt(a.electricity_rate, 4)} / kWh</td><td></td></tr>`);
   if (!rows.length) return dvEmpty("No source data.");
   return `<div class="dv-scroll"><table class="dv-table"><tbody>${rows.join("")}</tbody></table></div>`;
 }
@@ -2782,7 +2802,7 @@ function dvSavingsStrip(states, dash) {
     ${cell("Measured, 30 d", hasValue(measured) ? `${fmt(measured, 1)}<small> kWh</small>` : "–", ma.saved_pct != null ? `${dvFmt(ma.saved_pct, 1)}%, ${ma.days_compared} days` : `baseline ${e.baseline_days || 0} of ${need} days`)}
     ${cell("A/B trial", trial ? esc(trial.state) : "–", trial && trial.attributes && trial.attributes.difference_pct != null ? `${dvSigned(trial.attributes.difference_pct, 1)}%` : "")}
     ${cell("Ledger", hasValue(total) ? `${fmt(total, 1)}<small> kWh</small>` : "–", reset ? `since ${DV_MONTH[reset.getMonth()]} ${reset.getDate()}` : "")}
-    ${cell("Rate", src && src.attributes && src.attributes.electricity_rate != null ? `$${dvFmt(src.attributes.electricity_rate, 4)}<small> / kWh</small>` : "–", "")}
+    ${cell("Rate", src && src.attributes && src.attributes.electricity_rate != null ? `${CUR}${dvFmt(src.attributes.electricity_rate, 4)}<small> / kWh</small>` : "–", "")}
   </section>`;
 }
 
@@ -2834,7 +2854,7 @@ function dvTwinReason(tw) {
 
 function dvMoney(v) {
   const n = dvNum(v);
-  return n == null ? "–" : (n < 0 ? "−$" : "$") + Math.abs(n).toFixed(2);
+  return n == null ? "–" : (n < 0 ? "−" : "") + CUR + Math.abs(n).toFixed(2);
 }
 
 function dvTwinStrip(tw) {

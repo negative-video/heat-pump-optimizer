@@ -13,7 +13,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, VERSION
+from .const import DEVICE_MANUFACTURER, DOMAIN, VERSION
 from .coordinator import HeatPumpOptimizerCoordinator
 
 
@@ -21,7 +21,7 @@ def _device_info(entry: ConfigEntry) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(DOMAIN, entry.entry_id)},
         name="Heat Pump Optimizer",
-        manufacturer="Gerald Burkett",
+        manufacturer=DEVICE_MANUFACTURER,
         model="Heat Pump Optimizer",
         sw_version=VERSION,
     )

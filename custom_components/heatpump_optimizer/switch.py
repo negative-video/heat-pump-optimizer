@@ -9,7 +9,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_MONITOR_ONLY, DOMAIN, VERSION
+from .const import CONF_MONITOR_ONLY, DEVICE_MANUFACTURER, DOMAIN, VERSION
 from .coordinator import HeatPumpOptimizerCoordinator
 
 
@@ -45,7 +45,7 @@ class OptimizerEnabledSwitch(CoordinatorEntity, SwitchEntity):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name="Heat Pump Optimizer",
-            manufacturer="Gerald Burkett",
+            manufacturer=DEVICE_MANUFACTURER,
             model="Heat Pump Optimizer",
             sw_version=VERSION,
         )

@@ -130,6 +130,25 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
             data.get("initialization_mode", "learning"),
         )
 
+    minor = getattr(config_entry, "minor_version", 1) or 1
+    target_minor = HeatPumpOptimizerConfigFlow.MINOR_VERSION
+    if minor < target_minor:
+        # A changed default must not change how an existing install behaves:
+        # write down the value this entry was really running on.
+        from .entry_migration import pin_changed_defaults
+
+        hass.config_entries.async_update_entry(
+            config_entry,
+            options=pin_changed_defaults(dict(config_entry.options), minor),
+            minor_version=target_minor,
+        )
+        _LOGGER.info(
+            "Migrated entry %s to v%s.%s: kept defaults that have since changed",
+            config_entry.entry_id,
+            target_version,
+            target_minor,
+        )
+
     return True
 
 

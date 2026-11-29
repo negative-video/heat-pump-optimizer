@@ -207,6 +207,9 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Heat Pump Optimizer."""
 
     VERSION = 2
+    # Minor versions pin a changed default onto existing entries; see
+    # async_migrate_entry. A minor bump never blocks a downgrade.
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize the config flow."""
@@ -270,7 +273,7 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
                 selector.EntitySelectorConfig(domain="weather", multiple=True),
             )
 
-        schema[vol.Optional(CONF_MONITOR_ONLY, default=False)] = selector.BooleanSelector()
+        schema[vol.Optional(CONF_MONITOR_ONLY, default=True)] = selector.BooleanSelector()
 
         return self.async_show_form(
             step_id="user",
@@ -554,13 +557,10 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
             errors = _validate_comfort_ranges(user_input)
             if not errors:
                 self._config_data.update(user_input)
-                title = (
-                    "Heat Pump Optimizer (Monitor)"
-                    if self._config_data.get(CONF_MONITOR_ONLY)
-                    else "Heat Pump Optimizer"
-                )
+                # Monitor-only is the default and is meant to be switched off
+                # later, so it no longer goes into the entry title.
                 return self.async_create_entry(
-                    title=title,
+                    title="Heat Pump Optimizer",
                     data=self._config_data,
                 )
 
