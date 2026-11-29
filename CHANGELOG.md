@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+### Fixed
+
+- **Clear nights were forecast as sunny days.** The simulation reads day or night from the forecast's sun elevation, and only the regular five-minute update filled that in. A plan started any other way (at startup, after a settings change, from a service call or an occupancy change) had none, so a clear night used the sunny-day drift and the forecast showed the house holding its temperature until dawn. Found on the live install right after 0.7.0: the forecast was flat through a 50°F night. Every plan now gets sun elevation.
+
 ## 0.7.0
 
 ### Changed

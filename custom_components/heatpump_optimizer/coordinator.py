@@ -1685,6 +1685,17 @@ class HeatPumpOptimizerCoordinator(
         # Correct current hour with ground-truth sensor data (if available)
         forecast = self.sensor_hub.correct_current_forecast(forecast)
 
+        # Every simulation below reads day or night off the forecast's sun
+        # elevation. Only the update cycle filled it in, so a plan started
+        # any other way (startup, a service call, an occupancy change, the
+        # hourly re-plan) had none, and a clear night was simulated with
+        # the sunny-day drift: a house that holds its temperature until dawn.
+        populate_sun_elevation(
+            forecast,
+            latitude=self._get_latitude(),
+            longitude=self.hass.config.longitude or -77.0,
+        )
+
         # Enrich forecast with CO2 and electricity rate data
         await enrich_forecast_with_grid_data(
             self.hass,

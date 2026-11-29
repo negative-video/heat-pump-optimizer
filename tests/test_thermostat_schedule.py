@@ -247,6 +247,32 @@ class TestForecastSimulation:
         assert heating[0].hvac_running
 
 
+class TestNightIsNotSunny:
+    """A forecast without sun elevation reads a clear night as a sunny day."""
+
+    def _model(self):
+        model = PerformanceModel.from_defaults()
+        model._solar_resist_trendlines = {
+            "sunny": {"slope": 0.0145, "intercept": -0.70, "temp_range": [30.0, 70.0]},
+            "night": {"slope": 0.0203, "intercept": -1.23, "temp_range": [30.0, 70.0]},
+        }
+        return model
+
+    def _night(self, sun_elevation):
+        start = datetime(2026, 11, 30, 3, 0, tzinfo=UTC)
+        weather = [
+            ForecastPoint(time=start + timedelta(hours=h), outdoor_temp=50.0, cloud_cover=0.1, sun_elevation=sun_elevation)
+            for h in range(9)
+        ]
+        schedule = [ScheduleEntry(start_time=start, end_time=start + timedelta(hours=8), target_temp=55.0, mode="heat")]
+        return ThermalSimulator(self._model()).simulate(64.0, weather, schedule)
+
+    def test_with_sun_elevation_the_house_cools_overnight(self):
+        with_sun = self._night(-30.0)
+        without = self._night(None)
+        assert with_sun[-1].indoor_temp < without[-1].indoor_temp - 0.5
+
+
 class TestSimulatorStartsMidCycle:
     def test_initial_mode_seeds_the_hysteresis(self):
         start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -275,6 +301,13 @@ class TestWiring:
         assert '"forecast_basis"' in (ROOT / "coordinator_data_builder.py").read_text()
         assert '"forecast_basis"' in (ROOT / "coordinator_dashboard.py").read_text()
         assert 'attrs["forecast_basis"]' in (ROOT / "sensor.py").read_text()
+
+    def test_every_plan_gets_sun_elevation(self):
+        # The plan run fetches its own forecast when it is not handed one.
+        source = (ROOT / "coordinator.py").read_text()
+        run = source[source.index("async def _run_strategic_optimization(") :]
+        run = run[: run.index("self.strategic.optimize,")]
+        assert "populate_sun_elevation(" in run
 
     def test_saved_options_reload_the_entry(self):
         source = (ROOT / "__init__.py").read_text()
