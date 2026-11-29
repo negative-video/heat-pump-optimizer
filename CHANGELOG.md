@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.6
+
+### Fixed
+
+- **Days recorded before the twin was ready were never simulated.** Days closed while the twin fit lacked data stayed unsimulated even after a history import made the fit ready, so the twin waited for a week of new days before grading itself. On startup, stored days that still have their inputs are now simulated, keeping the watts they were closed with.
+
 ## 0.5.5
 
 ### Fixed

@@ -762,6 +762,45 @@ class TwinLedger:
             elif age > INPUTS_KEEP_DAYS:
                 self.records[d].pop("replay_hourly", None)
 
+    def pending_dates(self) -> list[str]:
+        """Live or recorder days that kept their inputs but were never simulated."""
+        return [
+            d
+            for d, rec in sorted(self.records.items())
+            if not rec.get("simulated") and rec.get("source") != "import" and d in self.inputs
+        ]
+
+    def simulate_pending(
+        self,
+        base_model: Any = None,
+        ref_heat: float = DEFAULT_REFERENCE_HEAT_F,
+        ref_cool: float = DEFAULT_REFERENCE_COOL_F,
+        aux_threshold: float | None = None,
+    ) -> list[str]:
+        """Simulate days closed before the fit could (for example before an import).
+
+        The fit already holds these days, so it is not touched. Each day keeps
+        the watts and metered sums it was closed with. Returns the dates that
+        are now simulated.
+        """
+        done = []
+        for d in self.pending_dates():
+            old = self.records[d]
+            inputs = self.inputs[d]
+            prev = self.inputs.get((date.fromisoformat(d) - timedelta(days=1)).isoformat())
+            typical = build_typical_schedule(self.inputs.values(), d, self.tz)
+            rec = self._simulate(
+                inputs, prev, base_model, _watts_of(old), ref_heat, ref_cool, aux_threshold, typical, None
+            )
+            if not rec["simulated"]:
+                continue
+            rec["metered"] = old.get("metered", {})
+            self.records[d] = rec
+            done.append(d)
+        if done:
+            self._today_cache = None
+        return done
+
     def resimulate_reference(self, base_model: Any, ref_heat: float, ref_cool: float) -> int:
         """Section 4.4: rerun the reference arm where inputs remain; flag the rest."""
         n = 0

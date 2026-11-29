@@ -229,28 +229,41 @@ class TwinMixin:
     async def async_resimulate_twin_reference(self) -> None:
         """Section 4.4: rerun stored days' reference arm after the reference changes.
 
+        Also simulates stored days that were closed before the fit was ready.
+
         Options take effect on reload, which runs this. Days whose inputs have
         been pruned (and imported days, which never keep inputs) are flagged
         stale_reference so the savings window skips them.
         """
         ledger = self.twin_ledger
         ref = [*self._twin_reference()]
-        if not any(r.get("ref") != ref or r.get("stale_reference") for r in ledger.records.values()):
+        if not ledger.pending_dates() and not any(
+            r.get("ref") != ref or r.get("stale_reference") for r in ledger.records.values()
+        ):
             return
         self._twin_set_location()
         snapshot = ledger.to_dict()
         tz = ledger.tz
         base_model = self._get_active_model()
+        aux_threshold = self._twin_close_kwargs().get("aux_threshold")
 
-        def _run() -> tuple[TwinLedger, int]:
+        def _run() -> tuple[TwinLedger, list[str], int]:
             tmp = TwinLedger.from_dict(snapshot, tz)
-            return tmp, tmp.resimulate_reference(base_model, ref[0], ref[1])
+            # Days closed before the fit was ready (for example before a
+            # history import) can be simulated now that it is
+            done = tmp.simulate_pending(base_model, ref[0], ref[1], aux_threshold)
+            return tmp, done, tmp.resimulate_reference(base_model, ref[0], ref[1])
 
-        tmp, n = await self.hass.async_add_executor_job(_run)
+        tmp, done, n = await self.hass.async_add_executor_job(_run)
+        for d in done:
+            if d in ledger.records:
+                ledger.records[d] = tmp.records[d]
+        if done:
+            _LOGGER.info("Twin simulated %d stored days that were closed before the fit was ready", len(done))
         stale = 0
         for d, rec in tmp.records.items():
             live = ledger.records.get(d)
-            if live is None:
+            if live is None or d in done:
                 continue
             if rec.get("stale_reference"):
                 live["stale_reference"] = True
