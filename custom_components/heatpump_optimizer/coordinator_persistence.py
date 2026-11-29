@@ -19,6 +19,7 @@ from .const import DEFAULT_HISTORY_BOOTSTRAP_DAYS
 from .coordinator_twin import twin_location
 from .dashboard_archive import DashboardArchive
 from .engine.counterfactual_simulator import CounterfactualSimulator
+from .engine.indoor_signal import IndoorSignal
 from .learning.ab_trial import ABTrial
 from .learning.aux_heat_learner import AuxHeatLearner
 from .learning.baseline_capture import BaselineCapture
@@ -101,6 +102,7 @@ class PersistenceMixin:
             "coefficient_calibrator": self.coeff_calibrator.to_dict(),
             "_history_bootstrap_completed": self._history_bootstrap_completed,
             "_bootstrap_retry_count": self._bootstrap_retry_count,
+            "indoor_signal": self.indoor_signal.to_dict(),
         }
         await self._store.async_save(data)
 
@@ -194,6 +196,7 @@ class PersistenceMixin:
             self.strategic.restore_recovery_state(stored.get("morning_recovery_starts"))
         except (TypeError, ValueError, AttributeError):
             _LOGGER.warning("Failed to restore morning recovery state", exc_info=True)
+        self.indoor_signal = IndoorSignal.from_dict(stored.get("indoor_signal"))
         try:
             history = [float(t) for t in stored.get("temp_history") or []]
             if history:
@@ -348,11 +351,9 @@ class PersistenceMixin:
         """
         from .learning.history_bootstrap import async_bootstrap_from_history
 
-        # Live learning records the thermostat's own temperature, because that
-        # is the reading the thermostat acts on. The replay must learn from
-        # the same signal, so of the configured indoor sensors it is given
-        # only the thermostat's own (a finer copy of that reading); room
-        # sensors are left out, as they are live.
+        # Live learning records the whole-house average on the thermostat's
+        # scale (engine/indoor_signal.py). The replay is given the same
+        # sensors and builds the same signal, so the two never mix.
         thermostat_sensors = set(getattr(self.sensor_hub, "_thermostat_temp_entities", None) or ())
 
         result = await async_bootstrap_from_history(
@@ -365,7 +366,7 @@ class PersistenceMixin:
             baseline_capture=self.baseline_capture,
             profiler=self.profiler,
             max_days=DEFAULT_HISTORY_BOOTSTRAP_DAYS,
-            indoor_temp_entities=sorted(thermostat_sensors),
+            indoor_temp_entities=list(self.sensor_hub._indoor_temp_entities),
             attic_temp_entity=getattr(self.sensor_hub, "_attic_temp_entity", None),
             thermostat_temp_entities=thermostat_sensors,
         )
@@ -373,6 +374,9 @@ class PersistenceMixin:
         self._history_bootstrap_result = result.reason if not result.success else "ok"
 
         if result.success:
+            # Start live cycles from the offset the replay measured.
+            self.indoor_signal.seed(result.thermostat_offset)
+
             # Reset profiler tracking so the first live cycle starts clean
             # (avoids perpetual skipped_interval from stale bootstrap timestamp)
             self.profiler._previous_indoor_temp = None

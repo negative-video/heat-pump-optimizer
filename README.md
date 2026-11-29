@@ -14,6 +14,7 @@ It starts in **monitor-only** mode. It watches, learns and forecasts, and does n
 
 - **A forecast you can check.** Indoor temperature for the next 24 hours, drawn next to what actually happened, with the forecast error shown.
 - **A measured model of your house.** How fast it drifts with the system off, and how fast the heat pump heats and cools, at each outdoor temperature. Learned from your own thermostat history, not from a spec sheet.
+- **The whole house, not one wall.** Add room temperature sensors and the model learns from the average of all of them instead of the thermostat alone.
 - **Energy views.** Runtime against outdoor temperature, by hour and by month, how long each morning warm-up took, and how much resistance strip heat ran.
 - **Optional control.** Holds your comfort range, shapes the morning warm-up around the forecast, widens the range when nobody is home, and backs off when someone changes the thermostat by hand.
 
@@ -51,7 +52,7 @@ Setup has six screens. Only the first needs an answer; the rest are pre-filled o
 |--------|--------------|
 | **Equipment** | Your thermostat and weather source. Monitor-only is ticked by default. |
 | **HVAC System Specs** | Home size, tonnage, auxiliary heat. Optional. |
-| **Air Sensors** | Extra indoor and outdoor sensors. Detected ones are pre-filled. Optional. |
+| **Air Sensors** | Extra indoor and outdoor sensors. Detected ones are pre-filled. Optional, but see [Room sensors](#room-sensors). |
 | **Presence Detection** | People or presence sensors for home and away. Optional. |
 | **Thermal Model** | Learn automatically (the default) or restore an exported model. |
 | **Temperature Boundaries** | Your comfort range and the safety limits that are never crossed. |
@@ -86,6 +87,28 @@ This example has 21 months behind it because past thermostat history was importe
 **Overview**: a summary of the above.
 
 The integration also creates about 65 entities for your own dashboards and automations. Most are diagnostic. See the [entity reference](docs/entities.md).
+
+## Room sensors
+
+A thermostat measures one spot. If that spot gets afternoon sun, or the thermostat blends in a remote sensor when a room is occupied, the model learns that as if the whole house did it.
+
+Add indoor temperature sensors under **Configure → Air Sensors** and the model learns from, forecasts and plans against the average of all of them, the thermostat included. The average is kept on the thermostat's scale, so your comfort range and setpoints still mean what they say.
+
+On the house this was developed on, two weeks of history gave these forecast errors:
+
+| Forecast ahead | Thermostat only | Thermostat + 4 room sensors |
+|----------------|-----------------|-----------------------------|
+| 1 hour | 0.46°F | 0.24°F |
+| 6 hours | 1.11°F | 0.62°F |
+| 24 hours | 1.22°F | 0.61°F |
+
+Those figures use the heating runtime and weather that actually happened, so they measure the model alone. A few things help:
+
+- Put sensors in rooms that differ: sunny and shaded sides, upstairs and down.
+- Leave out a sensor that sits in moving air or next to equipment. One noisy sensor costs more than it adds.
+- A sensor that goes quiet is kept for 3 hours; one that reports unavailable is dropped until it returns.
+
+With no room sensors the model uses the thermostat's own reading, as before. Details are in the [configuration guide](docs/configuration.md#optional-sensors).
 
 ## Turning on control
 

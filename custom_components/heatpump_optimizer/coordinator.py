@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 from typing import Any
@@ -185,6 +186,7 @@ from .engine.data_types import (
     PreconditionPlan,
     ScheduleEntry,
 )
+from .engine.indoor_signal import IndoorSignal
 from .engine.morning_recovery import (
     RECOVERY_MODES,
     MorningRecoveryConfig,
@@ -600,6 +602,12 @@ class HeatPumpOptimizerCoordinator(
         self.baseline_capture = BaselineCapture()
         self.counterfactual = CounterfactualSimulator(deadband=self._thermostat_deadband)
 
+        # The indoor temperature the model works in: the whole-house average
+        # on the thermostat's scale (engine/indoor_signal.py).
+        self.indoor_signal = IndoorSignal()
+        self._model_indoor_temp: float | None = None
+        self._thermostat_indoor_temp: float | None = None
+
         # Measured, weather-normalized savings (headline) and the A/B trial
         # that can validate them. These deliberately do not depend on the
         # thermal model.
@@ -920,9 +928,30 @@ class HeatPumpOptimizerCoordinator(
         # Compute cross-sensor spread for diagnostics (always, regardless of mode)
         self._cross_sensor_spread_f: float = 0.0
         if thermo_state.indoor_temp is not None and self.sensor_hub._indoor_temp_entities:
-            entity_only_reading = self.sensor_hub.read_indoor_temp(thermostat_temp=None)
+            entity_only_reading = self.sensor_hub.read_indoor_temp(thermostat_temp=None, peek=True)
             if entity_only_reading is not None:
                 self._cross_sensor_spread_f = abs(thermo_state.indoor_temp - entity_only_reading.value)
+
+        # From here on the cycle works in the model's indoor temperature: the
+        # whole-house average, shifted onto the thermostat's scale. Learning,
+        # forecasting, planning and scoring all read thermo_state.indoor_temp,
+        # so this one substitution moves them together. With no room sensors
+        # it is the thermostat's own reading, as before.
+        self._thermostat_indoor_temp = self.sensor_hub.thermostat_reading(thermo_state.indoor_temp)
+        self._model_indoor_temp = self.indoor_signal.update(
+            # A thermostat reading that was kept out of the average as
+            # suspect is not evidence about the offset either.
+            self._thermostat_indoor_temp if effective_thermo_temp is not None else None,
+            indoor_temp_reading.raw_value if indoor_temp_reading else None,
+            includes_rooms=bool(indoor_temp_reading and indoor_temp_reading.includes_rooms),
+            composition=indoor_temp_reading.source if indoor_temp_reading else None,
+        )
+        if self.indoor_signal.composition_changed:
+            # A sensor joined or left the average: that step is not the house
+            # changing temperature and must not be learned as a rate.
+            self.profiler._previous_indoor_temp = None
+            self.profiler._previous_timestamp = None
+        thermo_state = self._in_model_terms(thermo_state)
 
         # Calculate apparent temperature (humidity-adjusted feels-like temp)
         if effective_indoor_temp is not None and self._current_indoor_humidity is not None:
@@ -1662,7 +1691,7 @@ class HeatPumpOptimizerCoordinator(
             tou_schedule=self._tou_schedule,
         )
 
-        thermo_state = self.thermostat.read_state()
+        thermo_state = self._in_model_terms(self.thermostat.read_state())
         if not thermo_state.available or thermo_state.indoor_temp is None:
             _LOGGER.warning("Thermostat unavailable — cannot optimize")
             return
@@ -2157,6 +2186,13 @@ class HeatPumpOptimizerCoordinator(
         await self.async_request_refresh()
 
         _LOGGER.info("Model reset complete — learning from scratch with fresh EKF")
+
+    def _in_model_terms(self, state):
+        """A thermostat state with its temperature replaced by the model's indoor temperature."""
+        model_indoor = self._model_indoor_temp
+        if model_indoor is None or state is None or state.indoor_temp is None:
+            return state
+        return replace(state, indoor_temp=model_indoor)
 
     def _mark_thermostat_temp_entities(self) -> None:
         """Find indoor sensors that are the thermostat's own, so it counts once."""

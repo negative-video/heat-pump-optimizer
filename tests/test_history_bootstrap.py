@@ -705,18 +705,22 @@ class TestThermostatCountedOnceInReplay:
 
 
 class TestReplayUsesTheLiveSignal:
-    """Live learning records the thermostat's reading; the replay must be given the same."""
+    """Live learning and the replay must build the same indoor signal from the same sensors."""
 
-    def test_coordinator_hands_the_replay_only_the_thermostat_sensors(self):
+    def test_coordinator_hands_the_replay_every_indoor_sensor(self):
         source = open(os.path.join(CC, "coordinator_persistence.py"), encoding="utf-8").read()
-        assert "indoor_temp_entities=sorted(thermostat_sensors)" in source
+        assert "indoor_temp_entities=list(self.sensor_hub._indoor_temp_entities)" in source
         assert "thermostat_temp_entities=thermostat_sensors" in source
-        assert "indoor_temp_entities=self.sensor_hub._indoor_temp_entities" not in source
+        assert "self.indoor_signal.seed(result.thermostat_offset)" in source
 
-    def test_live_learning_records_the_thermostat_reading(self):
+    def test_live_learning_records_the_model_signal(self):
         source = open(os.path.join(CC, "coordinator.py"), encoding="utf-8").read()
-        start = source.index("self._last_profiler_status = self.profiler.record_observation(")
-        assert "indoor_temp=thermo_state.indoor_temp," in source[start : start + 200]
+        swap = source.index("thermo_state = self._in_model_terms(thermo_state)")
+        record = source.index("self._last_profiler_status = self.profiler.record_observation(")
+        # The substitution happens before learning, and learning reads the substituted state.
+        assert swap < record
+        assert "indoor_temp=thermo_state.indoor_temp," in source[record : record + 200]
+        assert "self.indoor_signal.update(" in source[:swap]
 
     def test_replay_with_only_the_thermostat_sensor_ignores_nothing_else(self):
         start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
@@ -733,3 +737,65 @@ class TestReplayUsesTheLiveSignal:
         )
         assert {round(p.indoor_temp, 2) for p in points} == {64.6}
         assert {p.indoor_sources for p in points} == {1}
+
+
+class TestWholeHouseSignalInReplay:
+    """The average is shifted onto the thermostat's scale, as live does."""
+
+    def _points(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        end = start + timedelta(hours=2)
+        # Room sensor only has history for the second hour.
+        return _build_aligned_timeline(
+            climate_states=_make_climate_states(start, hours=2, indoor_temp_f=65.0, hvac_mode="heat"),
+            outdoor_states=[(start, 40.0), (end, 40.0)],
+            indoor_sensor_timelines=[[(start + timedelta(hours=1), 61.0), (end, 61.0)]],
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+        )
+
+    def test_thermostat_reading_is_kept_on_each_point(self):
+        points = self._points()
+        assert {p.thermostat_temp for p in points} == {65.0}
+
+    def test_average_is_shifted_to_the_thermostat_scale(self):
+        points = self._points()
+        assert points[20].indoor_temp == pytest.approx(63.0)  # plain average of 65 and 61
+        offset = hb_mod._align_to_thermostat(points)
+        assert offset == pytest.approx(2.0)
+        assert points[20].indoor_temp == pytest.approx(65.0)
+        # Thermostat-only points were already on that scale and are untouched.
+        assert points[3].indoor_temp == pytest.approx(65.0)
+
+    def test_no_room_sensors_means_no_offset(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        points = _build_aligned_timeline(
+            climate_states=_make_climate_states(start, hours=1, indoor_temp_f=65.0, hvac_mode="heat"),
+            outdoor_states=[(start, 40.0), (start + timedelta(hours=1), 40.0)],
+            indoor_sensor_timelines=[],
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=start + timedelta(hours=1),
+        )
+        assert hb_mod._align_to_thermostat(points) is None
+
+    def test_house_movement_survives_the_shift(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        end = start + timedelta(hours=1)
+        points = _build_aligned_timeline(
+            climate_states=_make_climate_states(start, hours=1, indoor_temp_f=65.0, hvac_mode="heat"),
+            outdoor_states=[(start, 40.0), (end, 40.0)],
+            indoor_sensor_timelines=[[(start, 60.0), (end, 62.0)]],  # the room warms 2 F in the hour
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+        )
+        hb_mod._align_to_thermostat(points)
+        # Average of a flat thermostat and a room that rose 2 F: the signal rises 1 F.
+        assert points[-1].indoor_temp - points[0].indoor_temp == pytest.approx(1.0)
+        # And its mean sits on the thermostat's reading.
+        assert sum(p.indoor_temp for p in points) / len(points) == pytest.approx(65.0)

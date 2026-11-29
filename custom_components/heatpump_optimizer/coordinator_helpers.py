@@ -462,7 +462,7 @@ class HelpersMixin:
 
         outdoor = self.sensor_hub.get_outdoor_temp_info(self.strategic.forecast_snapshot)
         outdoor_val = outdoor.get("value") if outdoor else None
-        indoor = self.thermostat.read_state()
+        indoor = self._in_model_terms(self.thermostat.read_state())
         indoor_val = getattr(indoor, "indoor_temp", None) if indoor else None
         if outdoor_val is None or indoor_val is None:
             return None

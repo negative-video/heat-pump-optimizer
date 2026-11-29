@@ -16,6 +16,7 @@ one subsystem: every subsystem the coordinator owns must survive a
 save/restore round trip.
 """
 
+import types
 import asyncio
 from unittest.mock import MagicMock
 
@@ -89,6 +90,7 @@ class _StubCoordinator(PersistenceMixin):
         self._phase = "idle"
         self._active = True
         self._history_bootstrap_completed = False
+        self.indoor_signal = types.SimpleNamespace(to_dict=lambda: {"offset": 0.4, "samples": 12})
         self._bootstrap_retry_count = 0
 
         # Real objects for the two subsystems under test; mocks for the rest.

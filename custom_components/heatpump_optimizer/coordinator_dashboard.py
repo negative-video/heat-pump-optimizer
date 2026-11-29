@@ -110,8 +110,10 @@ class DashboardMixin:
     ) -> None:
         local_now = dt_util.as_local(now)
         planned_start, deadline = self._planned_recovery_today(local_now)
+        # thermo_state carries the model's indoor temperature by this point;
+        # the chart shows the same signal the forecast is made in.
         thermostat_indoor = getattr(thermo_state, "indoor_temp", None)
-        shown_indoor = getattr(self, "_effective_indoor_temp", None)
+        shown_indoor = getattr(self, "_model_indoor_temp", None)
         action = getattr(thermo_state, "hvac_action", None)
         if aux_heat_active and action not in ("heating", "cooling"):
             action = "heating"  # strips alone still heat the house

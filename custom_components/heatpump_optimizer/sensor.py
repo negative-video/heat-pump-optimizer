@@ -601,6 +601,11 @@ class IndoorTempSourceSensor(OptimizerBaseSensor):
             "stale": info.get("stale", False),
             "entity_count": info.get("entity_count", 0),
             "entities": info.get("entities", []),
+            # What the model works in, and how it relates to the thermostat.
+            "model_temperature": info.get("model_temperature"),
+            "thermostat_temperature": info.get("thermostat_temperature"),
+            "thermostat_offset": info.get("thermostat_offset"),
+            "thermostat_entities": info.get("thermostat_entities", []),
         }
 
 

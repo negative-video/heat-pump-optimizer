@@ -64,6 +64,7 @@ class HistoryDataPoint:
     attic_temp: float | None = None  # °F, for solar-aware profiler binning
     sun_elevation: float | None = None  # degrees above horizon
     indoor_sources: int = 0  # how many readings the indoor average came from
+    thermostat_temp: float | None = None  # °F, the thermostat's own reading
 
     @property
     def valid(self) -> bool:
@@ -80,6 +81,7 @@ class BootstrapResult:
     baseline_observations: int = 0
     profiler_observations: int = 0
     final_confidence: float = 0.0
+    thermostat_offset: float | None = None  # thermostat minus whole-house average, °F
 
 
 async def _async_wait_recorder_ready(recorder: Any, timeout: float) -> bool:
@@ -250,6 +252,9 @@ async def async_bootstrap_from_history(
             reason=f"insufficient_valid_points ({len(valid_points)})",
         )
 
+    # 3b. Put the whole-house average on the thermostat's scale, as live does.
+    thermostat_offset = _align_to_thermostat(data_points)
+
     # 4. Bootstrap baseline capture
     baseline_count = _bootstrap_baseline(baseline_capture, data_points)
 
@@ -262,7 +267,31 @@ async def async_bootstrap_from_history(
         baseline_observations=baseline_count,
         profiler_observations=profiler_count,
         final_confidence=profiler.confidence(raw=True),
+        thermostat_offset=thermostat_offset,
     )
+
+
+def _align_to_thermostat(data_points: list[HistoryDataPoint]) -> float | None:
+    """Shift the whole-house average onto the thermostat's scale.
+
+    Where room sensors contribute, the indoor value becomes the average plus
+    the mean difference between the thermostat and that average, so it moves
+    like the house and reads like the thermostat. Points with only the
+    thermostat are already on that scale. Returns the offset, or None when
+    no point had both.
+    """
+    differences = [
+        point.thermostat_temp - point.indoor_temp
+        for point in data_points
+        if point.indoor_sources > 1 and point.thermostat_temp is not None and point.indoor_temp is not None
+    ]
+    if not differences:
+        return None
+    offset = sum(differences) / len(differences)
+    for point in data_points:
+        if point.indoor_sources > 1 and point.indoor_temp is not None:
+            point.indoor_temp += offset
+    return offset
 
 
 # ── Timeline building ───────────────────────────────────────────────────
@@ -388,10 +417,9 @@ def _build_aligned_timeline(
             if (value := _interpolate_numeric(timeline, grid_time, MAX_TEMP_GAP_MINUTES)) is not None
         ]
         climate_temp = _interpolate_numeric(indoor_timeline, grid_time, MAX_TEMP_GAP_MINUTES)
-        if own_values:
-            indoor_readings.append(sum(own_values) / len(own_values))
-        elif climate_temp is not None:
-            indoor_readings.append(climate_temp)
+        thermostat_temp = sum(own_values) / len(own_values) if own_values else climate_temp
+        if thermostat_temp is not None:
+            indoor_readings.append(thermostat_temp)
 
         for sensor_tl in indoor_sensor_timelines:
             val = _interpolate_numeric(sensor_tl, grid_time, MAX_TEMP_GAP_MINUTES)
@@ -431,6 +459,7 @@ def _build_aligned_timeline(
                 attic_temp=attic,
                 sun_elevation=sun_elev,
                 indoor_sources=len(indoor_readings),
+                thermostat_temp=thermostat_temp,
             )
         )
 

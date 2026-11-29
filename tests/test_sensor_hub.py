@@ -1311,3 +1311,47 @@ class TestThermostatCountedOnce:
         hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
         hub.set_thermostat_temp_entities({"sensor.elsewhere"})
         assert hub._thermostat_temp_entities == set()
+
+
+class TestRawIndoorReading:
+    """The model learns from the unsmoothed average; the display value stays smoothed."""
+
+    def _hub(self, states):
+        return _make_hub(_make_hass(states), indoor_temp_entities=list(states))
+
+    def test_raw_value_and_rooms_flag(self):
+        hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
+        r = hub.read_indoor_temp(thermostat_temp=66.0)
+        assert r.raw_value == pytest.approx(63.0)
+        assert r.includes_rooms is True
+
+    def test_thermostat_only_has_no_rooms(self):
+        hub = _make_hub(_make_hass({}))
+        r = hub.read_indoor_temp(thermostat_temp=66.0)
+        assert r.raw_value == pytest.approx(66.0)
+        assert r.includes_rooms is False
+
+    def test_raw_value_is_not_smoothed(self):
+        states = {"sensor.kitchen": _make_state(60.0, unit="°F")}
+        hub = self._hub(states)
+        hub.read_indoor_temp(thermostat_temp=60.0)
+        states["sensor.kitchen"] = _make_state(70.0, unit="°F")
+        r = hub.read_indoor_temp(thermostat_temp=70.0)
+        assert r.raw_value == pytest.approx(70.0)
+        assert r.value < 70.0  # the display value lags
+
+    def test_peek_leaves_the_smoothing_alone(self):
+        hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
+        first = hub.read_indoor_temp(thermostat_temp=66.0)
+        peeked = hub.read_indoor_temp(thermostat_temp=None, peek=True)
+        assert peeked.value == pytest.approx(60.0)
+        again = hub.read_indoor_temp(thermostat_temp=66.0)
+        assert again.value == pytest.approx(first.value)
+
+    def test_info_reports_the_cycle_reading_without_reading_again(self):
+        hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
+        r = hub.read_indoor_temp(thermostat_temp=66.0)
+        smoothed_before = hub._ema_indoor_temp
+        info = hub.get_indoor_temp_info(66.0)
+        assert info["value"] == round(r.value, 1)
+        assert hub._ema_indoor_temp == smoothed_before

@@ -59,6 +59,8 @@ class SensorReading:
     stale: bool = False  # True if > DEFAULT_SENSOR_STALE_MINUTES old
     sensor_count: int = 1  # Number of sensors contributing to this reading
     max_spread: float = 0.0  # Max difference between sensors (for divergence detection)
+    raw_value: float | None = None  # The same reading before smoothing (indoor temperature only)
+    includes_rooms: bool = False  # Indoor temperature: something other than the thermostat is in it
 
 
 def thermostat_temp_entities(registry: Any, climate_entity_id: str, candidates: list[str]) -> set[str]:
@@ -137,6 +139,7 @@ class SensorHub:
         # Indoor sensors that are the thermostat's own reading (same device).
         # They stand in for the thermostat's temperature instead of adding to it.
         self._thermostat_temp_entities: set[str] = set()
+        self._last_indoor_reading: SensorReading | None = None
 
         # Energy/solar
         self._solar_production_entity = solar_production_entity
@@ -605,6 +608,10 @@ class SensorHub:
         """Mark indoor sensors that are the thermostat's own reading."""
         self._thermostat_temp_entities = set(entity_ids) & set(self._indoor_temp_entities)
 
+    def thermostat_reading(self, thermostat_temp: float | None) -> float | None:
+        """The thermostat's own temperature at its best available resolution."""
+        return self._thermostat_reading(thermostat_temp)
+
     def _thermostat_reading(self, thermostat_temp: float | None) -> float | None:
         """The thermostat's temperature, counted once.
 
@@ -621,14 +628,20 @@ class SensorHub:
     def read_indoor_temp(
         self,
         thermostat_temp: float | None = None,
+        *,
+        peek: bool = False,
     ) -> SensorReading | None:
         """Indoor temp: entity average → thermostat.
 
-        Applies EMA smoothing to reduce noise-driven setpoint corrections.
+        ``value`` is EMA-smoothed for display; ``raw_value`` is the same
+        average unsmoothed, which is what the model learns from. With
+        ``peek`` the smoothing state is left alone and ``value`` is the raw
+        average: for a side calculation that must not disturb the main one.
         """
         raw_value: float | None = None
         source = "thermostat"
         sensor_count = 1
+        includes_rooms = False
 
         # ── Humidity-gated squelching (wet rooms), and the thermostat's own
         # sensor, which enters through thermostat_temp instead.
@@ -652,15 +665,8 @@ class SensorHub:
                     self._blend_outlier_threshold_f,
                 )
             if filtered_avg is not None:
-                self._ema_indoor_temp = self._apply_ema(filtered_avg, self._ema_indoor_temp, self._ema_alpha)
                 total_sensors = len(entity_values) + (1 if thermostat_temp is not None else 0)
-                return SensorReading(
-                    value=self._ema_indoor_temp,
-                    source=filter_source,
-                    timestamp=self._now(),
-                    stale=False,
-                    sensor_count=total_sensors,
-                )
+                return self._indoor_reading(filtered_avg, filter_source, total_sensors, bool(entity_values), peek)
             # Fall through if no sensors returned
 
         # ── Standard mode (occupancy/schedule exclusion handled by caller via thermostat_temp=None)
@@ -682,23 +688,36 @@ class SensorHub:
                 raw_value = reading.value
                 source = reading.source
                 sensor_count = reading.sensor_count
+            includes_rooms = True
         elif thermostat_temp is not None:
             # 2. Thermostat only
             raw_value = thermostat_temp
 
         if raw_value is None:
             return None
+        return self._indoor_reading(raw_value, source, sensor_count, includes_rooms, peek)
 
-        # Apply EMA smoothing
-        self._ema_indoor_temp = self._apply_ema(raw_value, self._ema_indoor_temp, self._ema_alpha)
-
-        return SensorReading(
-            value=self._ema_indoor_temp,
+    def _indoor_reading(
+        self, raw_value: float, source: str, sensor_count: int, includes_rooms: bool, peek: bool
+    ) -> SensorReading:
+        """Package an indoor average, smoothing it unless this is a peek."""
+        if peek:
+            value = raw_value
+        else:
+            self._ema_indoor_temp = self._apply_ema(raw_value, self._ema_indoor_temp, self._ema_alpha)
+            value = self._ema_indoor_temp
+        reading = SensorReading(
+            value=value,
             source=source,
             timestamp=self._now(),
             stale=False,
             sensor_count=sensor_count,
+            raw_value=raw_value,
+            includes_rooms=includes_rooms,
         )
+        if not peek:
+            self._last_indoor_reading = reading
+        return reading
 
     # ── Indoor humidity ───────────────────────────────────────────────
 
@@ -748,12 +767,16 @@ class SensorHub:
         if value is None:
             return self.read_indoor_temp(thermostat_temp)
 
-        return SensorReading(
+        reading = SensorReading(
             value=value,
             source=source,
             timestamp=self._now(),
             stale=False,
+            raw_value=value,
+            includes_rooms=True,
         )
+        self._last_indoor_reading = reading
+        return reading
 
     def read_weighted_indoor_humidity(
         self,
@@ -1225,8 +1248,12 @@ class SensorHub:
         self,
         thermostat_temp: float | None = None,
     ) -> dict:
-        """Diagnostic info about the indoor temperature reading."""
-        reading = self.read_indoor_temp(thermostat_temp)
+        """Diagnostic info about the indoor temperature reading.
+
+        Reports the reading the update cycle already took; taking another
+        here would smooth the average a second time.
+        """
+        reading = self._last_indoor_reading or self.read_indoor_temp(thermostat_temp, peek=True)
         return {
             "value": round(reading.value, 1) if reading else None,
             "source": reading.source if reading else "unavailable",

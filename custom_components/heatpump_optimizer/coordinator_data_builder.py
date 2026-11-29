@@ -49,6 +49,14 @@ def _thermal_keys(profile) -> dict[str, Any]:
     }
 
 
+def _round1(value: float | None) -> float | None:
+    return None if value is None else round(value, 1)
+
+
+def _round2(value: float | None) -> float | None:
+    return None if value is None else round(value, 2)
+
+
 class DataBuilderMixin:
     """Methods that serialize coordinator state into the sensor payload."""
 
@@ -262,9 +270,12 @@ class DataBuilderMixin:
             "forecast_detail": self._build_forecast_detail(schedule),
             # SensorHub diagnostics
             "outdoor_temp_info": _outdoor_info,
-            "indoor_temp_info": self.sensor_hub.get_indoor_temp_info(
-                thermo_state.indoor_temp if thermo_state else None
-            ),
+            "indoor_temp_info": {
+                **self.sensor_hub.get_indoor_temp_info(getattr(self, "_thermostat_indoor_temp", None)),
+                "model_temperature": _round1(getattr(self, "_model_indoor_temp", None)),
+                "thermostat_temperature": _round1(getattr(self, "_thermostat_indoor_temp", None)),
+                "thermostat_offset": _round2(self.indoor_signal.offset),
+            },
             # Savings tracking — suppress unreliable values during learning
             # (tracker still records internally so data is ready when tier upgrades)
             "savings_kwh_today": (

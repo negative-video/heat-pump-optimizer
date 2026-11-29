@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0
+
+### Changed
+
+- **The model learns from the whole house.** With room temperature sensors configured, learning, forecasts, planning and forecast scoring now use the average of every indoor sensor and the thermostat, instead of the thermostat's reading alone. Until now the room sensors only fed the dashboard average. The average is kept on the thermostat's scale by a slowly tracked offset, so comfort ranges and setpoints are unchanged. With no room sensors nothing changes, except that a thermostat's own sensor entity is used where it is finer than the thermostat entity's rounded value.
+  - On the development house, forecasts from two weeks of history (using the runtime and weather that happened) had half the error: 0.24°F against 0.46°F at one hour and 0.61°F against 1.22°F at 24 hours. A ten-day replay of the whole integration scored its own forecasts at 0.53°F against 0.84°F at one hour and 2.39°F against 2.80°F at 24 hours.
+  - The history replay builds the same signal from each sensor's history.
+  - Learning skips the step a sensor puts in the average when it joins or leaves.
+  - The existing model keeps learning on the new signal. Call `reset_model` for a clean start.
+- **Indoor Temp Source sensor** gains `model_temperature`, `thermostat_temperature`, `thermostat_offset` and `thermostat_entities` attributes.
+- **Dashboard indoor line** now shows the temperature the forecast is made in, so the two join up.
+
+### Fixed
+
+- **The indoor average was smoothed up to three times per update.** Two diagnostic reads each advanced the smoothing, one of them with the thermostat left out. They now leave it alone.
+
 ## 0.5.8
 
 ### Fixed
