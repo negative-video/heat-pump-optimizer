@@ -138,6 +138,11 @@ class DayInputs:
     # was available (an import older than its sensor data); such days are
     # kept out of the twin's fit and records.
     signal: str = "house"
+    # Hourly mean grid carbon intensity (g/kWh) and electricity price, and
+    # metered HVAC energy (Wh), so each arm can be priced hour by hour.
+    co2: list[float | None] = field(default_factory=list)
+    price: list[float | None] = field(default_factory=list)
+    metered_wh: list[float | None] = field(default_factory=list)
 
     @property
     def start(self) -> datetime:
@@ -178,6 +183,9 @@ class DayInputs:
             indoor_top=list(data["indoor_top"]) if "indoor_top" in data else list(empty_f),
             offset=list(data["offset"]) if "offset" in data else list(empty_f),
             signal=data.get("signal", "house"),
+            co2=list(data["co2"]) if "co2" in data else list(empty_f),
+            price=list(data["price"]) if "price" in data else list(empty_f),
+            metered_wh=list(data["metered_wh"]) if "metered_wh" in data else list(empty_f),
         )
 
     # Actual runtime totals, hours.
@@ -244,6 +252,7 @@ class DayResult:
     off_setpoint_h: float  # comfort yardstick, section 4.3
     end_temp: float
     cool_min_hourly: list[float] = field(default_factory=list)
+    aux_min_hourly: list[float] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -260,6 +269,7 @@ class DayResult:
             off_setpoint_h=float(data.get("off_setpoint_h", 0.0)),
             end_temp=float(data.get("end_temp", 0.0)),
             cool_min_hourly=list(data.get("cool_min_hourly", [])),
+            aux_min_hourly=list(data.get("aux_min_hourly", [])),
         )
 
 
@@ -298,6 +308,32 @@ def result_kwh(result: DayResult, watts: Watts) -> float:
 def actual_kwh(inputs: DayInputs, watts: Watts) -> float:
     """Actual energy: the same formula applied to actual runtime."""
     return energy_kwh(inputs.heat_h, inputs.cool_h, inputs.aux_h, watts)
+
+
+def hourly_kwh(heat_min: list[float], cool_min: list[float], aux_min: list[float], watts: Watts) -> list[float]:
+    """Energy in each hour from that hour's runtime minutes."""
+    n = max(len(heat_min), len(cool_min), len(aux_min))
+
+    def at(values: list[float], h: int) -> float:
+        return values[h] if h < len(values) else 0.0
+
+    return [energy_kwh(at(heat_min, h) / 60.0, at(cool_min, h) / 60.0, at(aux_min, h) / 60.0, watts) for h in range(n)]
+
+
+def weighted_mean(values: list[float | None], weights: list[float]) -> float | None:
+    """``values`` weighted by ``weights`` hour by hour (a price paid, an intensity emitted).
+
+    An hour with no value takes the mean of the known ones. With no weight
+    at all it is the plain mean; with no known value, None.
+    """
+    known = [v for v in values if v is not None]
+    if not known:
+        return None
+    fill = sum(known) / len(known)
+    total = sum(weights)
+    if total <= 0:
+        return fill
+    return sum((values[h] if h < len(values) and values[h] is not None else fill) * w for h, w in enumerate(weights)) / total
 
 
 def resolve_watts(
@@ -477,17 +513,38 @@ def reference_schedule(
     return out
 
 
+def shifted_schedule(inputs: DayInputs, step: float = 1.0, comfort: bool = True) -> list[list]:
+    """Real setpoints moved one degree (``step`` in F: 1, or 1.8 for one °C).
+
+    ``comfort``: heat up and cool down, a degree more comfort. Otherwise the
+    other way, a degree of setback. On a heat_cool row the two setpoints keep
+    at least ``REFERENCE_DEADBAND_F`` apart, as a real thermostat insists:
+    the side that matters that day (heating or cooling) moves, and the other
+    side gives way.
+    """
+    heating_day = inputs.heat_h >= inputs.cool_h
+    sign = 1.0 if comfort else -1.0
+    out: list[list] = []
+    for minute, mode, heat, cool in inputs.setpoints:
+        h = heat + sign * step if heat is not None else None
+        c = cool - sign * step if cool is not None else None
+        if mode == "heat_cool" and h is not None and c is not None and c - h < REFERENCE_DEADBAND_F:
+            if heating_day:
+                c = h + REFERENCE_DEADBAND_F
+            else:
+                h = c - REFERENCE_DEADBAND_F
+        out.append([minute, mode, h, c])
+    return out
+
+
 def warmer_schedule(inputs: DayInputs, step: float = 1.0) -> list[list]:
-    """Real setpoints with heat +1 F and cool -1 F wherever each is set."""
-    return [
-        [
-            row[0],
-            row[1],
-            row[2] + step if row[2] is not None else None,
-            row[3] - step if row[3] is not None else None,
-        ]
-        for row in inputs.setpoints
-    ]
+    """A degree more comfort: heat up, cool down."""
+    return shifted_schedule(inputs, step, comfort=True)
+
+
+def setback_schedule(inputs: DayInputs, step: float = 1.0) -> list[list]:
+    """A degree of setback: heat down, cool up."""
+    return shifted_schedule(inputs, step, comfort=False)
 
 
 def plan_uncovered_minutes(inputs: DayInputs) -> float:
@@ -611,7 +668,7 @@ def eligible_arms(inputs: DayInputs) -> list[str]:
     ``controlled >= 0.9``; mixed days get neither. Whether the plan rows or a
     typical schedule actually exist is checked by the builders.
     """
-    arms = ["replay", "reference", "warmer"]
+    arms = ["replay", "reference", "warmer", "setback"]
     if inputs.controlled <= PLAN_MAX_CONTROLLED:
         arms.append("plan")
     if inputs.controlled >= SCHEDULE_MIN_CONTROLLED:
@@ -626,8 +683,12 @@ def arm_schedules(
     ref_cool: float = DEFAULT_REFERENCE_COOL_F,
     typical: dict | None = None,
     tz: tzinfo | None = None,
+    step: float = 1.0,
 ) -> dict[str, list[list]]:
-    """Every arm this day gets, mapped to its run-length schedule."""
+    """Every arm this day gets, mapped to its run-length schedule.
+
+    ``step`` is one degree of the user's scale in F (1.8 for °C).
+    """
     out: dict[str, list[list]] = {}
     for arm in eligible_arms(inputs):
         if arm == "replay":
@@ -635,7 +696,9 @@ def arm_schedules(
         elif arm == "reference":
             sched = reference_schedule(inputs, ref_heat, ref_cool)
         elif arm == "warmer":
-            sched = warmer_schedule(inputs)
+            sched = warmer_schedule(inputs, step)
+        elif arm == "setback":
+            sched = setback_schedule(inputs, step)
         elif arm == "plan":
             sched = plan_schedule(inputs)
         else:
@@ -791,6 +854,7 @@ def run_scenario(
         off_setpoint_h=off_setpoint_hours(indoor_hourly, inputs.setpoints, hours),
         end_temp=end_temp,
         cool_min_hourly=cool,
+        aux_min_hourly=aux,
     )
 
 

@@ -70,6 +70,22 @@ class TwinMixin:
             "aux_threshold": learner.threshold_f if learner is not None and learner.is_learned else None,
         }
 
+    def _degree_step_f(self) -> float:
+        """One degree of the user's scale, in F: 1.8 on a °C install."""
+        cfg = getattr(getattr(self, "hass", None), "config", None)
+        unit = str(getattr(getattr(cfg, "units", None), "temperature_unit", ""))
+        return 1.8 if unit.endswith("C") else 1.0
+
+    def _twin_prices_now(self) -> tuple[float | None, float | None]:
+        """The current electricity price and carbon intensity (or the fixed figure)."""
+        hub = getattr(self, "sensor_hub", None)
+        if hub is None:
+            return None, None
+        try:
+            return hub.read_electricity_rate(), hub.read_co2_intensity()
+        except (AttributeError, TypeError, ValueError):
+            return None, None
+
     def _twin_set_location(self) -> None:
         _, lat, lon = twin_location(self.hass)
         if lat is not None and lon is not None:
@@ -98,10 +114,14 @@ class TwinMixin:
         # (engine/indoor_signal.py).
         house = getattr(self, "_house_temp", None)
         offset_sample = self._thermostat_offset_sample() if hasattr(self, "_thermostat_offset_sample") else None
+        price, co2 = self._twin_prices_now()
+        self.twin_ledger.degree_step = self._degree_step_f()
         res = self.twin_ledger.record_cycle(
             now,
             indoor_temp=house if house is not None else getattr(thermo_state, "indoor_temp", None),
             offset=offset_sample,
+            co2=co2,
+            price=price,
             outdoor_temp=outdoor_temp,
             hvac_mode=getattr(thermo_state, "hvac_mode", None),
             target_temp=getattr(thermo_state, "target_temp", None),
@@ -167,15 +187,13 @@ class TwinMixin:
     # -- sensors -----------------------------------------------------------
 
     def _twin_payload_now(self) -> dict[str, Any]:
-        rate = None
-        try:
-            rate = self.sensor_hub.read_electricity_rate()
-        except (AttributeError, TypeError, ValueError):
-            rate = None
+        rate, co2 = self._twin_prices_now()
         ref_heat, ref_cool = self._twin_reference()
+        self.twin_ledger.degree_step = self._degree_step_f()
         return self.twin_ledger.payload(
             datetime.now(UTC),
             rate=rate,
+            co2=co2,
             today_outdoor=self._twin_today_outdoor(),
             base_model=self._get_active_model(),
             ref_heat=ref_heat,
@@ -183,18 +201,32 @@ class TwinMixin:
         )
 
     def _twin_today_outdoor(self) -> float | None:
-        """Mean forecast outdoor temperature for the rest of today, local."""
-        snapshot = getattr(getattr(self, "strategic", None), "forecast_snapshot", None) or []
+        """Today's full-day mean outdoor temperature: the hours so far, then the forecast.
+
+        The twin's degree figures are kept by whole-day mean, so the rest of
+        the day alone (colder by evening, warmer by noon) would look up the
+        wrong bin.
+        """
         today = dt_util.as_local(datetime.now(UTC)).date()
-        temps = []
+        hours: dict[int, float] = {}
+        open_day = getattr(self.twin_ledger, "_open", None)
+        if open_day is not None and open_day.date == today.isoformat():
+            for h in range(open_day.hours):
+                if open_day.out_n[h]:
+                    hours[h] = open_day.out_sum[h] / open_day.out_n[h]
+        snapshot = getattr(getattr(self, "strategic", None), "forecast_snapshot", None) or []
+        by_hour: dict[int, list[float]] = {}
         for point in snapshot:
             when = getattr(point, "time", None)
             temp = getattr(point, "outdoor_temp", None)
             if when is None or temp is None:
                 continue
-            if dt_util.as_local(when).date() == today:
-                temps.append(temp)
-        return sum(temps) / len(temps) if temps else None
+            local = dt_util.as_local(when)
+            if local.date() == today:
+                by_hour.setdefault(local.hour, []).append(temp)
+        for h, temps in by_hour.items():
+            hours.setdefault(h, sum(temps) / len(temps))
+        return sum(hours.values()) / len(hours) if hours else None
 
     def _twin_sensor_data(self) -> dict[str, Any]:
         """Twin figures for the four sensors, cached for a quarter hour."""
@@ -226,15 +258,22 @@ class TwinMixin:
             "twin_reference_heat_f": ref["heat_f"],
             "twin_reference_cool_f": ref["cool_f"],
             "twin_reference_days": ref["days"],
+            "twin_reference_co2_g": ref.get("saved_co2_g") if trusted else None,
             "twin_effect_kwh": effect.get("kwh") if trusted else None,
             "twin_effect_cost": effect.get("cost") if trusted else None,
+            "twin_effect_co2_g": effect.get("co2_g") if trusted else None,
             "twin_effect_band_pct": None if not effect else round(effect["band"] * 100, 1),
             "twin_effect_days": effect.get("days", 0),
             "twin_effect_arm": effect.get("key"),
             "twin_degree_kwh": deg["today_kwh"],
             "twin_degree_cost": deg["today_cost"],
+            "twin_degree_co2_g": deg["up"]["today_co2_g"],
             "twin_degree_source": deg["source"],
             "twin_degree_season": deg["season"],
+            "twin_setback_kwh": deg["down"]["today_kwh"],
+            "twin_setback_cost": deg["down"]["today_cost"],
+            "twin_setback_co2_g": deg["down"]["today_co2_g"],
+            "twin_lifetime": p.get("lifetime"),
         }
         self._twin_summary_cache = (now, data)
         return data

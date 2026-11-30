@@ -25,6 +25,7 @@ INIT_MODE_IMPORT = "import"
 
 # Savings tracking config keys (optional — configured via options flow)
 CONF_CO2_ENTITY = "co2_entity"
+CONF_CO2_FIXED_INTENSITY = "co2_fixed_intensity"  # g/kWh, used without an intensity sensor
 CONF_ELECTRICITY_RATE_ENTITY = "electricity_rate_entity"
 CONF_ELECTRICITY_FLAT_RATE = "electricity_flat_rate"
 CONF_HVAC_POWER_ENTITY = "hvac_power_entity"

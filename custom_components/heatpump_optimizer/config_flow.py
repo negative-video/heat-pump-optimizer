@@ -34,6 +34,7 @@ from .const import (
     CONF_CALENDAR_HOME_KEYWORDS,
     CONF_CLIMATE_ENTITY,
     CONF_CO2_ENTITY,
+    CONF_CO2_FIXED_INTENSITY,
     CONF_COMFORT_COOL_MAX,
     CONF_COMFORT_COOL_MIN,
     CONF_COMFORT_HEAT_MAX,
@@ -1037,6 +1038,18 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                         selector.EntitySelectorConfig(
                             domain="sensor",
                             exclude_entities=exclude,
+                        ),
+                    ),
+                    vol.Optional(
+                        CONF_CO2_FIXED_INTENSITY,
+                        description={"suggested_value": self._options.get(CONF_CO2_FIXED_INTENSITY)},
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0,
+                            max=1500,
+                            step=1,
+                            unit_of_measurement="g/kWh",
+                            mode=selector.NumberSelectorMode.BOX,
                         ),
                     ),
                     vol.Optional(

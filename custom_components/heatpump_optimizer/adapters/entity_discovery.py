@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 from ..engine.data_types import EntitySuggestion
+from .sensor_hub import co2_to_g_per_kwh
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ _SOLAR_KEYWORDS = {"solar", "pv", "panel", "inverter", "enphase", "solaredge"}
 
 # Area names that suggest outdoor
 _OUTDOOR_AREA_KEYWORDS = {"outdoor", "outside", "porch", "patio", "backyard", "front yard", "garden", "deck", "garage"}
+
 
 
 class EntityDiscovery:
@@ -412,6 +414,14 @@ class EntityDiscovery:
             if any(
                 kw in name_lower or kw in eid_lower for kw in ("co2", "carbon", "grid_intensity", "carbon_intensity")
             ):
+                # Only a grid intensity: an indoor CO2 sensor (ppm) or a
+                # fossil share (%) matches the name but not the unit.
+                unit = getattr(entry, "unit_of_measurement", None)
+                state = self._hass.states.get(entry.entity_id) if self._hass is not None else None
+                if state is not None:
+                    unit = state.attributes.get("unit_of_measurement", unit)
+                if co2_to_g_per_kwh(1.0, unit) is None:
+                    continue
                 results.append(
                     EntitySuggestion(
                         entity_id=entry.entity_id,

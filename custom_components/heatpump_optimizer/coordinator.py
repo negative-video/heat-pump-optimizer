@@ -61,6 +61,7 @@ from .const import (
     CONF_CALENDAR_ENTITY,
     CONF_CALENDAR_HOME_KEYWORDS,
     CONF_CO2_ENTITY,
+    CONF_CO2_FIXED_INTENSITY,
     CONF_COOLING_WATTS,
     CONF_CRAWLSPACE_TEMP_ENTITY,
     CONF_DEPARTURE_PROFILES,
@@ -287,6 +288,7 @@ class HeatPumpOptimizerCoordinator(
         # Savings tracking config (from options flow)
         opts = options or {}
         self._co2_entity_id: str | None = opts.get(CONF_CO2_ENTITY) or None
+        self._co2_fixed: float | None = opts.get(CONF_CO2_FIXED_INTENSITY) or None
         self._rate_entity_id: str | None = opts.get(CONF_ELECTRICITY_RATE_ENTITY) or None
         self._flat_rate: float | None = opts.get(CONF_ELECTRICITY_FLAT_RATE) or None
         self._power_entity_id: str | None = opts.get(CONF_HVAC_POWER_ENTITY) or None
@@ -351,6 +353,7 @@ class HeatPumpOptimizerCoordinator(
             heating_watts=opts.get(CONF_HEATING_WATTS),
             aux_heat_kw=self._aux_heat_kw,
             co2_entity=self._co2_entity_id,
+            co2_fixed=self._co2_fixed,
             rate_entity=self._rate_entity_id,
             flat_rate=self._flat_rate,
             humidity_squelch_pairs=self._parse_squelch_pairs(opts.get(CONF_HUMIDITY_SQUELCH_PAIRS, "")),

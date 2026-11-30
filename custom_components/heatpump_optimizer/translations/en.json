@@ -175,6 +175,7 @@
           "cooling_watts": "Cooling power draw (watts)",
           "heating_watts": "Heating power draw (watts)",
           "co2_entity": "CO₂ intensity sensor",
+          "co2_fixed_intensity": "Fixed grid carbon intensity",
           "electricity_rate_entity": "Electricity rate entity",
           "electricity_flat_rate": "Flat electricity rate ($/kWh)",
           "demand_response_entity": "Demand response trigger entity"
@@ -187,7 +188,9 @@
           "heating_watts": "Measured power draw during heat pump heating mode. Overrides the spec-derived estimate. Leave blank to auto-calculate from cooling watts.",
           "electricity_rate_entity": "A sensor or input_number that provides your current electricity rate in $/kWh. Accepts sensor entities or helpers like input_number.",
           "electricity_flat_rate": "Flat electricity rate in $/kWh. Only used when no rate entity is configured. Set to 0 to disable.",
-          "demand_response_entity": "An input_boolean or binary sensor that, when turned on, triggers demand response mode -- widening the comfort range to reduce HVAC load during grid stress events."
+          "demand_response_entity": "An input_boolean or binary sensor that, when turned on, triggers demand response mode -- widening the comfort range to reduce HVAC load during grid stress events.",
+          "co2_entity": "A sensor reporting your grid's carbon intensity (for example from Electricity Maps or WattTime). g/kWh, kg/kWh, lb/MWh and t/MWh are converted; an indoor CO₂ sensor (ppm) is ignored.",
+          "co2_fixed_intensity": "Your grid's average carbon intensity in grams of CO₂ per kWh, used when there is no intensity sensor or it is unavailable. Leave empty to show no carbon figures without a sensor."
         }
       },
       "solar_panels": {

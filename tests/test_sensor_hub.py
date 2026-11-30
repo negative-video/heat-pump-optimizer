@@ -819,6 +819,25 @@ class TestReadCo2Intensity:
         hub = _make_hub(hass, co2_entity="sensor.co2")
         assert hub.read_co2_intensity() is None
 
+    def test_pounds_per_megawatt_hour(self):
+        hass = _make_hass({"sensor.co2": _make_state(900, unit="lbs/MWh")})
+        hub = _make_hub(hass, co2_entity="sensor.co2")
+        assert hub.read_co2_intensity() == pytest.approx(408.2, abs=0.1)
+
+    def test_kilograms_per_kilowatt_hour(self):
+        hass = _make_hass({"sensor.co2": _make_state(0.35, unit="kgCO2eq/kWh")})
+        hub = _make_hub(hass, co2_entity="sensor.co2")
+        assert hub.read_co2_intensity() == pytest.approx(350.0)
+
+    def test_indoor_air_sensor_is_refused_and_the_fixed_figure_used(self):
+        hass = _make_hass({"sensor.co2": _make_state(650, unit="ppm")})
+        hub = _make_hub(hass, co2_entity="sensor.co2", co2_fixed=380.0)
+        assert hub.read_co2_intensity() == pytest.approx(380.0)
+
+    def test_fixed_figure_without_a_sensor(self):
+        hub = _make_hub(_make_hass({}), co2_fixed=420.0)
+        assert hub.read_co2_intensity() == pytest.approx(420.0)
+
 
 class TestReadElectricityRate:
     """read_electricity_rate: entity, flat rate fallback, no data."""

@@ -295,23 +295,23 @@ class TestArmEligibility:
 
     def test_monitor_only_day_gets_plan_not_schedule(self):
         day = _day(controlled=0.05, plan=self.PLAN)
-        assert eligible_arms(day) == ["replay", "reference", "warmer", "plan"]
+        assert eligible_arms(day) == ["replay", "reference", "warmer", "setback", "plan"]
         arms = arm_schedules(day, typical=self._typical(), tz=UTC)
         assert "plan" in arms
         assert "schedule" not in arms
 
     def test_controlled_day_gets_schedule_not_plan(self):
         day = _day(controlled=0.95, plan=self.PLAN)
-        assert eligible_arms(day) == ["replay", "reference", "warmer", "schedule"]
+        assert eligible_arms(day) == ["replay", "reference", "warmer", "setback", "schedule"]
         arms = arm_schedules(day, typical=self._typical(), tz=UTC)
         assert "schedule" in arms
         assert "plan" not in arms
 
     def test_mixed_day_gets_neither(self):
         day = _day(controlled=0.5, plan=self.PLAN)
-        assert eligible_arms(day) == ["replay", "reference", "warmer"]
+        assert eligible_arms(day) == ["replay", "reference", "warmer", "setback"]
         arms = arm_schedules(day, typical=self._typical(), tz=UTC)
-        assert set(arms) == {"replay", "reference", "warmer"}
+        assert set(arms) == {"replay", "reference", "warmer", "setback"}
 
     def test_boundaries(self):
         assert "plan" in eligible_arms(_day(controlled=0.1))

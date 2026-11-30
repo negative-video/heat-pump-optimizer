@@ -381,7 +381,7 @@ class TestDayClose:
         assert led.records[days[5].date]["source"] == "live"
         assert counts["simulated"] > 0
         sim = next(r for r in led.records.values() if r["source"] == "import" and r["simulated"])
-        assert set(sim["arms"]) == {"replay", "reference", "warmer"}
+        assert set(sim["arms"]) == {"replay", "reference", "warmer", "setback"}
 
     def test_resimulate_reference(self):
         led = TwinLedger("UTC", 40.0, -80.0)
@@ -395,7 +395,7 @@ class TestDayClose:
         assert led.records[days[33].date]["arms"]["reference"]["heat_h"] < before
         assert led.records[days[33].date]["ref"] == [68.0, 72.0]
 
-    def test_payload_shape_and_today(self):
+    def test_payload_shape(self):
         led = TwinLedger("UTC", 40.0, -80.0)
         days = _synthetic_inputs(45)
         led.fit.add_days(days[:30])
@@ -430,14 +430,14 @@ class TestDayClose:
             "daily",
             "by_outdoor",
             "by_hour",
-            "today",
             "model",
+            "lifetime",
         ):
             assert key in p
+        assert "today" not in p  # the unread hourly re-simulation is gone
         assert len(p["daily"]) == 15
         assert len(p["by_hour"]) == 24
-        assert p["today"]["elapsed_h"] == 5
-        assert {a["key"] for a in p["today"]["arms"]} >= {"replay", "reference"}
+        assert set(p["degree"]) >= {"up", "down", "step_f", "season"}
         json.dumps(p)
 
 

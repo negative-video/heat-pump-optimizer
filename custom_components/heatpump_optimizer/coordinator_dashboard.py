@@ -234,6 +234,12 @@ class DashboardMixin:
         power_id = getattr(self, "_power_entity_id", None)
         if power_id:
             entity_ids.append(power_id)
+        # Grid carbon intensity and price, so backfilled twin days are priced hour by hour.
+        co2_id = getattr(self, "_co2_entity_id", None)
+        rate_id = getattr(self, "_rate_entity_id", None)
+        for extra in (co2_id, rate_id):
+            if extra and extra not in entity_ids:
+                entity_ids.append(extra)
 
         end = datetime.now(UTC).replace(second=0, microsecond=0)
         start = end - timedelta(days=days)
@@ -348,8 +354,28 @@ class DashboardMixin:
                     watts *= 1000.0
                 power.append((when, watts))
 
+        from .adapters.sensor_hub import co2_to_g_per_kwh
+
+        co2_series = (
+            [
+                (when, co2_to_g_per_kwh(_number(state.state), (state.attributes or {}).get("unit_of_measurement")))
+                for state in states.get(co2_id, [])
+                if (when := _stamp(state)) is not None
+            ]
+            if co2_id
+            else []
+        )
+        rate_series = (
+            [(when, _number(state.state)) for state in states.get(rate_id, []) if (when := _stamp(state)) is not None]
+            if rate_id
+            else []
+        )
         steps = int((end - start).total_seconds() // (step_minutes * 60))
         grid = [start + timedelta(minutes=step_minutes * i) for i in range(steps)]
+        co2_fixed = getattr(self, "_co2_fixed", None)
+        flat_rate = getattr(getattr(self, "sensor_hub", None), "_flat_rate", None)
+        co2_f = [v if v is not None else co2_fixed for v in _fill_forward(co2_series, grid)]
+        price_f = [v if v is not None else flat_rate for v in _fill_forward(rate_series, grid)]
         thermostat_f = _fill_forward(thermostat_indoor, grid)
         action_f = _fill_forward(action, grid)
         max_age = timedelta(minutes=DEFAULT_SENSOR_STALE_MINUTES)
@@ -386,6 +412,8 @@ class DashboardMixin:
             "target_low": _fill_forward(_temps("target_temp_low"), grid),
             "target_high": _fill_forward(_temps("target_temp_high"), grid),
             "power": _fill_forward(power, grid) if power else None,
+            "co2": co2_f,
+            "price": price_f,
         }
 
     async def async_backfill_dashboard_archive(self) -> None:

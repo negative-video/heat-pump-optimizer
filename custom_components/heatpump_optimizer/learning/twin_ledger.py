@@ -38,9 +38,11 @@ from ..engine.twin import (
     can_simulate,
     classify_aux,
     energy_kwh,
+    hourly_kwh,
     resolve_watts,
     run_scenario,
     setpoint_row,
+    weighted_mean,
 )
 from ..engine.twin_house import TwinFit
 
@@ -87,26 +89,30 @@ YOY_PRIOR_MAX_AGE = 430
 YOY_MIN_R2 = 0.6
 YOY_D_RANGE = range(0, 21)
 
-ARM_ORDER = ("reference", "schedule", "plan", "warmer", "replay")
+ARM_ORDER = ("reference", "schedule", "plan", "warmer", "setback", "replay")
 ARM_LABELS = {
     "replay": "Twin, your setpoints",
     "reference": "Holding the reference",
-    "warmer": "1 F warmer",
+    "warmer": "1° warmer",
+    "setback": "1° cooler",
     "plan": "Optimizer plan",
     "schedule": "Your usual schedule",
 }
 ARM_SHORT = {
     "replay": "Twin",
     "reference": "Hold ref",
-    "warmer": "1 F warmer",
+    "warmer": "+1°",
+    "setback": "-1°",
     "plan": "Plan",
     "schedule": "Schedule",
 }
 
 
 def _arm_label(key: str, cooling: bool, ref_heat: float, ref_cool: float, short: bool = False) -> str:
-    if key == "warmer" and cooling:
-        return "1 F cooler"
+    # "warmer" is a degree more comfort and "setback" a degree less, so in
+    # cooling season their words swap. The degree is the user's own unit.
+    if cooling and key in ("warmer", "setback") and not short:
+        return "1° cooler" if key == "warmer" else "1° warmer"
     if key == "reference":
         ref = ref_cool if cooling else ref_heat
         return f"Hold {ref:g}" if short else f"Holding {ref:g} F"
@@ -140,6 +146,12 @@ class _LiveDay:
         self.in_n = [0] * n
         self.off_sum = [0.0] * n
         self.off_n = [0] * n
+        self.co2_sum = [0.0] * n
+        self.co2_n = [0] * n
+        self.price_sum = [0.0] * n
+        self.price_n = [0] * n
+        self.wh = [0.0] * n
+        self.wh_any = [False] * n
         self.cloud_sum = [0.0] * n
         self.cloud_n = [0] * n
         self.sun_up: list[bool | None] = [None] * n
@@ -169,6 +181,8 @@ class _LiveDay:
         outdoor: float | None,
         mode: str,
         offset: float | None = None,
+        co2: float | None = None,
+        price: float | None = None,
         heat_sp: float | None,
         cool_sp: float | None,
         action: str | None,
@@ -198,6 +212,12 @@ class _LiveDay:
         if offset is not None:
             self.off_sum[h] += offset
             self.off_n[h] += 1
+        if co2 is not None:
+            self.co2_sum[h] += co2
+            self.co2_n[h] += 1
+        if price is not None:
+            self.price_sum[h] += price
+            self.price_n[h] += 1
         if outdoor is not None:
             self.out_sum[h] += outdoor
             self.out_n[h] += 1
@@ -231,6 +251,8 @@ class _LiveDay:
         if power_measured and power_watts is not None:
             self.metered_any = True
             self.metered_wh += power_watts * dt / 60.0
+            self.wh[h] += power_watts * dt / 60.0
+            self.wh_any[h] = True
             if not aux_active and action in ("heating", "cooling"):
                 key = "heat" if action == "heating" else "cool"
                 self.watt[f"{key}_wh"] += power_watts * dt / 60.0
@@ -283,6 +305,9 @@ class _LiveDay:
             source="live",
             indoor_top=self.top[:n],
             offset=[round(self.off_sum[h] / self.off_n[h], 2) if self.off_n[h] else None for h in range(n)],
+            co2=[round(self.co2_sum[h] / self.co2_n[h], 1) if self.co2_n[h] else None for h in range(n)],
+            price=[round(self.price_sum[h] / self.price_n[h], 5) if self.price_n[h] else None for h in range(n)],
+            metered_wh=[round(self.wh[h], 1) if self.wh_any[h] else None for h in range(n)],
         )
 
     def to_dict(self) -> dict:
@@ -326,6 +351,21 @@ def arm_e(rec: dict, arm: str, watts: Watts | None = None) -> float | None:
     if r is None:
         return None
     return energy_kwh(r["heat_h"], r["cool_h"], r["aux_h"], watts or _watts_of(rec))
+
+
+def _add_priced(
+    total: float | None, rec: dict, arm: str, e_arm: float, e_replay: float, gc: float, key: str, fallback: float | None
+) -> float | None:
+    """Add one day's gain-corrected difference in money (or grams) to ``total``; None once any day lacks a price."""
+    if total is None:
+        return None
+    p_arm = rec["arms"][arm].get(key)
+    p_rep = rec["arms"]["replay"].get(key)
+    p_arm = fallback if p_arm is None else p_arm
+    p_rep = fallback if p_rep is None else p_rep
+    if p_arm is None or p_rep is None:
+        return None
+    return total + (e_arm * p_arm - e_replay * p_rep) / gc
 
 
 def is_valid(rec: dict) -> bool:
@@ -436,6 +476,20 @@ class TwinLedger:
         # Set once stored days have had their metered watts filled from the
         # recorder (days kept before the backfill read the power sensor).
         self.metered_backfilled = False
+        # One degree of the user's scale in F: 1, or 1.8 for °C.
+        self.degree_step = 1.0
+        # The household's typical schedule by season, kept from the last time
+        # there were enough uncontrolled days to build it, so the optimizer's
+        # effect can still be measured after months of control.
+        self.typical: dict[str, dict] = {}
+
+    def _typical_for(self, inputs: DayInputs) -> dict | None:
+        season = "heat" if inputs.heat_h >= inputs.cool_h else "cool"
+        fresh = build_typical_schedule(self.inputs.values(), inputs.date, self.tz)
+        if fresh is not None:
+            self.typical[season] = fresh
+            return fresh
+        return self.typical.get(season)
 
     def set_location(self, lat: float, lon: float) -> None:
         self.fit.lat = float(lat)
@@ -451,6 +505,8 @@ class TwinLedger:
         outdoor_temp: float | None,
         hvac_mode: str | None,
         offset: float | None = None,
+        co2: float | None = None,
+        price: float | None = None,
         target_temp: float | None = None,
         target_low: float | None = None,
         target_high: float | None = None,
@@ -508,6 +564,8 @@ class TwinLedger:
             outdoor=outdoor_temp,
             mode=mode,
             offset=offset,
+            co2=co2,
+            price=price,
             heat_sp=heat_sp,
             cool_sp=cool_sp,
             action=hvac_action,
@@ -574,7 +632,7 @@ class TwinLedger:
             aux_kw_configured=aux_kw,
             model_aux_watts=getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0,
         )
-        typical = build_typical_schedule(self.inputs.values(), inputs.date, self.tz)
+        typical = self._typical_for(inputs)
         rec = self._simulate(inputs, prev, base_model, watts, ref_heat, ref_cool, aux_threshold, typical, arms)
         rec["metered"] = {k: round(v, 3) for k, v in (watt_sums or {}).items()}
         self.records[inputs.date] = rec
@@ -617,6 +675,16 @@ class TwinLedger:
                 "out_frac": round(out_frac, 3),
                 "metered_kwh": inputs.metered_kwh,
                 "mae": [0.0, 0],
+                # Priced on the meter where it has readings, else on runtime.
+                **_priced(
+                    [
+                        (inputs.metered_wh[h] / 1000.0)
+                        if h < len(inputs.metered_wh) and inputs.metered_wh[h] is not None
+                        else v
+                        for h, v in enumerate(hourly_kwh(inputs.heat_min, inputs.cool_min, inputs.aux_min, watts))
+                    ],
+                    inputs,
+                ),
             },
             "arms": {},
             "aux": {k: round(v, 3) for k, v in aux_classes.items()},
@@ -630,6 +698,7 @@ class TwinLedger:
                 "aux_source": watts.aux_source,
             },
             "ref": [ref_heat, ref_cool],
+            "step": self.degree_step,
         }
         model = self.fit.model_for(inputs, base_model)
         if model is None or not can_simulate(inputs) or inputs.indoor_start is None:
@@ -640,7 +709,9 @@ class TwinLedger:
         continuing = "replay" in prev_ends
         rec["warmup"] = not continuing
         sun = self.fit.sun_for(inputs, prev)
-        schedules = arm_schedules(inputs, ref_heat=ref_heat, ref_cool=ref_cool, typical=typical, tz=self.tz)
+        schedules = arm_schedules(
+            inputs, ref_heat=ref_heat, ref_cool=ref_cool, typical=typical, tz=self.tz, step=self.degree_step
+        )
         for arm, sched in schedules.items():
             if arms is not None and arm not in arms:
                 continue
@@ -648,7 +719,7 @@ class TwinLedger:
             res = run_scenario(model, inputs, sched, inputs.indoor_start if start is None else start, sun)
             if res is None:
                 continue
-            rec["arms"][arm] = _arm_summary(res)
+            rec["arms"][arm] = _arm_summary(res, inputs, watts)
             if arm == "replay":
                 rec["replay_hourly"] = {
                     "heat": [round(v, 1) for v in res.heat_min_hourly],
@@ -758,7 +829,7 @@ class TwinLedger:
                 else None
             )
             rec = self._simulate(
-                d, link, base_model, watts, ref_heat, ref_cool, aux_threshold, None, ("replay", "reference", "warmer")
+                d, link, base_model, watts, ref_heat, ref_cool, aux_threshold, None, ("replay", "reference", "warmer", "setback")
             )
             rec["metered"] = {}
             self.records[d.date] = rec
@@ -815,7 +886,7 @@ class TwinLedger:
             old = self.records[d]
             inputs = self.inputs[d]
             prev = self.inputs.get((date.fromisoformat(d) - timedelta(days=1)).isoformat())
-            typical = build_typical_schedule(self.inputs.values(), d, self.tz)
+            typical = self._typical_for(inputs)
             rec = self._simulate(
                 inputs, prev, base_model, _watts_of(old), ref_heat, ref_cool, aux_threshold, typical, None
             )
@@ -853,7 +924,7 @@ class TwinLedger:
                 model, inputs, sched, inputs.indoor_start if start is None else start, self.fit.sun_for(inputs, prev)
             )
             if res is not None:
-                rec["arms"]["reference"] = _arm_summary(res)
+                rec["arms"]["reference"] = _arm_summary(res, inputs, _watts_of(rec))
                 rec["ref"] = [ref_heat, ref_cool]
                 rec.pop("stale_reference", None)
                 n += 1
@@ -879,7 +950,18 @@ class TwinLedger:
 
     # -- section 5.2 -------------------------------------------------------
 
-    def arm_stats(self, acc: dict | None = None, k: float | None = None) -> dict[str, dict]:
+    def arm_stats(
+        self,
+        acc: dict | None = None,
+        k: float | None = None,
+        price: float | None = None,
+        co2: float | None = None,
+    ) -> dict[str, dict]:
+        """Per-arm figures over the window, in kWh, money and grams of CO2.
+
+        Money and carbon use each day's energy-weighted price and intensity
+        for each run; ``price`` and ``co2`` stand in for a day that has none.
+        """
         acc = acc or self.accuracy()
         g = acc["gain"]
         gc = _gain_clamped(g)
@@ -895,12 +977,16 @@ class TwinLedger:
             delta = est = 0.0
             aux_h = indoor = off = 0.0
             e_arm = 0.0
+            cost: float | None = 0.0
+            grams: float | None = 0.0
             for r in recs:
                 ea = actual_e(r)
                 es = arm_e(r, arm)
                 er = arm_e(r, "replay")
                 d = (es - er) / gc
                 delta += d
+                cost = _add_priced(cost, r, arm, es, er, gc, "price_w", price)
+                grams = _add_priced(grams, r, arm, es, er, gc, "co2_w", co2)
                 est += max(0.0, ea + d)
                 e_arm += es
                 s = r["arms"][arm]
@@ -911,6 +997,8 @@ class TwinLedger:
             out[arm] = {
                 "days": n,
                 "delta_kwh": delta if trusted else None,
+                "delta_cost": cost if trusted else None,
+                "delta_co2_g": grams if trusted else None,
                 "est_kwh": est if trusted else None,
                 "kwh_day": (est / n) if trusted else None,
                 "raw_kwh_day": e_arm / n,
@@ -923,9 +1011,26 @@ class TwinLedger:
 
     # -- section 5.3 -------------------------------------------------------
 
-    def degree(self, today_outdoor: float | None, acc: dict | None = None) -> dict:
+    def degree(
+        self,
+        today_outdoor: float | None,
+        acc: dict | None = None,
+        price: float | None = None,
+        co2: float | None = None,
+    ) -> dict:
+        """What one degree costs, both ways, in kWh, money and grams of CO2.
+
+        ``up`` is the extra a degree more comfort takes (warmer in winter,
+        cooler in summer); ``down`` is what a degree of setback saves. Each
+        is the twin's own difference between runs a degree apart, priced at
+        the hours the extra running falls in, averaged by outdoor
+        temperature. Before the twin is trusted, a degree-day regression of
+        the actual energy stands in for kWh. The degree is the user's own
+        (``degree_step`` in F). ``today_outdoor`` is today's full-day mean.
+        """
         acc = acc or self.accuracy()
         gc = _gain_clamped(acc["gain"])
+        trusted = acc["grade"] in TRUSTED_GRADES
         valid = self.valid_records()
         heating = heating_season(valid[-WINDOW_DAYS:])
         same = [r for r in valid if is_heating_day(r) == heating][-DEGREE_FIT_DAYS:]
@@ -937,52 +1042,143 @@ class TwinLedger:
             cooling=not heating,
             active_threshold=0.5,
         )
+        step = self.degree_step
 
-        def c_reg(t_out: float) -> float | None:
+        def c_reg(t_out: float, up: bool) -> float | None:
+            """kWh of one degree from the regression: positive both ways."""
             if fit is None:
                 return None
             b, slope = fit["balance"], fit["slope"]
             if heating:
-                return slope * (max(0.0, b + 1 - t_out) - max(0.0, b - t_out))
-            return slope * (max(0.0, t_out - (b - 1)) - max(0.0, t_out - b))
+                hi, lo = (b + step, b) if up else (b, b - step)
+                return slope * (max(0.0, hi - t_out) - max(0.0, lo - t_out))
+            hi, lo = (b, b - step) if up else (b + step, b)
+            return slope * (max(0.0, t_out - lo) - max(0.0, t_out - hi))
 
-        twin_days = []
-        for r in same:
-            if "warmer" not in r["arms"] or r["actual"]["out"] is None:
-                continue
-            c = (arm_e(r, "warmer") - arm_e(r, "replay")) / gc
-            twin_days.append((r["actual"]["out"], c))
-        both = [(c, c_reg(t)) for t, c in twin_days if c > 0 and (c_reg(t) or 0) > 0]
+        price_now = self._recent_weighted("price_w", price)
+        co2_now = self._recent_weighted("co2_w", co2)
+
+        def one_way(up: bool) -> dict:
+            arm = "warmer" if up else "setback"
+            days = []
+            for r in same:
+                if arm not in r["arms"] or r["actual"]["out"] is None:
+                    continue
+                ea, er = arm_e(r, arm), arm_e(r, "replay")
+                sign = 1.0 if up else -1.0
+                kwh = sign * (ea - er) / gc
+                cost = _add_priced(0.0, r, arm, ea, er, gc, "price_w", price)
+                grams = _add_priced(0.0, r, arm, ea, er, gc, "co2_w", co2)
+                days.append(
+                    (
+                        r["actual"]["out"],
+                        kwh,
+                        None if cost is None else sign * cost,
+                        None if grams is None else sign * grams,
+                    )
+                )
+            bins: dict[int, list[tuple]] = defaultdict(list)
+            for t, kwh, cost, grams in days:
+                bins[int(math.floor(t / DEGREE_BIN_F) * DEGREE_BIN_F)].append((kwh, cost, grams))
+
+            def mean(values: list) -> float | None:
+                return None if not values or any(v is None for v in values) else sum(values) / len(values)
+
+            bin_rows = [
+                {
+                    "bin": b,
+                    "kwh": round(sum(v[0] for v in vals) / len(vals), 3),
+                    "cost": _r(mean([v[1] for v in vals]), 3),
+                    "co2_g": _r(mean([v[2] for v in vals]), 0),
+                    "n": len(vals),
+                }
+                for b, vals in sorted(bins.items())
+                if len(vals) >= DEGREE_MIN_BIN_DAYS
+            ]
+            today = {"kwh": None, "cost": None, "co2_g": None}
+            source = None
+            if today_outdoor is not None:
+                b = int(math.floor(today_outdoor / DEGREE_BIN_F) * DEGREE_BIN_F)
+                hit = next((row for row in bin_rows if row["bin"] == b), None)
+                if hit is not None and trusted:
+                    today = {"kwh": hit["kwh"], "cost": hit["cost"], "co2_g": hit["co2_g"]}
+                    source = "twin"
+                elif c_reg(today_outdoor, up) is not None:
+                    today = {"kwh": c_reg(today_outdoor, up), "cost": None, "co2_g": None}
+                    source = "regression"
+                if today["kwh"] is not None:
+                    if today["cost"] is None and price_now is not None:
+                        today["cost"] = today["kwh"] * price_now
+                    if today["co2_g"] is None and co2_now is not None:
+                        today["co2_g"] = today["kwh"] * co2_now
+            return {
+                "today_kwh": _r(today["kwh"], 3),
+                "today_cost": _r(today["cost"], 3),
+                "today_co2_g": _r(today["co2_g"], 0),
+                "source": source,
+                "bins": bin_rows if trusted else [],
+                "days": days,
+            }
+
+        up, down = one_way(True), one_way(False)
+        both = [(c, c_reg(t, True)) for t, c, _, _ in up.pop("days") if c > 0 and (c_reg(t, True) or 0) > 0]
+        down.pop("days")
         k = None
         if fit is not None and fit["r2"] >= K_MIN_R2 and len(both) >= K_MIN_DAYS:
             k = sum(c for c, _ in both) / sum(cr for _, cr in both)
-        bins: dict[int, list[float]] = defaultdict(list)
-        for t, c in twin_days:
-            bins[int(math.floor(t / DEGREE_BIN_F) * DEGREE_BIN_F)].append(c)
-        bin_rows = [
-            {"bin": b, "kwh": round(sum(v) / len(v), 3), "n": len(v)}
-            for b, v in sorted(bins.items())
-            if len(v) >= DEGREE_MIN_BIN_DAYS
-        ]
-        today_kwh = None
-        source = None
-        trusted = acc["grade"] in TRUSTED_GRADES
-        if today_outdoor is not None:
-            b = int(math.floor(today_outdoor / DEGREE_BIN_F) * DEGREE_BIN_F)
-            hit = next((row for row in bin_rows if row["bin"] == b), None)
-            if hit is not None and trusted:
-                today_kwh, source = hit["kwh"], "twin"
-            elif c_reg(today_outdoor) is not None:
-                today_kwh, source = c_reg(today_outdoor), "regression"
         return {
             "season": "heat" if heating else "cool",
-            "today_kwh": _r(today_kwh, 3),
-            "source": source,
+            "step_f": step,
+            "up": up,
+            "down": down,
             "k": _r(k, 3),
-            "bins": bin_rows if trusted else [],
             "fit": None
             if fit is None
             else {"balance": fit["balance"], "slope": fit["slope"], "intercept": fit["intercept"], "r2": fit["r2"]},
+            # The comfort direction under the names the panel and sensor read.
+            "today_kwh": up["today_kwh"],
+            "today_cost": up["today_cost"],
+            "source": up["source"],
+            "bins": up["bins"],
+        }
+
+    def _recent_weighted(self, key: str, fallback: float | None) -> float | None:
+        """The window's actual energy-weighted price (or intensity); ``fallback`` without any."""
+        num = den = 0.0
+        for r in self.window():
+            value = r["actual"].get(key)
+            if value is None:
+                continue
+            e = actual_e(r)
+            num += e * value
+            den += e
+        return num / den if den > 0 else fallback
+
+    def lifetime(self, price: float | None = None, co2: float | None = None) -> dict | None:
+        """The optimizer's effect over every stored day it ran: kWh, money, grams.
+
+        Each day's usual-schedule run minus what happened, gain-corrected
+        like the 30-day figure. None until the twin is trusted.
+        """
+        acc = self.accuracy()
+        if acc["grade"] not in TRUSTED_GRADES:
+            return None
+        gc = _gain_clamped(acc["gain"])
+        recs = [r for r in self.valid_records() if "schedule" in r["arms"]]
+        kwh = 0.0
+        cost: float | None = 0.0
+        grams: float | None = 0.0
+        for r in recs:
+            es, er = arm_e(r, "schedule"), arm_e(r, "replay")
+            kwh += (es - er) / gc
+            cost = _add_priced(cost, r, "schedule", es, er, gc, "price_w", price)
+            grams = _add_priced(grams, r, "schedule", es, er, gc, "co2_w", co2)
+        return {
+            "kwh": round(kwh, 2),
+            "cost": _r(cost, 2),
+            "co2_g": _r(grams, 0),
+            "days": len(recs),
+            "since": recs[0]["date"] if recs else None,
         }
 
     # -- section 5.4 -------------------------------------------------------
@@ -1082,43 +1278,6 @@ class TwinLedger:
 
     # -- today so far ------------------------------------------------------
 
-    def today(
-        self,
-        now: datetime,
-        base_model: Any = None,
-        watts: Watts | None = None,
-        ref_heat: float = DEFAULT_REFERENCE_HEAT_F,
-        ref_cool: float = DEFAULT_REFERENCE_COOL_F,
-    ) -> dict | None:
-        """Arms on the partial day from yesterday's end temperatures (cached per hour)."""
-        if self._open is None:
-            return None
-        local = now.astimezone(self.tz)
-        key = f"{local.strftime('%Y-%m-%dT%H')}/{ref_heat}/{ref_cool}"
-        if self._today_cache and self._today_cache[0] == key:
-            return self._today_cache[1]
-        elapsed = int((now - self._open.start).total_seconds() // 3600)
-        if elapsed < 1:
-            return None
-        partial = self._open.finish(hours=elapsed)
-        prev = self.inputs.get((date.fromisoformat(partial.date) - timedelta(days=1)).isoformat())
-        rec = self._simulate(
-            partial,
-            prev,
-            base_model,
-            watts or Watts(3500.0, 3500.0, 10000.0),
-            ref_heat,
-            ref_cool,
-            None,
-            build_typical_schedule(self.inputs.values(), partial.date, self.tz),
-            None,
-        )
-        out = None
-        if rec["simulated"]:
-            out = {"elapsed_h": elapsed, "record": rec}
-        self._today_cache = (key, out)
-        return out
-
     # -- payload (section 8) -----------------------------------------------
 
     def payload(
@@ -1126,17 +1285,21 @@ class TwinLedger:
         now: datetime,
         *,
         rate: float | None = None,
+        co2: float | None = None,
         today_outdoor: float | None = None,
         base_model: Any = None,
         ref_heat: float = DEFAULT_REFERENCE_HEAT_F,
         ref_cool: float = DEFAULT_REFERENCE_COOL_F,
     ) -> dict:
-        """Everything the Twin tab and the twin sensors read."""
+        """Everything the Savings tab and the twin sensors read.
+
+        ``rate`` and ``co2`` (the current price and the fixed or current
+        intensity) price a day that recorded none.
+        """
         acc = self.accuracy()
-        trusted = acc["grade"] in TRUSTED_GRADES
-        deg = self.degree(today_outdoor, acc)
+        deg = self.degree(today_outdoor, acc, price=rate, co2=co2)
         k = deg["k"]
-        arms = self.arm_stats(acc, k)
+        arms = self.arm_stats(acc, k, price=rate, co2=co2)
         band = _band(acc["gain"], k)
         win = self.window()
         # The newest valid day's constants; before any day is valid, the
@@ -1149,23 +1312,29 @@ class TwinLedger:
         else:
             watts = Watts(3500.0, 3500.0, 10000.0)
 
-        def cost(kwh: float | None) -> float | None:
-            return None if kwh is None or rate is None else round(kwh * rate, 2)
+        def neg(value: float | None) -> float | None:
+            return None if value is None else -value
 
         ref = arms.get("reference")
         saved = ref["delta_kwh"] if ref else None
         pct = (saved / ref["est_kwh"]) if ref and saved is not None and ref["est_kwh"] else None
         effect = None
-        if "plan" in arms:
-            d = arms["plan"]["delta_kwh"]
-            effect = {"key": "plan", "kwh": None if d is None else -d, "days": arms["plan"]["days"]}
-        elif "schedule" in arms:
-            d = arms["schedule"]["delta_kwh"]
-            effect = {"key": "schedule", "kwh": d, "days": arms["schedule"]["days"]}
+        if "schedule" in arms:
+            # Days the optimizer ran: what your usual schedule would have used, minus what it did.
+            st = arms["schedule"]
+            effect = {"key": "schedule", "kwh": st["delta_kwh"], "cost": st["delta_cost"], "co2_g": st["delta_co2_g"]}
+            effect["days"] = st["days"]
+        elif "plan" in arms:
+            # Days it only watched: what following its plan would have saved.
+            st = arms["plan"]
+            effect = {"key": "plan", "kwh": neg(st["delta_kwh"]), "cost": neg(st["delta_cost"])}
+            effect["co2_g"] = neg(st["delta_co2_g"])
+            effect["days"] = st["days"]
         if effect is not None:
-            effect["cost"] = cost(effect["kwh"])
             effect["band"] = band
             effect["kwh"] = _r(effect["kwh"], 1)
+            effect["cost"] = _r(effect["cost"], 2)
+            effect["co2_g"] = _r(effect["co2_g"], 0)
 
         cooling = not heating_season(win)
         arm_rows = []
@@ -1180,7 +1349,8 @@ class TwinLedger:
                     "short": _arm_label(key, cooling, ref_heat, ref_cool, short=True),
                     "kwh_day": _r(st["kwh_day"], 2),
                     "delta_kwh": _r(st["delta_kwh"], 1) if key != "replay" else None,
-                    "delta_cost": cost(st["delta_kwh"]) if key != "replay" else None,
+                    "delta_cost": _r(st["delta_cost"], 2) if key != "replay" else None,
+                    "delta_co2_g": _r(st["delta_co2_g"], 0) if key != "replay" else None,
                     "aux_h": _r(st["aux_h"], 2),
                     "indoor_mean": _r(st["indoor_mean"], 1),
                     "off_setpoint_h": _r(st["off_setpoint_h"], 2),
@@ -1197,6 +1367,7 @@ class TwinLedger:
                     "kwh_day": _r(sum(actual_e(r) for r in win) / n, 2),
                     "delta_kwh": None,
                     "delta_cost": None,
+                    "delta_co2_g": None,
                     "aux_h": _r(sum(r["actual"]["aux_h"] for r in win) / n, 2),
                     "indoor_mean": _r(sum(r["actual"]["in"] or 0 for r in win) / n, 1),
                     "off_setpoint_h": None,
@@ -1256,28 +1427,6 @@ class TwinLedger:
             )
 
         aux = self.aux_stats(now.astimezone(self.tz).date().isoformat())
-        today_out = None
-        today_sim = (
-            self.today(now, base_model, watts, ref_heat, ref_cool) if base_model is not None or self.fit.dates else None
-        )
-        if today_sim is not None:
-            rec = today_sim["record"]
-            gc = _gain_clamped(acc["gain"])
-            er = arm_e(rec, "replay")
-            today_out = {
-                "elapsed_h": today_sim["elapsed_h"],
-                "actual_kwh": round(actual_e(rec), 2),
-                "arms": [
-                    {
-                        "key": a,
-                        "label": _arm_label(a, cooling, ref_heat, ref_cool),
-                        "kwh": round(arm_e(rec, a), 2),
-                        "delta_kwh": round((arm_e(rec, a) - er) / gc, 2) if trusted and a != "replay" else None,
-                    }
-                    for a in ARM_ORDER
-                    if a in rec["arms"]
-                ],
-            }
 
         return {
             "grade": acc["grade"],
@@ -1303,23 +1452,25 @@ class TwinLedger:
                 "heat_f": ref_heat,
                 "cool_f": ref_cool,
                 "saved_kwh": _r(saved, 1),
-                "saved_cost": cost(saved),
+                "saved_cost": _r(ref["delta_cost"], 2) if ref else None,
+                "saved_co2_g": _r(ref["delta_co2_g"], 0) if ref else None,
                 "pct": _r(pct, 3),
                 "band": round(band, 3),
                 "days": ref["days"] if ref else 0,
             },
             "effect": effect,
             "arms": arm_rows,
-            "degree": {**deg, "today_cost": cost(deg["today_kwh"])},
+            "degree": deg,
             "aux": aux,
             "yoy": self.year_over_year(watts),
             "daily": daily,
             "by_outdoor": by_outdoor,
             "by_hour": by_hour,
             "by_hour_mode": key,
-            "today": today_out,
             "model": self.fit.summary(),
             "rate": rate,
+            "co2": co2,
+            "lifetime": self.lifetime(price=rate, co2=co2),
         }
 
     # -- persistence -------------------------------------------------------
@@ -1334,6 +1485,8 @@ class TwinLedger:
             "last_sample": self._last_sample.isoformat() if self._last_sample else None,
             "heat_run_min": self._heat_run_min,
             "metered_backfilled": self.metered_backfilled,
+            "degree_step": self.degree_step,
+            "typical": self.typical,
         }
 
     @classmethod
@@ -1364,10 +1517,25 @@ class TwinLedger:
                 out._last_sample = None
         out._heat_run_min = float(data.get("heat_run_min", 0.0))
         out.metered_backfilled = bool(data.get("metered_backfilled", False))
+        out.degree_step = float(data.get("degree_step", 1.0) or 1.0)
+        typical = data.get("typical")
+        out.typical = typical if isinstance(typical, dict) else {}
         return out
 
 
-def _arm_summary(res: DayResult) -> dict:
+def _priced(kwh_by_hour: list[float], inputs: DayInputs) -> dict:
+    """The day's energy-weighted price and carbon intensity for one run's hourly energy.
+
+    Stored rather than the cost itself, so a later change to the watt
+    constants (fill_metered) prices the new energy at the same hours.
+    """
+    price = weighted_mean(inputs.price, kwh_by_hour) if inputs.price else None
+    co2 = weighted_mean(inputs.co2, kwh_by_hour) if inputs.co2 else None
+    return {"price_w": _r(price, 5), "co2_w": _r(co2, 1)}
+
+
+def _arm_summary(res: DayResult, inputs: DayInputs, watts: Watts) -> dict:
+    kwh = hourly_kwh(res.heat_min_hourly, res.cool_min_hourly, res.aux_min_hourly, watts)
     return {
         "heat_h": round(res.heat_h, 3),
         "cool_h": round(res.cool_h, 3),
@@ -1375,6 +1543,7 @@ def _arm_summary(res: DayResult) -> dict:
         "in": round(res.indoor_mean, 2),
         "off_h": round(res.off_setpoint_h, 2),
         "end": round(res.end_temp, 3),
+        **_priced(kwh, inputs),
     }
 
 
@@ -1451,6 +1620,8 @@ def replay_twin_history(ledger: TwinLedger, series: dict[str, Any]) -> list:
     grid = series["grid"]
     power = series.get("power") or [None] * len(grid)
     offsets = series.get("offset") or [None] * len(grid)
+    co2 = series.get("co2") or [None] * len(grid)
+    price = series.get("price") or [None] * len(grid)
     for i, instant in enumerate(grid):
         indoor = series["house"][i]
         action = series["action"][i]
@@ -1462,6 +1633,8 @@ def replay_twin_history(ledger: TwinLedger, series: dict[str, Any]) -> list:
             instant,
             indoor_temp=indoor,
             offset=offsets[i],
+            co2=co2[i],
+            price=price[i],
             outdoor_temp=series["outdoor"][i],
             hvac_mode=mode,
             target_temp=series["temperature"][i],

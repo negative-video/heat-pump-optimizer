@@ -59,6 +59,38 @@ class SensorReading:
     includes_rooms: bool = False  # Indoor temperature: something other than the thermostat is in it
 
 
+# Grid carbon intensity units, after the gas name is dropped ("gCO2eq/kWh" ->
+# "g/kwh"), and the factor to g/kWh. A sensor with no unit is taken as g/kWh,
+# what Electricity Maps and most grid integrations report.
+_CO2_FACTORS = {
+    "": 1.0,
+    "g/kwh": 1.0,
+    "kg/mwh": 1.0,
+    "kg/kwh": 1000.0,
+    "t/mwh": 1000.0,
+    "lb/mwh": 0.453592,
+    "lbs/mwh": 0.453592,
+}
+
+
+def co2_to_g_per_kwh(value: float | None, unit: str | None) -> float | None:
+    """Grid carbon intensity in g/kWh, or None for a unit that is not one.
+
+    An indoor air CO2 sensor (ppm) or a "fossil fuel share" (%) is not an
+    intensity and is refused rather than read as one.
+    """
+    if value is None:
+        return None
+    key = (unit or "").lower().replace(" ", "")
+    for gas in ("co2eq", "co₂eq", "co2e", "co₂e", "co2", "co₂"):
+        key = key.replace(gas, "")
+    factor = _CO2_FACTORS.get(key)
+    if factor is None or value < 0:
+        return None
+    grams = value * factor
+    return grams if grams <= 2000.0 else None
+
+
 def thermostat_temp_entities(registry: Any, climate_entity_id: str, candidates: list[str]) -> set[str]:
     """Sensors in ``candidates`` that belong to the thermostat's own device.
 
@@ -109,6 +141,7 @@ class SensorHub:
         heating_watts: float | None = None,
         aux_heat_kw: float | None = None,
         co2_entity: str | None = None,
+        co2_fixed: float | None = None,
         rate_entity: str | None = None,
         flat_rate: float | None = None,
         # Humidity-gated sensor squelching (wet rooms)
@@ -160,6 +193,7 @@ class SensorHub:
         self._heating_watts = heating_watts or (cooling_watts * 1.15 if cooling_watts else power_default_watts * 1.15)
         self._aux_heat_kw = aux_heat_kw
         self._co2_entity = co2_entity
+        self._co2_fixed = co2_fixed  # g/kWh when there is no intensity sensor
         self._rate_entity = rate_entity
         self._flat_rate = flat_rate
 
@@ -1027,10 +1061,13 @@ class SensorHub:
         return self._power_default_watts, False
 
     def read_co2_intensity(self) -> float | None:
-        """CO2 grid intensity in gCO2/kWh."""
-        if not self._co2_entity:
-            return None
-        return self._read_entity(self._co2_entity, 0.0, 2000.0, "CO2 intensity")
+        """Grid carbon intensity in g/kWh: the sensor, converted by its unit, else the fixed figure."""
+        if self._co2_entity:
+            value, unit = self._read_entity_with_unit(self._co2_entity, 0.0, 1e9, "CO2 intensity")
+            grams = co2_to_g_per_kwh(value, unit)
+            if grams is not None:
+                return grams
+        return self._co2_fixed
 
     def read_electricity_rate(self) -> float | None:
         """Electricity rate in $/kWh. Entity → flat rate."""
