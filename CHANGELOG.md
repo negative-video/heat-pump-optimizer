@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+### Fixed
+
+- **Manifest metadata for hassfest and HACS validation.** The manifest keys are in the required order and the integration declares its categories (heat pumps and air conditioning; thermostats and heating). Nothing about how the integration runs has changed.
+
 ## 0.8.0
 
 ### Changed
