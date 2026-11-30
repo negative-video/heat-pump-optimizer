@@ -893,7 +893,7 @@ class SensorHub:
                 return self._cooling_watts, False
             if hvac_action == "heating":
                 return self._heating_watts, False
-            if hvac_action == "fan_only":
+            if hvac_action in ("fan", "fan_only"):
                 return float(DEFAULT_FAN_ONLY_WATTS), False
             if hvac_action in ("idle", "off"):
                 return 0.0, False

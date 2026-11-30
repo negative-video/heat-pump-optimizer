@@ -1,12 +1,10 @@
 reset_model:
   name: Reset Learned Model
   description: >-
-    Fully reset the learned thermal model, performance profiler, and all learning
-    state back to a fresh cold-start. The EKF, profiler bins, model tracker, solar
-    adjuster, baseline capture, and counterfactual simulator are all cleared.
-    History bootstrap is re-run immediately so the model begins relearning from
-    recorder history. Use this after making significant changes (e.g., adding
-    appliance corrections) that would make the old learned parameters inaccurate.
+    Reset the learned house model and the profiler to a fresh start, then replay
+    recorder history so it begins relearning at once. The metered energy history,
+    the twin and the thermostat offsets are kept. Use this after a big change to
+    the house or the equipment.
 
 rebootstrap:
   name: Re-bootstrap from History

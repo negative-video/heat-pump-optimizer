@@ -297,7 +297,7 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
         """Step 2: Optional system specs — improves cold-start accuracy.
 
         All fields are optional.  Skipping this step leaves the thermal model
-        at generic defaults; filling it in narrows the EKF priors and produces
+        at generic defaults; filling it in gives the model a better start and produces
         accurate energy estimates from day one.
         """
         if user_input is not None:

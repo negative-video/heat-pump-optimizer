@@ -66,7 +66,7 @@ class HistoryDataPoint:
 
     @property
     def valid(self) -> bool:
-        """Whether this point has enough data for an EKF update."""
+        """Whether this point has enough data to learn from."""
         return self.indoor_temp is not None and self.outdoor_temp is not None
 
 
@@ -513,7 +513,7 @@ def _collect_sensor_states(
     return timeline
 
 
-# ── EKF batch feeding ───────────────────────────────────────────────────
+# ── Profiler feeding ────────────────────────────────────────────────────
 
 
 # ── Profiler bootstrap ──────────────────────────────────────────────────

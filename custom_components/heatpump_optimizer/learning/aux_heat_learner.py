@@ -5,7 +5,7 @@ Tracks:
   - A learned effective-outdoor-temp threshold below which aux is likely
   - The heat pump's baseline power draw during normal (non-aux) heating,
     so the resistive strip's incremental BTU can be separated from the
-    total power reading for the EKF and savings accounting.
+    total power reading for energy accounting.
 """
 
 from __future__ import annotations

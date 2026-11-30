@@ -286,7 +286,7 @@ class PersistenceMixin:
         """Attempt to bootstrap learning subsystems from recorder history.
 
         Batch-replays up to 10 days of historical thermostat/sensor data
-        through the EKF to achieve meaningful model convergence immediately.
+        through the profiler so the model is usable within hours.
         """
         from .learning.history_bootstrap import async_bootstrap_from_history
 

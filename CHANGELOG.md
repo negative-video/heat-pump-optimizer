@@ -60,6 +60,7 @@
 
 ### Fixed
 
+- **Fan-only running was counted at full heating or cooling power** without a power sensor. The fan's own estimate (300 W) only applied to an action Home Assistant never reports (`fan_only`); it now matches `fan`.
 - **The Beestat import lost second-stage runtime and emergency heat.** Beestat stores stage 1 as the time only stage 1 ran, so a row in stage 2 read as off; both stages are now added, for the compressor and the strips. Emergency heat (`auxiliary_heat`) was read as the system being off. A Celsius export is now converted.
 - **The history replay read a °C thermostat as °F.** Climate attributes carry no unit of their own; the replay now uses the system's unit for them. It also passes strip heat to the profiler (from the thermostat's equipment report) instead of always "off".
 - **Entering a time-of-use schedule stopped planning.** The schedule was stored as raw JSON text and then read as a list inside the planning step, which raised an error on every plan. The time-of-use field is removed: rates come from a rate entity or the flat rate. A fixed time-of-use tariff can be expressed as a template sensor (see the configuration guide).

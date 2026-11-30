@@ -209,8 +209,6 @@ CONF_AUXILIARY_APPLIANCES = "auxiliary_appliances"
 
 # Calendar/pre-conditioning events
 EVENT_PRECONDITIONING_START = f"{DOMAIN}_preconditioning_start"
-EVENT_PRECONDITIONING_COMPLETE = f"{DOMAIN}_preconditioning_complete"
-EVENT_OCCUPANCY_FORECAST_CHANGED = f"{DOMAIN}_occupancy_forecast_changed"
 EVENT_CALENDAR_OVERRIDE = f"{DOMAIN}_calendar_override"
 
 # Pre-conditioning phase

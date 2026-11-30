@@ -1076,6 +1076,11 @@ class TestModeAwarePowerDraw:
         hub = _make_hub(hass, power_default_watts=3000.0)
         assert hub.read_power_draw(hvac_action="fan_only") == pytest.approx(300.0)
 
+    def test_fan_as_home_assistant_reports_it(self):
+        # HVACAction.FAN is "fan"; only that spelling ever reached this code.
+        hub = _make_hub(_make_hass({}))
+        assert hub.read_power_draw(hvac_action="fan") == pytest.approx(300.0)
+
     def test_aux_heating_uses_aux_kw(self):
         hass = _make_hass({})
         hub = _make_hub(hass, aux_heat_kw=15.0)

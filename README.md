@@ -8,7 +8,7 @@ A Home Assistant integration that learns how your house and heat pump respond to
 
 It starts with control off (monitor only). It watches, learns and forecasts, and does not touch your thermostat until you turn on the **Control** switch.
 
-![The last 24 hours and the forecast for the next 24](docs/images/now.png)
+![The Home tab: what it is doing, today's energy and cost, the twin's figures and learning progress (sample data)](docs/images/home.png)
 
 ## What you get
 
@@ -76,21 +76,27 @@ Afterwards, control is the **Control** switch (see [Turning on control](#turning
 
 **Home**: the one-page summary. What the integration is doing, in a sentence; today's energy and cost; the twin's three figures (what the optimizer saved, savings against holding a reference temperature, and what one degree costs both ways); and how far learning has come.
 
-**Today** (shown above): the last 24 hours and the next 24. Indoor and outdoor temperature, setpoint, the planned setpoint, the range the plan promises to stay within, and when the system ran or is expected to run.
+The screenshots on this page use sample data.
+
+**Today**: the last 24 hours and the next 24. Indoor and outdoor temperature, setpoint, the planned setpoint, the range the plan promises to stay within, and when the system ran or is expected to run.
 
 The forecast describes what the house will do, so it follows whoever is setting the temperature. With control on, that is the plan. With control off, or while the integration is paused or overridden, it is your thermostat's own program: the current setpoint is held until the time of day your thermostat usually changes it, then its typical weekday or weekend schedule is followed. A note in the header says when the forecast is following the thermostat. On the development house this cut the 24-hour forecast error from 2.5°F to 0.9°F, because the thermostat starts its morning warm-up hours before the plan would.
 
+![The Today tab: the last 24 hours and the forecast for the next 24](docs/images/today.png)
+
 **House**: what has been learned. Each dot is a measured rate of temperature change at one outdoor temperature. The bars underneath show how much data backs each degree.
 
-![The House tab](docs/images/model.png)
+![The House tab](docs/images/house.png)
 
 **Energy**: where the runtime goes. Daily heating hours against outdoor temperature with a fitted line, runtime by month, heating minutes by hour of day, and how long each morning warm-up took. Days when resistance strip heat ran are marked. A **Meter check** card compares your metered energy with the twin's figure for what the optimizer saved, and says whether the two agree.
 
 ![The Energy tab](docs/images/energy.png)
 
-This example has 21 months behind it because past thermostat history was imported. A new install starts with the days it has seen. If you have a [Beestat](https://beestat.io/) export, the [`import_thermostat_history`](docs/services.md#heatpump_optimizerimport_thermostat_history) service loads earlier seasons.
+A new install starts with the days it has seen. If you have a [Beestat](https://beestat.io/) export, the [`import_thermostat_history`](docs/services.md#heatpump_optimizerimport_thermostat_history) service loads earlier seasons.
 
 **Savings**: the twin in detail. A model fitted to your house replays each day under your real setpoints and under other schedules: your usual schedule, the optimizer's plan, a fixed reference temperature, and a degree either side of your setpoints. Every figure is in kWh, money and CO₂, with each hour's energy priced at that hour's rate and grid carbon intensity. The twin grades its own accuracy against your real runtime and shows no savings figures while the grade is poor. The details are in [How it works](docs/how-it-works.md#how-the-twin-reports-savings).
+
+![The Savings tab](docs/images/savings.png)
 
 The integration also creates entities for your own dashboards and automations: about a dozen everyday ones and the rest diagnostics. A bare install (thermostat and weather only) has 31, or 32 if the thermostat reports humidity; features you set up add their own. See the [entity reference](docs/entities.md).
 

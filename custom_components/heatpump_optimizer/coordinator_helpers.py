@@ -164,9 +164,7 @@ class HelpersMixin:
     def _compute_activation_tier(self) -> str:
         """Compute the activation tier (called once per cycle, cached by property).
 
-        Profiler-primary: the profiler is the main confidence signal.
-        The EKF confidence is checked as a secondary signal.
-        Baseline capture is no longer required -- the profiler bootstraps
+        The profiler's confidence decides it. The profiler bootstraps
         from recorder history and can produce a model within minutes.
 
         All profiler confidence reads here are raw (unsmoothed).  The

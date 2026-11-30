@@ -10,7 +10,7 @@
           "monitor_only": "Monitor only (no thermostat control)"
         },
         "data_description": {
-          "monitor_only": "On by default: the integration learns, forecasts and tracks energy, and never changes your thermostat. Turn it off here to let it set temperatures. To change it later, use Configure > Operating mode."
+          "monitor_only": "On by default: the integration learns, forecasts and tracks energy, and never changes your thermostat. Turn it off here to let it set temperatures. Later, use the Control switch on the device page or the panel's Home tab."
         }
       },
       "thermal_profile": {
@@ -383,7 +383,7 @@
       },
       "indoor_sensing": {
         "title": "Indoor Sensing",
-        "description": "Configure how the optimizer reads indoor temperature and humidity. Simple mode uses a flat list of sensors. Room-Aware mode discovers rooms from your Home Assistant areas and lets you assign sensors per room with occupancy-based weighting.",
+        "description": "How the integration reads indoor temperature and humidity. Simple mode uses a flat list of sensors. Room-Aware mode discovers rooms from your Home Assistant areas, assigns sensors per room, and weights occupied rooms in the feels-like temperature. Either way the house temperature counts every room equally.",
         "data": {
           "indoor_sensing_mode": "Sensing mode"
         }
@@ -398,7 +398,7 @@
       },
       "indoor_rooms": {
         "title": "Room-Aware Settings",
-        "description": "Configure how room occupancy affects temperature weighting. After setting the mode, you'll select rooms and assign sensors.",
+        "description": "Room-aware sensing weights rooms by occupancy for the feels-like temperature only. The house temperature the models learn from always counts every room equally. After setting the mode, you'll select rooms and assign sensors.",
         "data": {
           "indoor_weighting_mode": "Weighting mode",
           "room_occupancy_debounce_minutes": "Room occupancy debounce (minutes)",

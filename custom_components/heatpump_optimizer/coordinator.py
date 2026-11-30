@@ -1019,22 +1019,6 @@ class HeatPumpOptimizerCoordinator(
         except (ValueError, TypeError, ZeroDivisionError):
             _LOGGER.warning("Aux heat learner update failed", exc_info=True)
 
-        # Compute resistive BTU (separates heat pump from strip contribution).
-        # When a power sensor is available, subtract the learned HP baseline from
-        # the measured circuit draw.  When no sensor is present but the user has
-        # declared their aux heat capacity (aux_heat_kw), use that directly so
-        # the EKF receives correct heat input rather than absorbing strip heat
-        # into the compressor capacity estimate.
-        self._cached_aux_resistive_btu = 0.0
-        if aux_heat_active:
-            if power_watts is not None:
-                hp_watts = self.aux_heat_learner.learned_hp_watts
-                if power_watts > hp_watts:
-                    self._cached_aux_resistive_btu = (power_watts - hp_watts) * 3.412  # BTU/hr
-            elif self._aux_heat_kw is not None and self._aux_heat_type == "electric_strip":
-                # No power sensor — use declared strip capacity as a fixed prior
-                self._cached_aux_resistive_btu = self._aux_heat_kw * 3412.0  # kW → BTU/hr
-
         # ── HVAC energy (the meter, and the meter check's day records) ──
 
         try:
@@ -1055,8 +1039,6 @@ class HeatPumpOptimizerCoordinator(
         # even when off so that the next non-off observation has valid timing.
 
         # Read attic temp and sun elevation for solar-aware profiler binning.
-        # These are also read later for the EKF; the sensor hub caches readings
-        # so the second read is free.
         _profiler_attic = self.sensor_hub.read_attic_temp()
         _profiler_sun_elev = self.sensor_hub.read_sun_elevation()
 
@@ -1977,7 +1959,7 @@ class HeatPumpOptimizerCoordinator(
             _LOGGER.error("History bootstrap after reset failed", exc_info=True)
         await self.async_request_refresh()
 
-        _LOGGER.info("Model reset complete — learning from scratch with fresh EKF")
+        _LOGGER.info("Model reset complete — learning from scratch")
 
     def _in_model_terms(self, state):
         """A thermostat state with its temperature replaced by H + b(now)."""
