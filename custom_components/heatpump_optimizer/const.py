@@ -1,7 +1,7 @@
 """Constants for the Heat Pump Optimizer integration."""
 
 DOMAIN = "heatpump_optimizer"
-VERSION = "0.7.4"
+VERSION = "0.8.0"
 PLATFORMS = ["sensor", "binary_sensor", "switch"]
 DEVICE_MANUFACTURER = "negative-video"
 
