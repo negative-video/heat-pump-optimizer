@@ -2,8 +2,27 @@
 
 ## Unreleased
 
+### Changed
+
+- **One indoor signal, built one way: H + b.** H is the house temperature: an equal-weight average of your room sensors, screened for a stray sensor, never weighted by occupancy. b is the thermostat offset: what the thermostat reads above H, kept as a profile by hour of day because it follows the comfort-setting schedule (an Ecobee blending its bedroom sensor at night). Every model learns from H; every simulated thermostat (the plan, the thermostat-schedule forecast, the twin) runs while H + b is on the wrong side of its setpoint, because that is what the real one compares. Comfort ranges, setpoints and the Now tab stay on the thermostat's scale (H + b). With no room sensors H is the thermostat's reading and b is 0, as before.
+  - Before, learning used the average with the thermostat in it plus a one-day running offset, so a nightly change in what an Ecobee blends became a slow ramp the model learned as drift. In a simulation, a 2–5°F nightly blend shift showed up as 0.04–0.10°F/h of false drift against a real drift of about 0.15°F/h. H does not move at all in that case.
+  - A sensor that drops out or rejoins no longer moves H: each sensor's usual difference from the house is remembered. A new sensor joins without a step.
+  - Sensors on the thermostat's own device count as rooms, and are set aside while only the fan runs (the fan-only stand-in is no longer needed). The thermostat's reading still votes in the outlier screen, so two room sensors can be judged against a third reading.
+  - The live cycle, the history replay, both recorder backfills and the Beestat import all build H with the same code.
+- **The twin learns from H and its thermostat runs on H + b.** The twin had gone back to the thermostat's own reading in 0.7.2; it now keeps each day's hourly offset and simulates every arm against it. **The twin starts over** on upgrade: its stored fit mixed signals that cannot be separated. The recorder backfill refills the last ten days; import a Beestat export again for older seasons.
+- **The Beestat import rebuilds the house from the room sensor columns.** `Indoor Temperature` (what the Ecobee compared with its setpoints) becomes the offset. Beestat keeps about three months of sensor data against a year of thermostat data: days with no sensor columns feed the runtime views only and stay out of the twin. The service reports them as `runtime_only`.
+- **Occupancy-weighted room averaging feeds the feels-like temperature only.** It used to feed the model too, which rebuilt Ecobee's "Follow Me" effect inside the integration.
+- **New Thermostat Offset diagnostic sensor** (with room sensors only): b at this time of day, this cycle's reading, and the hourly profile.
+
+### Removed
+
+- **Thermostat sensor blending options** (occupancy, schedule and median modes), the **Thermostat Blend Suspected** binary sensor and **Cross-Sensor Temp Spread**. H no longer contains the thermostat's blended reading, so there is nothing to mitigate; the offset sensor shows the difference.
+- **The "indoor sensors diverging" repair issue.** It could never fire, and the house average screens a stray sensor itself.
+
 ### Fixed
 
+- **The Beestat import lost second-stage runtime and emergency heat.** Beestat stores stage 1 as the time only stage 1 ran, so a row in stage 2 read as off; both stages are now added, for the compressor and the strips. Emergency heat (`auxiliary_heat`) was read as the system being off. A Celsius export is now converted.
+- **The history replay read a °C thermostat as °F.** Climate attributes carry no unit of their own; the replay now uses the system's unit for them. It also passes strip heat to the profiler (from the thermostat's equipment report) instead of always "off".
 - **Entering a time-of-use schedule stopped planning.** The schedule was stored as raw JSON text and then read as a list inside the planning step, which raised an error on every plan. The time-of-use field is removed: rates come from a rate entity or the flat rate. A fixed time-of-use tariff can be expressed as a template sensor (see the configuration guide).
 - **Temperature differences were converted like temperatures on °C installs.** Prediction Error, Model Accuracy and Cross-Sensor Spread were tagged as temperatures, so Home Assistant converted a 0.5°F error to about −17.5°C. They now carry no temperature device class and are published in your unit (1°F = 5/9°C).
 - **Optimizer Active was on in monitor-only mode.** It now means the integration is writing setpoints right now.

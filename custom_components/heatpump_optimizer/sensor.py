@@ -117,11 +117,11 @@ async def async_setup_entry(
         AuxHeatThresholdSensor(coordinator, entry),
         AuxHeatKwhTodaySensor(coordinator, entry),
         AvoidedAuxHeatKwhSensor(coordinator, entry),
-        # Thermostat blend mitigation diagnostics
-        CrossSensorSpreadSensor(coordinator, entry),
         # House thermal load breakdown
         HouseThermalLoadSensor(coordinator, entry),
     ]
+    if coordinator.sensor_hub._indoor_temp_entities:
+        entities.append(ThermostatOffsetSensor(coordinator, entry))
     _remove_obsolete_entities(hass, entry)
     async_add_entities(entities)
 
@@ -147,6 +147,8 @@ OBSOLETE_SENSOR_KEYS = (
     "solar_heat_gain",
     "occupancy_heat_gain",
     "boundary_zone_heat_transfer",
+    # Went with the blend modes; Thermostat Offset reports the difference now.
+    "cross_sensor_spread",
 )
 
 
@@ -1751,23 +1753,20 @@ class AvoidedAuxHeatKwhSensor(_DailyResetMixin, OptimizerBaseSensor):
         return self.coordinator.data.get("avoided_aux_heat_kwh_today", 0.0)
 
 
-class CrossSensorSpreadSensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
-    """Temperature spread between the thermostat and additional indoor sensors.
+class ThermostatOffsetSensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
+    """b: how far the thermostat's reading sits above the house average.
 
-    Reports the absolute difference between the primary thermostat reading and
-    the average of configured indoor temperature entities. A persistently large
-    spread (>2-3°F) at night when only one area is occupied is a sign that the
-    thermostat is blending toward a remote satellite sensor. Useful for tuning
-    the blend mitigation threshold in Multi-Sensor Median mode and for monitoring
-    whether the Occupancy-Based or Schedule modes are activating correctly.
-
-    This sensor is always present regardless of the selected blend mitigation mode.
+    An Ecobee blending its bedroom sensor at night, or a thermostat on a
+    sunny wall, reads differently from the rooms. The value is what the
+    integration expects at this time of day (its hourly profile); the
+    attributes carry this cycle's reading and the profile. Simulated
+    thermostats run on the house plus this offset (engine/indoor_signal.py).
     """
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "cross_sensor_spread", "Cross-Sensor Temp Spread")
+        super().__init__(coordinator, entry, "thermostat_offset", "Thermostat Offset")
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_suggested_display_precision = 1
         self._attr_icon = "mdi:thermometer-lines"
@@ -1776,17 +1775,18 @@ class CrossSensorSpreadSensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
     def native_value(self) -> float | None:
         if self.coordinator.data is None:
             return None
-        spread = self.coordinator.data.get("cross_sensor_spread_f", 0.0)
-        # Only expose when indoor entities are configured (spread is meaningful)
-        return round(self._delta(spread), 1) if spread is not None else None
+        value = self.coordinator.data.get("thermostat_offset_expected")
+        return None if value is None else round(self._delta(value), 2)
 
     @property
     def extra_state_attributes(self) -> dict:
         if self.coordinator.data is None:
             return {}
+        now = self.coordinator.data.get("thermostat_offset_now")
+        profile = self.coordinator.data.get("thermostat_offset_profile") or []
         return {
-            "blend_mode": self.coordinator.data.get("thermostat_blend_mode"),
-            "blend_active": self.coordinator.data.get("thermostat_blend_suspected", False),
+            "reading_now": None if now is None else round(self._delta(now), 2),
+            "by_hour": [None if v is None else round(self._delta(v), 2) for v in profile],
         }
 
 

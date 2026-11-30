@@ -511,16 +511,9 @@ class TestReadIndoorTemp:
         assert r.value == pytest.approx(73.0)
         assert r.source == "thermostat"
 
-    def test_entities_plus_thermostat_averaged(self):
-        hass = _make_hass({"sensor.it": _make_state(70, unit="\u00b0F")})
-        hub = _make_hub(hass, indoor_temp_entities=["sensor.it"])
-        r = hub.read_indoor_temp(thermostat_temp=74.0)
-        assert r is not None
-        # 1 entity (70) + thermostat (74) = average 72
-        assert r.value == pytest.approx(72.0)
-        assert "average:2" == r.source
-
-    def test_multiple_entities_plus_thermostat(self):
+    def test_rooms_without_the_thermostat(self):
+        # The display average is the rooms'; the thermostat's reading is what
+        # H is compared against, not part of it (engine/indoor_signal.py).
         hass = _make_hass({
             "sensor.it1": _make_state(70, unit="\u00b0F"),
             "sensor.it2": _make_state(72, unit="\u00b0F"),
@@ -528,9 +521,9 @@ class TestReadIndoorTemp:
         hub = _make_hub(hass, indoor_temp_entities=["sensor.it1", "sensor.it2"])
         r = hub.read_indoor_temp(thermostat_temp=74.0)
         assert r is not None
-        # average:2 gives (70+72)/2=71, then (71*2 + 74)/3 = 72.0
-        assert r.value == pytest.approx(72.0)
-        assert r.source == "average:3"
+        assert r.value == pytest.approx(71.0)
+        assert r.source == "average:2"
+        assert r.includes_rooms is True
 
     def test_no_data(self):
         hass = _make_hass({})
@@ -1266,247 +1259,34 @@ class _Registry:
         return _Entry(self._devices[entity_id]) if entity_id in self._devices else None
 
 
-class TestThermostatCountedOnce:
-    """A sensor on the thermostat's own device stands in for it instead of adding to it."""
+class TestRoomReadings:
+    """The input to H: each answering room sensor, wet rooms left out."""
 
-    def _hub(self, states):
-        hub = _make_hub(_make_hass(states), indoor_temp_entities=list(states))
-        hub._ema_alpha = 1.0  # no smoothing: read the raw average
-        return hub
+    def test_each_fresh_sensor_by_entity(self):
+        hass = _make_hass({
+            "sensor.a": _make_state(70, unit="\u00b0F"),
+            "sensor.b": _make_state(21, unit="\u00b0C"),
+            "sensor.c": _make_state(70, unit="\u00b0F", age_minutes=DEFAULT_SENSOR_STALE_MINUTES + 5),
+        })
+        hub = _make_hub(hass, indoor_temp_entities=["sensor.a", "sensor.b", "sensor.c"])
+        readings = hub.room_readings()
+        assert set(readings) == {"sensor.a", "sensor.b"}
+        assert readings["sensor.b"] == pytest.approx(69.8)
 
-    def test_finds_sensors_on_the_thermostat_device(self):
-        registry = _Registry({"climate.t": "dev1", "sensor.t_temp": "dev1", "sensor.kitchen": "dev2"})
-        found = thermostat_temp_entities(registry, "climate.t", ["sensor.t_temp", "sensor.kitchen", "sensor.gone"])
-        assert found == {"sensor.t_temp"}
-
-    def test_no_device_matches_nothing(self):
-        registry = _Registry({"climate.t": None, "sensor.a": None})
-        assert thermostat_temp_entities(registry, "climate.t", ["sensor.a"]) == set()
-        assert thermostat_temp_entities(_Registry({}), "climate.t", ["sensor.a"]) == set()
-
-    def test_counted_twice_without_the_rule(self):
-        hub = self._hub({"sensor.t_temp": _make_state(66.0, unit="°F"), "sensor.kitchen": _make_state(60.0, unit="°F")})
-        r = hub.read_indoor_temp(thermostat_temp=66.0)
-        assert r.value == pytest.approx(64.0)  # (66 + 60 + 66) / 3
-        assert r.sensor_count == 3
-
-    def test_counted_once_with_the_rule(self):
-        hub = self._hub({"sensor.t_temp": _make_state(66.0, unit="°F"), "sensor.kitchen": _make_state(60.0, unit="°F")})
-        hub.set_thermostat_temp_entities({"sensor.t_temp"})
-        r = hub.read_indoor_temp(thermostat_temp=66.0)
-        assert r.value == pytest.approx(63.0)  # (60 + 66) / 2
-        assert r.sensor_count == 2
-
-    def test_the_sensor_value_replaces_the_rounded_attribute(self):
-        hub = self._hub({"sensor.t_temp": _make_state(64.94, unit="°F"), "sensor.kitchen": _make_state(62.0, unit="°F")})
-        hub.set_thermostat_temp_entities({"sensor.t_temp"})
-        r = hub.read_indoor_temp(thermostat_temp=65.0)
-        assert r.value == pytest.approx((64.94 + 62.0) / 2)
-
-    def test_falls_back_to_the_attribute_when_the_sensor_is_down(self):
-        hub = self._hub({"sensor.t_temp": _make_state("unavailable"), "sensor.kitchen": _make_state(62.0, unit="°F")})
-        hub.set_thermostat_temp_entities({"sensor.t_temp"})
-        r = hub.read_indoor_temp(thermostat_temp=65.0)
-        assert r.value == pytest.approx(63.5)
-
-    def test_leaving_the_thermostat_out_leaves_its_sensor_out_too(self):
-        hub = self._hub({"sensor.t_temp": _make_state(66.0, unit="°F"), "sensor.kitchen": _make_state(60.0, unit="°F")})
-        hub.set_thermostat_temp_entities({"sensor.t_temp"})
-        r = hub.read_indoor_temp(thermostat_temp=None)
-        assert r.value == pytest.approx(60.0)
-
-    def test_only_listed_sensors_are_marked(self):
-        hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
-        hub.set_thermostat_temp_entities({"sensor.elsewhere"})
-        assert hub._thermostat_temp_entities == set()
-
-
-class TestRawIndoorReading:
-    """The model learns from the unsmoothed average; the display value stays smoothed."""
-
-    def _hub(self, states):
-        return _make_hub(_make_hass(states), indoor_temp_entities=list(states))
-
-    def test_raw_value_and_rooms_flag(self):
-        hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
-        r = hub.read_indoor_temp(thermostat_temp=66.0)
-        assert r.raw_value == pytest.approx(63.0)
-        assert r.includes_rooms is True
-
-    def test_thermostat_only_has_no_rooms(self):
-        hub = _make_hub(_make_hass({}))
-        r = hub.read_indoor_temp(thermostat_temp=66.0)
-        assert r.raw_value == pytest.approx(66.0)
-        assert r.includes_rooms is False
-
-    def test_raw_value_is_not_smoothed(self):
-        states = {"sensor.kitchen": _make_state(60.0, unit="°F")}
-        hub = self._hub(states)
-        hub.read_indoor_temp(thermostat_temp=60.0)
-        states["sensor.kitchen"] = _make_state(70.0, unit="°F")
-        r = hub.read_indoor_temp(thermostat_temp=70.0)
-        assert r.raw_value == pytest.approx(70.0)
-        assert r.value < 70.0  # the display value lags
+    def test_thermostat_mounted_sensors_are_named(self):
+        hass = _make_hass({"sensor.a": _make_state(70, unit="\u00b0F"), "sensor.stat": _make_state(71, unit="\u00b0F")})
+        hub = _make_hub(hass, indoor_temp_entities=["sensor.a", "sensor.stat"])
+        hub.set_thermostat_temp_entities({"sensor.stat", "sensor.not_configured"})
+        assert hub.thermostat_sensor_ids == frozenset({"sensor.stat"})
+        # It still counts as a room; IndoorSignal sets it aside while the fan runs.
+        assert "sensor.stat" in hub.room_readings()
 
     def test_peek_leaves_the_smoothing_alone(self):
-        hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
-        first = hub.read_indoor_temp(thermostat_temp=66.0)
-        peeked = hub.read_indoor_temp(thermostat_temp=None, peek=True)
-        assert peeked.value == pytest.approx(60.0)
-        again = hub.read_indoor_temp(thermostat_temp=66.0)
-        assert again.value == pytest.approx(first.value)
-
-    def test_info_reports_the_cycle_reading_without_reading_again(self):
-        hub = self._hub({"sensor.kitchen": _make_state(60.0, unit="°F")})
-        r = hub.read_indoor_temp(thermostat_temp=66.0)
-        smoothed_before = hub._ema_indoor_temp
-        info = hub.get_indoor_temp_info(66.0)
-        assert info["value"] == round(r.value, 1)
-        assert hub._ema_indoor_temp == smoothed_before
-
-
-class TestSensorScreenInTheAverage:
-    """One misbehaving sensor must not drag the whole-house average."""
-
-    def _hub(self, states):
-        hub = _make_hub(_make_hass(states), indoor_temp_entities=list(states))
-        hub._ema_alpha = 1.0
-        return hub
-
-    def test_sensor_in_a_fridge_is_left_out(self):
-        hub = self._hub({
-            "sensor.sitting": _make_state(62.5, unit="°F"),
-            "sensor.kitchen": _make_state(29.4, unit="°F"),
-        })
-        r = hub.read_indoor_temp(thermostat_temp=64.5)
-        assert r.raw_value == pytest.approx(63.5)
-        assert r.source == "average:2(-1)"
-
-    def test_jump_is_flagged_for_the_learner(self):
-        states = {
-            "sensor.sitting": _make_state(62.5, unit="°F"),
-            "sensor.kitchen": _make_state(63.0, unit="°F"),
-        }
-        hub = self._hub(states)
-        assert hub.read_indoor_temp(thermostat_temp=64.5).moved_alone is False
-        states["sensor.kitchen"] = _make_state(61.0, unit="°F")
-        assert hub.read_indoor_temp(thermostat_temp=64.5).moved_alone is True
-
-    def test_peek_does_not_advance_the_screen(self):
-        states = {
-            "sensor.sitting": _make_state(62.5, unit="°F"),
-            "sensor.kitchen": _make_state(63.0, unit="°F"),
-        }
-        hub = self._hub(states)
-        hub.read_indoor_temp(thermostat_temp=64.5)
-        hub.read_indoor_temp(thermostat_temp=None, peek=True)
-        assert set(hub._reading_screen._previous) == {"sensor.sitting", "sensor.kitchen", "thermostat"}
-
-
-class TestFanOnlyThermostatReading:
-    """While only the fan runs, the average follows the rooms, not the thermostat's dip."""
-
-    def _hub(self, states):
-        hub = _make_hub(_make_hass(states), indoor_temp_entities=list(states))
-        hub._ema_alpha = 1.0
-        hub.set_thermostat_temp_entities({"sensor.t_temp"})
-        return hub
-
-    def _states(self, thermostat, kitchen=62.0, bedroom=63.0):
-        return {
-            "sensor.t_temp": _make_state(thermostat, unit="°F"),
-            "sensor.kitchen": _make_state(kitchen, unit="°F"),
-            "sensor.bedroom": _make_state(bedroom, unit="°F"),
-        }
-
-    def test_fan_dip_stays_out_of_the_average(self):
-        states = self._states(64.5)
-        hub = self._hub(states)
-        still = hub.read_indoor_temp(thermostat_temp=64.0, hvac_action="idle")
-        assert still.raw_value == pytest.approx((64.5 + 62.0 + 63.0) / 3)
-        states["sensor.t_temp"] = _make_state(63.1, unit="°F")  # the fan pulls it down 1.4 F
-        fan = hub.read_indoor_temp(thermostat_temp=63.0, hvac_action="fan")
-        assert fan.raw_value == pytest.approx(still.raw_value)
-        assert hub.fan_hold.held
-        assert hub.get_indoor_temp_info()["thermostat_held"] is True
-        # The thermostat's own reading is still reported as it is.
-        assert hub.thermostat_reading(63.0) == pytest.approx(63.1)
-
-    def test_rooms_cooling_during_the_fan_run_still_shows(self):
-        states = self._states(64.5)
-        hub = self._hub(states)
-        still = hub.read_indoor_temp(thermostat_temp=64.0, hvac_action="idle")
-        states.update(self._states(63.1, kitchen=61.7, bedroom=62.7))
-        fan = hub.read_indoor_temp(thermostat_temp=63.0, hvac_action="fan")
-        assert fan.raw_value == pytest.approx(still.raw_value - 0.3)
-
-    def test_without_an_action_nothing_changes(self):
-        states = self._states(64.5)
-        hub = self._hub(states)
-        hub.read_indoor_temp(thermostat_temp=64.0)
-        states["sensor.t_temp"] = _make_state(63.1, unit="°F")
-        r = hub.read_indoor_temp(thermostat_temp=63.0)
-        assert r.raw_value == pytest.approx((63.1 + 62.0 + 63.0) / 3)
-        assert not hub.fan_hold.held
-
-    def test_a_peek_does_not_touch_the_hold(self):
-        states = self._states(64.5)
-        hub = self._hub(states)
-        hub.read_indoor_temp(thermostat_temp=64.0, hvac_action="idle")
-        hub.read_indoor_temp(thermostat_temp=None, peek=True)
-        assert not hub.fan_hold.active
-
-    def test_thermostat_only_is_flagged_not_held(self):
-        hub = _make_hub(_make_hass({}))
-        hub.read_indoor_temp(thermostat_temp=64.0, hvac_action="idle")
-        r = hub.read_indoor_temp(thermostat_temp=63.0, hvac_action="fan")
-        assert r.raw_value == 63.0
-        assert hub.fan_hold.unsettled
-
-
-class TestModelIndoorEstimate:
-    """A plan made before the first update cycle starts from the house, not the rounded thermostat value."""
-
-    def _hub(self, states):
-        hub = _make_hub(_make_hass(states), indoor_temp_entities=list(states))
-        hub.set_thermostat_temp_entities({"sensor.t_temp"})
-        return hub
-
-    def _states(self):
-        return {
-            "sensor.t_temp": _make_state(63.5, unit="°F"),
-            "sensor.kitchen": _make_state(62.6, unit="°F"),
-            "sensor.bedroom": _make_state(62.8, unit="°F"),
-        }
-
-    def test_average_plus_the_stored_offset(self):
-        hub = self._hub(self._states())
-        average = (63.5 + 62.6 + 62.8) / 3
-        # The thermostat entity says 64; its own sensor says 63.5.
-        assert hub.model_indoor_estimate(64.0, 0.58) == pytest.approx(average + 0.58)
-
-    def test_before_an_offset_is_learned_it_reads_like_the_thermostat(self):
-        hub = self._hub(self._states())
-        # As the first update cycle will: its own sensor, not the entity's 64.
-        assert hub.model_indoor_estimate(64.0, None) == pytest.approx(63.5)
-
-    def test_rooms_alone_are_used_when_the_thermostat_is_silent(self):
-        hub = _make_hub(_make_hass({"sensor.kitchen": _make_state(62.6, unit="°F")}), indoor_temp_entities=["sensor.kitchen"])
-        assert hub.model_indoor_estimate(None, None) == pytest.approx(62.6)
-
-    def test_thermostat_only_uses_its_own_sensor(self):
-        hub = self._hub({"sensor.t_temp": _make_state(63.5, unit="°F")})
-        # No rooms, so no offset applies: the stored one is ignored.
-        assert hub.model_indoor_estimate(64.0, 0.58) == pytest.approx(63.5)
-
-    def test_no_sensors_at_all_is_the_thermostat_value(self):
-        hub = _make_hub(_make_hass({}))
-        assert hub.model_indoor_estimate(64.0, None) == 64.0
-        assert hub.model_indoor_estimate(None, None) is None
-
-    def test_it_leaves_the_cycle_state_alone(self):
-        hub = self._hub(self._states())
-        hub.model_indoor_estimate(64.0, 0.58)
+        hass = _make_hass({"sensor.a": _make_state(70, unit="\u00b0F")})
+        hub = _make_hub(hass, indoor_temp_entities=["sensor.a"])
+        hub.read_indoor_temp(peek=True)
         assert hub._ema_indoor_temp is None
-        assert hub._last_indoor_reading is None
-        assert not hub.fan_hold.active and hub._reading_screen._previous == {}
+        hub.read_indoor_temp()
+        assert hub._ema_indoor_temp == pytest.approx(70.0)
+
+

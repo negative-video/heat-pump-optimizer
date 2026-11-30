@@ -41,9 +41,28 @@ async def async_setup_entry(
         StaleSensorDetectedSensor(coordinator, entry),
         AuxHeatActiveSensor(coordinator, entry),
         LearningActiveSensor(coordinator, entry),
-        ThermostatBlendSuspectedSensor(coordinator, entry),
     ]
+    _remove_obsolete_entities(hass, entry)
     async_add_entities(entities)
+
+
+# Binary sensors this version no longer provides. thermostat_blend_suspected
+# went with the blend modes: the house temperature (H) no longer contains the
+# thermostat's blended reading, and its offset is a sensor of its own.
+OBSOLETE_BINARY_SENSOR_KEYS = ("thermostat_blend_suspected",)
+
+
+def _remove_obsolete_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    try:
+        from homeassistant.helpers import entity_registry as er
+
+        registry = er.async_get(hass)
+        for key in OBSOLETE_BINARY_SENSOR_KEYS:
+            entity_id = registry.async_get_entity_id("binary_sensor", DOMAIN, f"{entry.entry_id}_{key}")
+            if entity_id:
+                registry.async_remove(entity_id)
+    except Exception:  # noqa: BLE001 - cleanup must never block setup
+        pass
 
 
 class OptimizerActiveSensor(CoordinatorEntity, BinarySensorEntity):
@@ -155,42 +174,4 @@ class LearningActiveSensor(CoordinatorEntity, BinarySensorEntity):
             "model_confidence": self.coordinator.data.get("profiler_confidence_fraction"),
             "observations": self.coordinator.data.get("thermal_observations"),
             "initialization_mode": self.coordinator.data.get("initialization_mode"),
-        }
-
-
-class ThermostatBlendSuspectedSensor(CoordinatorEntity, BinarySensorEntity):
-    """Whether the thermostat is suspected of blending toward a satellite sensor.
-
-    Turns on when the configured blend mitigation mode detects that the
-    thermostat's reported temperature is influenced by a remote occupancy/
-    comfort sensor (e.g. Ecobee Follow Me, Nest satellite sensors). During
-    this period the thermostat reading is excluded or down-weighted in the
-    EKF thermal model to protect building parameter estimates.
-    """
-
-    _attr_has_entity_name = True
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry):
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_thermostat_blend_suspected"
-        self._attr_name = "Thermostat Blend Suspected"
-        self._attr_icon = "mdi:thermometer-lines"
-        self._attr_device_class = BinarySensorDeviceClass.PROBLEM
-        self._attr_device_info = _device_info(entry)
-
-    @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("thermostat_blend_suspected", False)
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        if self.coordinator.data is None:
-            return {}
-        return {
-            "blend_mode": self.coordinator.data.get("thermostat_blend_mode"),
-            "cross_sensor_spread_f": self.coordinator.data.get("cross_sensor_spread_f"),
-            "indoor_thermo_excluded": self.coordinator.data.get("indoor_thermo_excluded"),
         }

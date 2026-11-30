@@ -114,6 +114,7 @@ _interpolate_numeric = hb_mod._interpolate_numeric
 _forward_fill_str = hb_mod._forward_fill_str
 _forward_fill_numeric = hb_mod._forward_fill_numeric
 GRID_INTERVAL_MINUTES = hb_mod.GRID_INTERVAL_MINUTES
+IndoorSignal = hb_mod.IndoorSignal
 
 
 # ── Mock HA state objects ────────────────────────────────────────────────
@@ -222,7 +223,7 @@ class TestBuildAlignedTimeline:
         points = _build_aligned_timeline(
             climate_states=climate_states,
             outdoor_states=outdoor_states,
-            indoor_sensor_timelines=[],
+            room_timelines={},
             humidity_states=[],
             wind_states=[],
             start_time=start,
@@ -250,7 +251,7 @@ class TestBuildAlignedTimeline:
         points = _build_aligned_timeline(
             climate_states=climate_states,
             outdoor_states=[],
-            indoor_sensor_timelines=[],
+            room_timelines={},
             humidity_states=[],
             wind_states=[],
             start_time=start,
@@ -272,7 +273,7 @@ class TestBuildAlignedTimeline:
         points = _build_aligned_timeline(
             climate_states=climate_states,
             outdoor_states=outdoor_states,
-            indoor_sensor_timelines=[],
+            room_timelines={},
             humidity_states=[],
             wind_states=[],
             start_time=start,
@@ -613,7 +614,7 @@ class TestRecorderPath:
         points = _build_aligned_timeline(
             climate_states=states["climate.t"],
             outdoor_states=[(s.last_updated, 40.0) for s in states["sensor.out"]],
-            indoor_sensor_timelines=[],
+            room_timelines={},
             humidity_states=[],
             wind_states=[],
             start_time=start,
@@ -644,11 +645,11 @@ class TestCarriedReadings:
         assert _interpolate_numeric(timeline, t0 + timedelta(hours=1), 180) == 60.0
         assert _interpolate_numeric(timeline, t0 + timedelta(hours=4), 180) is None
 
-    def test_sensor_joining_the_average_is_not_a_rate(self):
+    def test_a_flagged_step_is_not_a_rate(self):
         profiler = PerformanceProfiler()
         start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
 
-        def point(i, indoor, sources):
+        def point(i, indoor, moved=False):
             return HistoryDataPoint(
                 timestamp=start + timedelta(minutes=5 * i),
                 indoor_temp=indoor,
@@ -659,146 +660,71 @@ class TestCarriedReadings:
                 setpoint=64.0,
                 humidity=None,
                 wind_speed_mph=None,
-                indoor_sources=sources,
+                moved_alone=moved,
             )
 
-        # A second sensor appears at i=3 and lifts the average by a degree.
-        points = [point(i, 64.0, 1) for i in range(3)] + [point(i, 65.0, 2) for i in range(3, 6)]
+        # A sensor joins at i=3 (IndoorSignal flags the step).
+        points = [point(i, 64.0) for i in range(3)] + [point(3, 65.0, True)] + [point(i, 65.0) for i in range(4, 6)]
         _bootstrap_profiler(profiler, points)
         # Two steady intervals on each side; the step between them is skipped.
         assert profiler.total_observations == 4
 
 
-class TestThermostatCountedOnceInReplay:
-    """The replay follows the live rule: the thermostat's own sensor replaces its attribute."""
+class TestHouseSignalInReplay:
+    """The replay builds H and b with the same IndoorSignal as live cycles."""
 
-    def _points(self, thermostat_sensor_timelines):
+    def _timeline(self, rooms, signal=None, hours=1, thermostat_sensors=None):
         start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
-        end = start + timedelta(hours=1)
+        end = start + timedelta(hours=hours)
         return _build_aligned_timeline(
-            climate_states=_make_climate_states(start, hours=1, indoor_temp_f=65.0, hvac_mode="heat"),
+            climate_states=_make_climate_states(start, hours=hours, indoor_temp_f=65.0, hvac_mode="heat"),
             outdoor_states=[(start, 40.0), (end, 40.0)],
-            indoor_sensor_timelines=[[(start, 61.0), (end, 61.0)]],
+            room_timelines=rooms,
             humidity_states=[],
             wind_states=[],
             start_time=start,
             end_time=end,
-            thermostat_sensor_timelines=thermostat_sensor_timelines,
+            signal=signal,
+            thermostat_sensors=thermostat_sensors,
         )
 
-    def test_own_sensor_replaces_the_attribute(self):
+    def test_the_house_is_the_rooms_not_the_thermostat(self):
         start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
-        points = self._points([[(start, 64.6), (start + timedelta(hours=1), 64.6)]])
-        assert points[3].indoor_temp == pytest.approx((64.6 + 61.0) / 2)
-        assert points[3].indoor_sources == 2
+        room = [(start, 61.0), (start + timedelta(hours=1), 61.0)]
+        signal = IndoorSignal()
+        points = self._timeline({"sensor.a": room}, signal)
+        assert points[3].indoor_temp == pytest.approx(61.0)
+        # The thermostat's 65 is the offset, not part of the house.
+        assert signal.offset_at(start) == pytest.approx(4.0)
 
-    def test_attribute_used_when_there_is_no_own_sensor(self):
-        points = self._points(None)
-        assert points[3].indoor_temp == pytest.approx((65.0 + 61.0) / 2)
-
-    def test_attribute_covers_before_the_sensor_has_history(self):
+    def test_a_thermostat_mounted_sensor_counts_as_a_room(self):
         start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
-        points = self._points([[(start + timedelta(minutes=30), 64.6)]])
-        assert points[2].indoor_temp == pytest.approx((65.0 + 61.0) / 2)
-        assert points[8].indoor_temp == pytest.approx((64.6 + 61.0) / 2)
-        assert {p.indoor_sources for p in points} == {2}
+        end = start + timedelta(hours=1)
+        rooms = {"sensor.a": [(start, 61.0), (end, 61.0)], "sensor.stat": [(start, 64.6), (end, 64.6)]}
+        points = self._timeline(rooms, thermostat_sensors={"sensor.stat"})
+        assert points[3].indoor_temp == pytest.approx((61.0 + 64.6) / 2)
 
+    def test_no_room_sensors_means_the_thermostat(self):
+        signal = IndoorSignal()
+        points = self._timeline({}, signal)
+        assert {p.indoor_temp for p in points} == {65.0}
+        assert signal.profile.empty
 
-class TestReplayUsesTheLiveSignal:
-    """Live learning and the replay must build the same indoor signal from the same sensors."""
+    def test_house_movement_is_kept(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        points = self._timeline({"sensor.a": [(start, 60.0), (start + timedelta(hours=1), 62.0)]})
+        assert points[-1].indoor_temp - points[0].indoor_temp == pytest.approx(2.0)
 
-    def test_coordinator_hands_the_replay_every_indoor_sensor(self):
-        source = open(os.path.join(CC, "coordinator_persistence.py"), encoding="utf-8").read()
-        assert "indoor_temp_entities=list(self.sensor_hub._indoor_temp_entities)" in source
-        assert "thermostat_temp_entities=thermostat_sensors" in source
-        assert "self.indoor_signal.seed(result.thermostat_offset)" in source
-
-    def test_live_learning_records_the_model_signal(self):
+    def test_coordinator_wiring(self):
+        persistence = open(os.path.join(CC, "coordinator_persistence.py"), encoding="utf-8").read()
+        assert "indoor_temp_entities=list(self.sensor_hub._indoor_temp_entities)" in persistence
+        assert "thermostat_temp_entities=thermostat_sensors" in persistence
+        assert "self.indoor_signal.seed(result.signal)" in persistence
         source = open(os.path.join(CC, "coordinator.py"), encoding="utf-8").read()
-        swap = source.index("thermo_state = self._in_model_terms(thermo_state)")
+        step = source.index("step = self.indoor_signal.step(")
         record = source.index("self._last_profiler_status = self.profiler.record_observation(")
-        # The substitution happens before learning, and learning reads the substituted state.
-        assert swap < record
-        assert "indoor_temp=thermo_state.indoor_temp," in source[record : record + 200]
-        assert "self.indoor_signal.update(" in source[:swap]
-
-    def test_replay_with_only_the_thermostat_sensor_ignores_nothing_else(self):
-        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
-        end = start + timedelta(hours=1)
-        points = _build_aligned_timeline(
-            climate_states=_make_climate_states(start, hours=1, indoor_temp_f=65.0, hvac_mode="heat"),
-            outdoor_states=[(start, 40.0), (end, 40.0)],
-            indoor_sensor_timelines=[],
-            humidity_states=[],
-            wind_states=[],
-            start_time=start,
-            end_time=end,
-            thermostat_sensor_timelines=[[(start, 64.6), (end, 64.6)]],
-        )
-        assert {round(p.indoor_temp, 2) for p in points} == {64.6}
-        assert {p.indoor_sources for p in points} == {1}
-
-
-class TestWholeHouseSignalInReplay:
-    """The average is shifted onto the thermostat's scale, as live does."""
-
-    def _points(self):
-        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
-        end = start + timedelta(hours=2)
-        # Room sensor only has history for the second hour.
-        return _build_aligned_timeline(
-            climate_states=_make_climate_states(start, hours=2, indoor_temp_f=65.0, hvac_mode="heat"),
-            outdoor_states=[(start, 40.0), (end, 40.0)],
-            indoor_sensor_timelines=[[(start + timedelta(hours=1), 61.0), (end, 61.0)]],
-            humidity_states=[],
-            wind_states=[],
-            start_time=start,
-            end_time=end,
-        )
-
-    def test_thermostat_reading_is_kept_on_each_point(self):
-        points = self._points()
-        assert {p.thermostat_temp for p in points} == {65.0}
-
-    def test_average_is_shifted_to_the_thermostat_scale(self):
-        points = self._points()
-        assert points[20].indoor_temp == pytest.approx(63.0)  # plain average of 65 and 61
-        offset = hb_mod._align_to_thermostat(points)
-        assert offset == pytest.approx(2.0)
-        assert points[20].indoor_temp == pytest.approx(65.0)
-        # Thermostat-only points were already on that scale and are untouched.
-        assert points[3].indoor_temp == pytest.approx(65.0)
-
-    def test_no_room_sensors_means_no_offset(self):
-        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
-        points = _build_aligned_timeline(
-            climate_states=_make_climate_states(start, hours=1, indoor_temp_f=65.0, hvac_mode="heat"),
-            outdoor_states=[(start, 40.0), (start + timedelta(hours=1), 40.0)],
-            indoor_sensor_timelines=[],
-            humidity_states=[],
-            wind_states=[],
-            start_time=start,
-            end_time=start + timedelta(hours=1),
-        )
-        assert hb_mod._align_to_thermostat(points) is None
-
-    def test_house_movement_survives_the_shift(self):
-        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
-        end = start + timedelta(hours=1)
-        points = _build_aligned_timeline(
-            climate_states=_make_climate_states(start, hours=1, indoor_temp_f=65.0, hvac_mode="heat"),
-            outdoor_states=[(start, 40.0), (end, 40.0)],
-            indoor_sensor_timelines=[[(start, 60.0), (end, 62.0)]],  # the room warms 2 F in the hour
-            humidity_states=[],
-            wind_states=[],
-            start_time=start,
-            end_time=end,
-        )
-        hb_mod._align_to_thermostat(points)
-        # Average of a flat thermostat and a room that rose 2 F: the signal rises 1 F.
-        assert points[-1].indoor_temp - points[0].indoor_temp == pytest.approx(1.0)
-        # And its mean sits on the thermostat's reading.
-        assert sum(p.indoor_temp for p in points) / len(points) == pytest.approx(65.0)
+        assert step < record
+        assert "indoor_temp=house_temp," in source[record : record + 200]
 
 
 class TestReplayScreensSensors:
@@ -819,15 +745,15 @@ class TestReplayScreensSensors:
         points = _build_aligned_timeline(
             climate_states=_make_climate_states(start, hours=8, indoor_temp_f=64.0, hvac_mode="heat"),
             outdoor_states=[(start, 68.0), (end, 68.0)],
-            indoor_sensor_timelines=[steady, fridge],
+            room_timelines={"sensor.a": steady, "sensor.fridge": fridge},
             humidity_states=[],
             wind_states=[],
             start_time=start,
             end_time=end,
         )
-        # While it is far from the others it is not in the average at all.
-        assert points[40].indoor_sources == 2
-        assert points[40].indoor_temp == pytest.approx(63.0)
+        # While it is far from the others (the thermostat votes as a third
+        # reading) it is not in the house at all, and H holds.
+        assert points[40].indoor_temp == pytest.approx(points[10].indoor_temp, abs=0.05)
         profiler = PerformanceProfiler()
         _bootstrap_profiler(profiler, points)
         resist = profiler._bins["resist"]
@@ -861,29 +787,25 @@ class TestFanRunsInReplay:
             thermostat.append((when, value))
         end = start + timedelta(minutes=5 * steps)
         room = [(start + timedelta(minutes=5 * i), 63.0) for i in range(steps + 1)]
+        room_timelines = {"sensor.a": room, "sensor.b": list(room), "sensor.stat": thermostat} if rooms else {}
         return _build_aligned_timeline(
             climate_states=climate,
             outdoor_states=[(start, 55.0), (end, 55.0)],
-            indoor_sensor_timelines=[room, list(room)] if rooms else [],
+            room_timelines=room_timelines,
             humidity_states=[],
             wind_states=[],
             start_time=start,
             end_time=end,
-            thermostat_sensor_timelines=[thermostat],
+            thermostat_sensors={"sensor.stat"},
         )
 
-    def test_the_dip_is_not_in_the_signal(self):
+    def test_the_dip_is_not_in_the_house(self):
         points = self._history()
-        offset = hb_mod._align_to_thermostat(points)
-        # Thermostat 1.2 F above two rooms in still air: 0.8 F above the average of all three.
-        assert offset == pytest.approx(0.8, abs=0.05)
         values = [p.indoor_temp for p in points[12:]]
         assert max(values) - min(values) < 0.1
-        assert any(p.fan_disturbed for p in points)
 
     def test_no_cooling_is_learned_from_fan_runs(self):
         points = self._history()
-        hb_mod._align_to_thermostat(points)
         profiler = PerformanceProfiler()
         _bootstrap_profiler(profiler, points)
         resist = profiler._bins["resist"]
@@ -892,9 +814,61 @@ class TestFanRunsInReplay:
 
     def test_thermostat_alone_skips_the_fan_runs(self):
         points = self._history(rooms=False)
-        assert hb_mod._align_to_thermostat(points) is None
         profiler = PerformanceProfiler()
         _bootstrap_profiler(profiler, points)
-        # Each run is a 1.5 F fall and a 1.5 F rise. Learned, they would be
-        # rates of 3 F an hour either way; the still hours between are flat.
+        # Each run is a fall and a rise. Learned, they would be rates of a few
+        # degrees an hour either way; the still hours between are flat.
         assert all(abs(acc.mean_delta) < 0.1 for acc in profiler._bins["resist"].values())
+
+
+class TestClimateUnits:
+    """Climate attributes carry no unit; a °C thermostat is read in °C."""
+
+    def test_celsius_thermostat(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        end = start + timedelta(hours=1)
+        climate = [
+            MockState(
+                state="heat",
+                attributes={"current_temperature": 20.0, "temperature": 19.0, "hvac_action": "idle"},
+                last_changed=start,
+            )
+        ]
+        points = _build_aligned_timeline(
+            climate_states=climate,
+            outdoor_states=[(start, 40.0), (end, 40.0)],
+            room_timelines={},
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+            climate_celsius=True,
+        )
+        assert points[0].indoor_temp == pytest.approx(68.0)
+        assert points[0].setpoint == pytest.approx(66.2)
+
+    def test_equipment_running_marks_strip_heat(self):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        end = start + timedelta(minutes=10)
+        climate = [
+            MockState(
+                state="heat",
+                attributes={
+                    "current_temperature": 64.0,
+                    "temperature": 66.0,
+                    "hvac_action": "heating",
+                    "equipment_running": "heatPump,auxHeat1",
+                },
+                last_changed=start,
+            )
+        ]
+        points = _build_aligned_timeline(
+            climate_states=climate,
+            outdoor_states=[(start, 20.0), (end, 20.0)],
+            room_timelines={},
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+        )
+        assert points[0].aux_active is True

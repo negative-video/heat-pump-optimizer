@@ -14,7 +14,9 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
+from .const import DEFAULT_SENSOR_STALE_MINUTES
 from .dashboard_archive import DashboardArchive
+from .engine.indoor_signal import IndoorSignal
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +56,24 @@ def _fill_forward(series: list[tuple[datetime, Any]], grid: list[datetime]) -> l
                 last = series[index][1]
             index += 1
         out.append(last)
+    return out
+
+
+def _fill_forward_fresh(series: list[tuple[datetime, Any]], grid: list[datetime], max_age: timedelta) -> list[Any]:
+    """Like ``_fill_forward``, but a reading lapses after ``max_age`` and an unavailable row clears it.
+
+    For room sensors, which the live cycle trusts for as long as this and
+    drops while they report unavailable.
+    """
+    out: list[Any] = []
+    index = 0
+    last: Any = None
+    last_when: datetime | None = None
+    for instant in grid:
+        while index < len(series) and series[index][0] <= instant:
+            last_when, last = series[index]
+            index += 1
+        out.append(last if last_when is not None and instant - last_when <= max_age else None)
     return out
 
 
@@ -187,10 +207,10 @@ class DashboardMixin:
         """Recorder history on a regular grid, shared by the archive and twin backfills.
 
         Returns ``{"grid": [...], <series>: [...]}`` with every series filled
-        forward onto the grid: ``indoor`` (the panel's weighted temperature,
-        put on the thermostat's scale, when the recorder kept enough of it,
-        else the thermostat's), ``thermostat_indoor`` (from the thermostat's
-        own sensor when it has one, which is not rounded), ``outdoor``, ``action``, ``aux``,
+        forward onto the grid: ``house`` (H) and ``offset`` (thermostat-minus-
+        house samples), rebuilt from the room sensors by IndoorSignal,
+        ``indoor`` (H + b, the panel's line), ``thermostat_indoor`` (the
+        climate entity's reading), ``outdoor``, ``action``, ``aux``,
         ``heat_setpoint``, ``mode``, ``temperature``, ``target_low``,
         ``target_high`` and ``power`` (None without a power sensor). None when the recorder is unavailable or has no
         thermostat history.
@@ -206,32 +226,14 @@ class DashboardMixin:
         entity_ids = [self.climate_entity_id, *outdoor_ids]
         if aux_id:
             entity_ids.append(aux_id)
-        # The panel's indoor temperature is this integration's own weighted
-        # sensor, which the recorder has kept; the thermostat's reading is
-        # the fallback (an Ecobee reports it in whole degrees).
-        weighted_id = None
-        try:
-            from homeassistant.helpers import entity_registry as er
-
-            from .const import DOMAIN
-
-            if self.entry is not None:
-                weighted_id = er.async_get(self.hass).async_get_entity_id(
-                    "sensor", DOMAIN, f"{self.entry.entry_id}_weighted_indoor_temp"
-                )
-        except (ImportError, AttributeError):
-            weighted_id = None
-        if weighted_id:
-            entity_ids.append(weighted_id)
+        # The room sensors, from which H is rebuilt as the live cycle builds it.
+        room_ids = [
+            eid for eid in getattr(self.sensor_hub, "_indoor_temp_entities", None) or [] if eid not in entity_ids
+        ]
+        entity_ids.extend(room_ids)
         power_id = getattr(self, "_power_entity_id", None)
         if power_id:
             entity_ids.append(power_id)
-        # The thermostat's own temperature sensor, when it has one: the same
-        # reading as the climate entity's, without the rounding.
-        own_ids = sorted(getattr(self.sensor_hub, "_thermostat_temp_entities", None) or [])[:1]
-        own_id = own_ids[0] if own_ids and own_ids[0] not in entity_ids else None
-        if own_id:
-            entity_ids.append(own_id)
 
         end = datetime.now(UTC).replace(second=0, microsecond=0)
         start = end - timedelta(days=days)
@@ -294,33 +296,21 @@ class DashboardMixin:
             for i, (when, value) in enumerate(low)
         ]
         thermostat_indoor = _temps("current_temperature")
-        if own_id:
-            own = [
+        rooms = {
+            eid: [
                 (
                     when,
-                    _number(
-                        state.state,
-                        str((state.attributes or {}).get("unit_of_measurement", "")).endswith("C"),
+                    None
+                    if state.state in ("unavailable", "unknown")
+                    else _number(
+                        state.state, str((state.attributes or {}).get("unit_of_measurement", "")).endswith("C")
                     ),
                 )
-                for state in states.get(own_id, [])
+                for state in states.get(eid, [])
                 if (when := _stamp(state)) is not None
             ]
-            if sum(1 for _, value in own if value is not None) >= 12:
-                thermostat_indoor = own
-        indoor = thermostat_indoor
-        if weighted_id:
-            # The weighted sensor is the plain average of the indoor sensors.
-            # The panel and the forecast use that average on the thermostat's
-            # scale, so the tracked offset is added here as it is live.
-            shift = getattr(getattr(self, "indoor_signal", None), "offset", None) or 0.0
-            weighted = [
-                (when, None if (value := _number(state.state, celsius)) is None else value + shift)
-                for state in states.get(weighted_id, [])
-                if (when := _stamp(state)) is not None
-            ]
-            if sum(1 for _, value in weighted if value is not None) >= 12:
-                indoor = weighted
+            for eid in room_ids
+        }
         action = [(when, value) for when, value in _attr("hvac_action")]
 
         if aux_id:
@@ -360,12 +350,35 @@ class DashboardMixin:
 
         steps = int((end - start).total_seconds() // (step_minutes * 60))
         grid = [start + timedelta(minutes=step_minutes * i) for i in range(steps)]
+        thermostat_f = _fill_forward(thermostat_indoor, grid)
+        action_f = _fill_forward(action, grid)
+        max_age = timedelta(minutes=DEFAULT_SENSOR_STALE_MINUTES)
+        rooms_f = {eid: _fill_forward_fresh(series, grid, max_age) for eid, series in rooms.items()}
+        # H + b, built by the same IndoorSignal as the live cycle. The panel's
+        # line is H on the thermostat's scale with the offsets known now.
+        live_signal = getattr(self, "indoor_signal", None)
+        signal = IndoorSignal(getattr(live_signal, "time_zone", None))
+        thermostat_sensors = getattr(self.sensor_hub, "thermostat_sensor_ids", frozenset())
+        house: list[float | None] = []
+        offset: list[float | None] = []
+        indoor: list[float | None] = []
+        for i, instant in enumerate(grid):
+            readings = {eid: values[i] for eid, values in rooms_f.items() if values[i] is not None}
+            step = signal.step(readings, thermostat_f[i], action_f[i], instant, thermostat_sensors=thermostat_sensors)
+            house.append(step.house)
+            offset.append(step.offset)
+            if step.house is not None and step.includes_rooms and live_signal is not None:
+                indoor.append(step.house + live_signal.offset_at(instant))
+            else:
+                indoor.append(step.house)
         return {
             "grid": grid,
-            "indoor": _fill_forward(indoor, grid),
-            "thermostat_indoor": _fill_forward(thermostat_indoor, grid),
+            "indoor": indoor,
+            "house": house,
+            "offset": offset,
+            "thermostat_indoor": thermostat_f,
             "outdoor": _fill_forward(outdoor, grid),
-            "action": _fill_forward(action, grid),
+            "action": action_f,
             "aux": _fill_forward(aux, grid),
             "heat_setpoint": _fill_forward(setpoints, grid),
             "mode": _fill_forward([(when, state.state) for when, state in climate], grid),

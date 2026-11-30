@@ -13,10 +13,18 @@ Schedule entries may carry a dual setpoint pair (``target_temp_low`` /
 ``target_temp_high``).  When both are present the simulated thermostat
 arbitrates like a real heat_cool thermostat: heat below the low setpoint,
 cool above the high one, coast in between.
+
+The model's physics runs on the house temperature H. A thermostat reads
+H + b(t), where b is the thermostat offset (engine/indoor_signal.py): an
+Ecobee blending in its bedroom sensor at night reads differently from the
+house. With an ``offset`` function the simulated thermostat compares
+H + b(t) with its setpoint, and temperatures go in and come out on that
+scale, so callers keep working in thermostat numbers. Without one, b is 0.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from .data_types import ForecastPoint, ScheduleEntry, SimulationPoint
@@ -51,8 +59,13 @@ AUX_BALANCE_MARGIN_F = 5.0
 class ThermalSimulator:
     """Simulates indoor temperature forward in time."""
 
-    def __init__(self, model: PerformanceModel):
+    def __init__(self, model: PerformanceModel, offset: Callable[[datetime], float] | None = None):
         self.model = model
+        # b(t): what the thermostat reads above the house at time t.
+        self.offset = offset
+
+    def _offset_at(self, when: datetime) -> float:
+        return self.offset(when) if self.offset is not None else 0.0
 
     def simulate(
         self,
@@ -67,7 +80,8 @@ class ThermalSimulator:
         """Simulate indoor temp over the schedule period.
 
         Args:
-            initial_indoor_temp: Starting indoor temperature (°F)
+            initial_indoor_temp: Starting indoor temperature (°F), on the
+                thermostat's scale (H + b at the start)
             forecast: Outdoor temperature timeline
             schedule: Target temps and modes over time
             dt_minutes: Time step (default 5 min to match thermostat interval)
@@ -88,7 +102,9 @@ class ThermalSimulator:
         end_time = schedule[-1].end_time
         dt_hours = dt_minutes / 60.0
 
-        indoor_temp = initial_indoor_temp
+        # The physics runs on the house temperature; the thermostat sees it
+        # plus the offset.
+        house_temp = initial_indoor_temp - self._offset_at(start_time)
         cumulative_runtime = 0.0
         cumulative_aux = 0.0
         hvac_on = bool(initial_hvac_on)
@@ -106,6 +122,8 @@ class ThermalSimulator:
                 begin_step(current_time)
             outdoor_temp = self._interpolate_forecast(current_time, forecast)
             entry = self._get_schedule_entry(current_time, schedule)
+            indoor_temp = house_temp  # what the model's rates are read at
+            observed = house_temp + self._offset_at(current_time)  # what the thermostat compares
 
             # Solar condition for this time step (from forecast cloud cover)
             solar_cond = self._interpolate_solar_condition(current_time, forecast)
@@ -118,7 +136,7 @@ class ThermalSimulator:
                 active_mode = "off"
                 rate = self.model.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
             else:
-                step_mode, target, hvac_on = self._thermostat_step(entry, indoor_temp, hvac_on, active_mode)
+                step_mode, target, hvac_on = self._thermostat_step(entry, observed, hvac_on, active_mode)
                 active_mode = step_mode
                 if not hvac_on or step_mode == "off":
                     rate = self.model.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
@@ -131,10 +149,10 @@ class ThermalSimulator:
                 elif step_mode == "heat":
                     if aux_rule is not None:
                         aux_running = self._aux_runtime_engaged(
-                            aux_rule, outdoor_temp, indoor_temp, target, heat_run_minutes
+                            aux_rule, outdoor_temp, observed, target, heat_run_minutes
                         )
                     else:
-                        aux_running = self._aux_engaged(outdoor_temp, indoor_temp, target)
+                        aux_running = self._aux_engaged(outdoor_temp, observed, target)
                     # Same: Profile heating deltas already include drift.
                     rate = self.model.heating_delta(outdoor_temp, indoor_temp)
                     if aux_running:
@@ -154,17 +172,18 @@ class ThermalSimulator:
             results.append(
                 SimulationPoint(
                     time=current_time,
-                    indoor_temp=round(indoor_temp, 2),
+                    indoor_temp=round(observed, 2),
                     outdoor_temp=outdoor_temp,
                     hvac_running=hvac_on,
                     cumulative_runtime_minutes=cumulative_runtime,
                     hvac_mode=active_mode if hvac_on else "off",
                     aux_running=aux_running,
                     cumulative_aux_minutes=cumulative_aux,
+                    house_temp=round(house_temp, 2),
                 )
             )
 
-            indoor_temp += rate * dt_hours
+            house_temp += rate * dt_hours
             current_time += timedelta(minutes=dt_minutes)
 
         return results

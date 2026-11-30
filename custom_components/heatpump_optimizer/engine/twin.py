@@ -83,7 +83,17 @@ AUX_CLASSES = ("recovery", "cold", "other")
 MODES = ("heat", "cool", "heat_cool", "off")
 
 # Beestat "System Mode" to thermostat hvac_mode.
-_BEESTAT_MODES = {"heat": "heat", "cool": "cool", "auto": "heat_cool", "off": "off"}
+# Beestat's system modes. "auxiliary_heat" is emergency heat: strips only,
+# still holding the heat setpoint.
+_BEESTAT_MODES = {"heat": "heat", "cool": "cool", "auto": "heat_cool", "off": "off", "auxiliary_heat": "heat"}
+# Share of a day's rows that must carry room sensor readings for the day to
+# be fitted on H. Beestat keeps about three months of sensor data against a
+# year of thermostat data; older days hold only the thermostat's reading.
+IMPORT_HOUSE_MIN_SHARE = 0.8
+# A median indoor reading below this is a Celsius export (Beestat writes °C
+# when its user chose it); no house sits under 40 F.
+IMPORT_CELSIUS_BELOW = 40.0
+_SENSOR_SUFFIX = " - Temperature"
 
 
 # ── Data records ───────────────────────────────────────────────────
@@ -105,8 +115,8 @@ class DayInputs:
     outdoor: list[float | None]  # hourly mean F, len == hours
     cloud: list[float | None]  # hourly mean cloud cover 0-1, None if unknown
     sun_up: list[bool | None]  # hourly: sun elevation > 0 at mid-hour
-    indoor_start: float | None  # thermostat indoor temp at the first sample
-    indoor: list[float | None]  # hourly mean thermostat indoor temp
+    indoor_start: float | None  # H, the house temperature, at the first sample
+    indoor: list[float | None]  # hourly mean H (engine/indoor_signal.py)
     setpoints: list[list]  # run-length: [minute, mode, heat_sp, cool_sp]
     plan: list[list]  # run-length: [minute, mode, heat_sp, cool_sp] of the plan
     heat_min: list[float]  # hourly compressor-heating minutes, actual
@@ -117,9 +127,17 @@ class DayInputs:
     covered_min: float = 0.0  # minutes with a valid sample
     metered_kwh: float | None = None  # integral of the power sensor
     source: str = "live"  # "live" | "recorder" | "import"
-    # Thermostat indoor temp at the first sample of each hour, when that
-    # sample falls in the hour's first 5 minutes (fit input, spec 3.5).
+    # H at the first sample of each hour, when that sample falls in the
+    # hour's first 5 minutes (fit input, spec 3.5).
     indoor_top: list[float | None] = field(default_factory=list)
+    # Hourly mean thermostat offset b: what the thermostat read above H. A
+    # simulated thermostat compares H + b with its setpoint. None where
+    # unknown; 0 with no room sensors.
+    offset: list[float | None] = field(default_factory=list)
+    # "house": indoor is H. "thermostat": only the thermostat's own reading
+    # was available (an import older than its sensor data); such days are
+    # kept out of the twin's fit and records.
+    signal: str = "house"
 
     @property
     def start(self) -> datetime:
@@ -158,6 +176,8 @@ class DayInputs:
             metered_kwh=data.get("metered_kwh"),
             source=data.get("source", "live"),
             indoor_top=list(data["indoor_top"]) if "indoor_top" in data else list(empty_f),
+            offset=list(data["offset"]) if "offset" in data else list(empty_f),
+            signal=data.get("signal", "house"),
         )
 
     # Actual runtime totals, hours.
@@ -182,6 +202,33 @@ class DayInputs:
     def indoor_mean(self) -> float | None:
         vals = [v for v in self.indoor if v is not None]
         return sum(vals) / len(vals) if vals else None
+
+    def offset_at(self) -> Callable[[datetime], float]:
+        """b(t) for the day, interpolated between hour centres; 0 where unknown."""
+        known = [v for v in self.offset if v is not None]
+        if not known:
+            return lambda _when: 0.0
+        hourly = _fill_gaps(list(self.offset) + [None] * max(0, self.hours - len(self.offset)))
+        start = self.start
+
+        def at(when: datetime) -> float:
+            position = (when - start).total_seconds() / 3600.0 - 0.5
+            if position <= 0:
+                return hourly[0]
+            if position >= len(hourly) - 1:
+                return hourly[-1]
+            lower = int(position)
+            frac = position - lower
+            return hourly[lower] + frac * (hourly[lower + 1] - hourly[lower])
+
+        return at
+
+    def observed_indoor(self) -> list[float | None]:
+        """Hourly H + b: the house as the thermostat saw it, for comparison with setpoints."""
+        return [
+            None if h is None else h + (self.offset[i] if i < len(self.offset) and self.offset[i] is not None else 0.0)
+            for i, h in enumerate(self.indoor)
+        ]
 
 
 @dataclass
@@ -706,8 +753,13 @@ def run_scenario(
         model = model.with_sun(sun, start)
     forecast = build_forecast(inputs)
     entries = schedule_entries(schedule, start, inputs.minutes)
-    points = ThermalSimulator(model).simulate(start_temp, forecast, entries, dt_minutes=float(STEP_MINUTES))
-    end_temp = points[-1].indoor_temp if points else start_temp
+    # The physics runs on H; the simulated thermostat compares H + b(t), the
+    # day's recorded offset, with the schedule. ``start_temp`` and
+    # ``end_temp`` are H, so continuous runs carry the house across days.
+    offset = inputs.offset_at()
+    simulator = ThermalSimulator(model, offset=offset)
+    points = simulator.simulate(start_temp + offset(start), forecast, entries, dt_minutes=float(STEP_MINUTES))
+    end_temp = points[-1].house_temp if points and points[-1].house_temp is not None else start_temp
     # The last point sits on the end instant; it belongs to the next day.
     points = points[:-1]
 
@@ -886,7 +938,13 @@ def _num(value: str | None) -> float | None:
 
 
 class _DayBuilder:
-    """Accumulates 5-minute rows of one local day into a ``DayInputs``."""
+    """Accumulates 5-minute rows of one local day into a ``DayInputs``.
+
+    Keeps the day twice over: H with its offset from rows that carry room
+    sensor readings, and the thermostat's own reading from every row. The
+    day is recorded on H when enough rows had rooms, else on the thermostat
+    (``signal = "thermostat"``), which keeps it out of the twin's fit.
+    """
 
     def __init__(self, local_date: date, tz: tzinfo):
         midnight = datetime(local_date.year, local_date.month, local_date.day, tzinfo=tz)
@@ -898,15 +956,17 @@ class _DayBuilder:
         n = self.hours
         self.out_sum = [0.0] * n
         self.out_n = [0] * n
-        self.in_sum = [0.0] * n
-        self.in_n = [0] * n
-        self.top: list[float | None] = [None] * n
+        # [sum, count, top, start] for H and for the thermostat's reading.
+        self.house = {"sum": [0.0] * n, "n": [0] * n, "top": [None] * n, "start": None}
+        self.stat = {"sum": [0.0] * n, "n": [0] * n, "top": [None] * n, "start": None}
+        self.off_sum = [0.0] * n
+        self.off_n = [0] * n
         self.heat = [0.0] * n
         self.cool = [0.0] * n
         self.aux = [0.0] * n
         self.setpoints: list[list] = []
-        self.indoor_start: float | None = None
         self.rows = 0
+        self.room_rows = 0
         self.aux_runs: list[list] = []
         self._run: list | None = None  # [start, end, outdoor_sum, outdoor_n]
         self._heat_sp: float | None = None
@@ -916,20 +976,31 @@ class _DayBuilder:
         self.heat_run_min = 0.0
         self.last_utc: datetime | None = None
 
-    def add(self, when_utc: datetime, row: dict) -> None:
+    @staticmethod
+    def _note(acc: dict, h: int, minute: float, value: float) -> None:
+        if acc["start"] is None:
+            acc["start"] = value
+        acc["sum"][h] += value
+        acc["n"][h] += 1
+        if acc["top"][h] is None and minute - h * 60 < STEP_MINUTES:
+            acc["top"][h] = value
+
+    def add(self, when_utc: datetime, row: dict, convert: Callable[[float | None], float | None], step) -> None:
+        """One row. ``step`` is the IndoorSignal step built from it (H and the offset)."""
         minute = (when_utc - self.start).total_seconds() / 60.0
         h = int(minute // 60)
         if h < 0 or h >= self.hours:
             return
-        indoor = _num(row.get("Indoor Temperature"))
-        outdoor = _num(row.get("Outdoor Temperature"))
+        thermostat = convert(_num(row.get("Indoor Temperature")))
+        outdoor = convert(_num(row.get("Outdoor Temperature")))
         self.rows += 1
-        if self.indoor_start is None:
-            self.indoor_start = indoor
-        self.in_sum[h] += indoor
-        self.in_n[h] += 1
-        if self.top[h] is None and minute - h * 60 < STEP_MINUTES:
-            self.top[h] = indoor
+        self._note(self.stat, h, minute, thermostat)
+        if step.includes_rooms and step.house is not None:
+            self.room_rows += 1
+            self._note(self.house, h, minute, step.house)
+            if step.offset is not None:
+                self.off_sum[h] += step.offset
+                self.off_n[h] += 1
         if self.last_utc is not None and when_utc - self.last_utc != timedelta(minutes=STEP_MINUTES):
             self.heat_run_min = 0.0
         self.last_utc = when_utc
@@ -937,8 +1008,7 @@ class _DayBuilder:
             self.out_sum[h] += outdoor
             self.out_n[h] += 1
 
-        comp = (_num(row.get("Compressor 1")) or 0.0) / 60.0
-        aux = (_num(row.get("Auxiliary Heat 1")) or 0.0) / 60.0
+        comp, aux, _fan = _beestat_runtime(row)
         comp_mode = (row.get("Compressor Mode") or "").strip()
         if comp_mode == "cool":
             self.cool[h] += comp
@@ -964,8 +1034,8 @@ class _DayBuilder:
         self.heat_run_min = self.heat_run_min + STEP_MINUTES if heating else 0.0
 
         sys_mode = _BEESTAT_MODES.get((row.get("System Mode") or "").strip(), "off")
-        heat_sp = _num(row.get("Setpoint Heat"))
-        cool_sp = _num(row.get("Setpoint Cool"))
+        heat_sp = convert(_num(row.get("Setpoint Heat")))
+        cool_sp = convert(_num(row.get("Setpoint Cool")))
         # Carry the last known setpoint across a blank cell.
         if heat_sp is not None:
             self._heat_sp = heat_sp
@@ -986,6 +1056,8 @@ class _DayBuilder:
     def finish(self) -> DayInputs:
         self._close_run()
         n = self.hours
+        on_house = self.rows > 0 and self.room_rows >= IMPORT_HOUSE_MIN_SHARE * self.rows
+        acc = self.house if on_house else self.stat
         return DayInputs(
             date=self.date,
             start_utc=self.start.isoformat(),
@@ -993,8 +1065,8 @@ class _DayBuilder:
             outdoor=[round(self.out_sum[h] / self.out_n[h], 2) if self.out_n[h] else None for h in range(n)],
             cloud=[None] * n,
             sun_up=[None] * n,
-            indoor_start=self.indoor_start,
-            indoor=[round(self.in_sum[h] / self.in_n[h], 2) if self.in_n[h] else None for h in range(n)],
+            indoor_start=acc["start"],
+            indoor=[round(acc["sum"][h] / acc["n"][h], 2) if acc["n"][h] else None for h in range(n)],
             setpoints=self.setpoints,
             plan=[],
             heat_min=[round(v, 3) for v in self.heat],
@@ -1005,27 +1077,81 @@ class _DayBuilder:
             covered_min=float(self.rows * STEP_MINUTES),
             metered_kwh=None,
             source="import",
-            indoor_top=list(self.top),
+            indoor_top=list(acc["top"]),
+            offset=(
+                [round(self.off_sum[h] / self.off_n[h], 2) if self.off_n[h] else None for h in range(n)]
+                if on_house
+                else [0.0] * n
+            ),
+            signal="house" if on_house else "thermostat",
         )
+
+
+def _beestat_runtime(row: dict) -> tuple[float, float, float]:
+    """Compressor, strip and fan minutes in a 5-minute row.
+
+    Beestat stores stage 1 as the time *only* stage 1 ran (``Compressor 1`` is
+    the thermostat's stage-1 time minus its stage-2 time), so the total is the
+    two columns added. The same holds for the strips.
+    """
+    comp = ((_num(row.get("Compressor 1")) or 0.0) + (_num(row.get("Compressor 2")) or 0.0)) / 60.0
+    aux = ((_num(row.get("Auxiliary Heat 1")) or 0.0) + (_num(row.get("Auxiliary Heat 2")) or 0.0)) / 60.0
+    fan = (_num(row.get("Fan")) or 0.0) / 60.0
+    return comp, aux, fan
+
+
+def _beestat_action(row: dict) -> str:
+    """What the system was doing in the row, as a thermostat's hvac_action."""
+    comp, aux, fan = _beestat_runtime(row)
+    comp_mode = (row.get("Compressor Mode") or "").strip()
+    if comp > 0 or aux > 0:
+        return "cooling" if comp_mode == "cool" else "heating"
+    return "fan" if fan > 0 else "idle"
 
 
 def parse_beestat_csv(lines: Iterable[str], tz: tzinfo | str) -> list[DayInputs]:
     """Parse a Beestat 5-minute export into one ``DayInputs`` per local day.
 
-    ``Timestamp`` is the thermostat's naive local time; ``Compressor 1`` and
-    ``Auxiliary Heat 1`` are seconds of runtime in the 5-minute row (0-300).
-    Rows with an empty indoor temperature are skipped (Beestat writes the
-    repeated fall-back hour as empty rows). Only days with at least 20 hours
-    of rows are returned. Cloud and sun are unknown. Each aux run records how
-    long the compressor had been heating without a break when it started.
+    ``Timestamp`` is the thermostat's naive local time; runtime columns are
+    seconds in the 5-minute row (0-300). Rows with an empty indoor
+    temperature are skipped (Beestat writes the repeated fall-back hour as
+    empty rows). Only days with at least 20 hours of rows are returned.
+    Cloud and sun are unknown. Each aux run records how long the compressor
+    had been heating without a break when it started.
+
+    ``Indoor Temperature`` is what the Ecobee compared with its setpoints,
+    blended from whichever sensors it thought occupied. H is rebuilt from the
+    per-sensor ``<name> - Temperature`` columns by the same IndoorSignal the
+    live cycle uses, and the blended column becomes the offset. A Celsius
+    export is converted.
     """
+    from .indoor_signal import IndoorSignal
+
     zone = ZoneInfo(tz) if isinstance(tz, str) else tz
     reader = csv.DictReader(lines)
+    sensor_columns = [name for name in reader.fieldnames or [] if name.endswith(_SENSOR_SUFFIX)]
+
+    # Decide the unit from the first rows before using any of them.
+    buffered: list[dict] = []
+    for row in reader:
+        if _num(row.get("Indoor Temperature")) is not None:
+            buffered.append(row)
+        if len(buffered) >= 288:
+            break
+    indoor_values = [_num(r.get("Indoor Temperature")) for r in buffered]
+    celsius = bool(indoor_values) and statistics.median(indoor_values) < IMPORT_CELSIUS_BELOW
+
+    def convert(value: float | None) -> float | None:
+        if value is None or not celsius:
+            return value
+        return value * 9.0 / 5.0 + 32.0
+
+    signal = IndoorSignal(getattr(zone, "key", None))
     days: list[DayInputs] = []
     builder: _DayBuilder | None = None
     last_naive: datetime | None = None
     fold = 0
-    for row in reader:
+    for row in _chain_rows(buffered, reader):
         if _num(row.get("Indoor Temperature")) is None:
             continue
         stamp = (row.get("Timestamp") or "").strip()
@@ -1051,10 +1177,21 @@ def parse_beestat_csv(lines: Iterable[str], tz: tzinfo | str) -> list[DayInputs]
             if prev_builder is not None:
                 builder.heat_run_min = prev_builder.heat_run_min
                 builder.last_utc = prev_builder.last_utc
-        builder.add(when, row)
+        rooms = {
+            name[: -len(_SENSOR_SUFFIX)]: value
+            for name in sensor_columns
+            if (value := convert(_num(row.get(name)))) is not None
+        }
+        step = signal.step(rooms, convert(_num(row.get("Indoor Temperature"))), _beestat_action(row), when)
+        builder.add(when, row, convert, step)
     if builder is not None:
         _keep(days, builder)
     return days
+
+
+def _chain_rows(first: list[dict], rest: Iterable[dict]) -> Iterable[dict]:
+    yield from first
+    yield from rest
 
 
 def _keep(days: list[DayInputs], builder: _DayBuilder) -> None:

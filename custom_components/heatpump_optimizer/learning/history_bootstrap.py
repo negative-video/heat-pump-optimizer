@@ -1,15 +1,11 @@
-"""History bootstrap — seed learning subsystems from HA recorder history.
+"""History bootstrap — seed learning from Home Assistant's recorder history.
 
-Home Assistant's recorder keeps ~10 days of state history by default. Rather
-than cold-starting the EKF with synthetic defaults (2-3 week convergence) or
-requiring external profile data, this module batch-replays historical
-thermostat and sensor data through the EKF to achieve meaningful model
-convergence immediately at first startup.
-
-It also populates the BaselineCapture (setpoint schedule) and
-PerformanceProfiler (measured deltas by condition) from the same history,
-enabling counterfactual savings tracking and measured-reality model fallback
-from day one.
+The recorder keeps about ten days of state history by default. Replaying it
+through the profiler gives a usable model within hours of installing instead
+of weeks. The replay builds H, the house temperature, with the same
+IndoorSignal as the live cycle (engine/indoor_signal.py), so live and
+replayed learning never mix signals, and it hands back the offsets and
+sensor biases it measured to start the live cycle from.
 """
 
 from __future__ import annotations
@@ -26,7 +22,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from ..const import DEFAULT_SENSOR_STALE_MINUTES
-from ..engine.indoor_signal import FanHold, ReadingScreen
+from ..engine.indoor_signal import IndoorSignal
 from .baseline_capture import BaselineCapture
 from .performance_profiler import PerformanceProfiler
 
@@ -54,7 +50,7 @@ class HistoryDataPoint:
     """One aligned 5-minute observation on the resampled grid."""
 
     timestamp: datetime
-    indoor_temp: float | None  # °F
+    indoor_temp: float | None  # °F, H: the house (engine/indoor_signal.py)
     outdoor_temp: float | None  # °F
     hvac_mode: str  # "cool", "heat", "off"
     hvac_running: bool
@@ -64,10 +60,10 @@ class HistoryDataPoint:
     wind_speed_mph: float | None
     attic_temp: float | None = None  # °F, for solar-aware profiler binning
     sun_elevation: float | None = None  # degrees above horizon
-    indoor_sources: int = 0  # how many readings the indoor average came from
-    thermostat_temp: float | None = None  # °F, the thermostat's own reading
-    moved_alone: bool = False  # one indoor sensor jumped this step while the rest did not
-    fan_disturbed: bool = False  # only the fan was running, or had just stopped
+    # The step since the previous point is not the house changing temperature
+    # (a sensor joined, left or jumped, or the fan moved the thermostat).
+    moved_alone: bool = False
+    aux_active: bool = False  # strip heat running, from the thermostat's equipment report
 
     @property
     def valid(self) -> bool:
@@ -84,7 +80,7 @@ class BootstrapResult:
     baseline_observations: int = 0
     profiler_observations: int = 0
     final_confidence: float = 0.0
-    thermostat_offset: float | None = None  # thermostat minus whole-house average, °F
+    signal: IndoorSignal | None = None  # H and b as the replay found them
 
 
 async def _async_wait_recorder_ready(recorder: Any, timeout: float) -> bool:
@@ -211,22 +207,14 @@ async def async_bootstrap_from_history(
         )
         return BootstrapResult(success=False, reason="insufficient_history")
 
-    # 3. Build timelines and align to grid
-    # Sensors on the thermostat's own device stand in for its reading, as
-    # they do live, so the thermostat is counted once.
-    own = set(thermostat_temp_entities or ())
-    indoor_sensor_timelines = _collect_indoor_temp_timelines(
-        states,
-        [entity_id for entity_id in indoor_temp_entities or [] if entity_id not in own],
-    )
-    thermostat_sensor_timelines = _collect_indoor_temp_timelines(
-        states,
-        [entity_id for entity_id in indoor_temp_entities or [] if entity_id in own],
-    )
+    # 3. Build timelines and align to grid. H is built from the room sensors
+    # by the same IndoorSignal the live cycle uses.
+    signal = IndoorSignal(getattr(getattr(hass, "config", None), "time_zone", None))
+    celsius = str(getattr(getattr(hass.config, "units", None), "temperature_unit", "")).endswith("C")
     data_points = _build_aligned_timeline(
         climate_states=climate_states,
         outdoor_states=_collect_outdoor_states(states, outdoor_temp_entities, weather_entity_ids),
-        indoor_sensor_timelines=indoor_sensor_timelines,
+        room_timelines=_collect_indoor_temp_timelines(states, list(indoor_temp_entities or [])),
         humidity_states=_collect_sensor_states(states, humidity_entities),
         wind_states=_collect_sensor_states(states, [wind_speed_entity] if wind_speed_entity else []),
         start_time=start_time,
@@ -234,7 +222,9 @@ async def async_bootstrap_from_history(
         attic_states=_collect_sensor_states(states, [attic_temp_entity] if attic_temp_entity else []) or None,
         latitude=hass.config.latitude if hasattr(hass.config, "latitude") else None,
         longitude=hass.config.longitude if hasattr(hass.config, "longitude") else None,
-        thermostat_sensor_timelines=thermostat_sensor_timelines,
+        thermostat_sensors=set(thermostat_temp_entities or ()),
+        signal=signal,
+        climate_celsius=celsius,
     )
 
     valid_points = [p for p in data_points if p.valid]
@@ -255,9 +245,6 @@ async def async_bootstrap_from_history(
             reason=f"insufficient_valid_points ({len(valid_points)})",
         )
 
-    # 3b. Put the whole-house average on the thermostat's scale, as live does.
-    thermostat_offset = _align_to_thermostat(data_points)
-
     # 4. Bootstrap baseline capture
     baseline_count = _bootstrap_baseline(baseline_capture, data_points)
 
@@ -270,36 +257,8 @@ async def async_bootstrap_from_history(
         baseline_observations=baseline_count,
         profiler_observations=profiler_count,
         final_confidence=profiler.confidence(raw=True),
-        thermostat_offset=thermostat_offset,
+        signal=signal,
     )
-
-
-def _align_to_thermostat(data_points: list[HistoryDataPoint]) -> float | None:
-    """Shift the whole-house average onto the thermostat's scale.
-
-    Where room sensors contribute, the indoor value becomes the average plus
-    the mean difference between the thermostat and that average, so it moves
-    like the house and reads like the thermostat. Points with only the
-    thermostat are already on that scale. Returns the offset, or None when
-    no point had both.
-    """
-    differences = [
-        point.thermostat_temp - point.indoor_temp
-        for point in data_points
-        if point.indoor_sources > 1
-        and point.thermostat_temp is not None
-        and point.indoor_temp is not None
-        # With the fan pulling the thermostat toward the rooms, the
-        # difference is not the one the scale is built on.
-        and not point.fan_disturbed
-    ]
-    if not differences:
-        return None
-    offset = sum(differences) / len(differences)
-    for point in data_points:
-        if point.indoor_sources > 1 and point.indoor_temp is not None:
-            point.indoor_temp += offset
-    return offset
 
 
 # ── Timeline building ───────────────────────────────────────────────────
@@ -308,7 +267,7 @@ def _align_to_thermostat(data_points: list[HistoryDataPoint]) -> float | None:
 def _build_aligned_timeline(
     climate_states: list,
     outdoor_states: list[tuple[datetime, float]],
-    indoor_sensor_timelines: list[list[tuple[datetime, float]]],
+    room_timelines: dict[str, list[tuple[datetime, float]]],
     humidity_states: list[tuple[datetime, float]],
     wind_states: list[tuple[datetime, float]],
     start_time: datetime,
@@ -316,15 +275,24 @@ def _build_aligned_timeline(
     attic_states: list[tuple[datetime, float]] | None = None,
     latitude: float | None = None,
     longitude: float | None = None,
-    thermostat_sensor_timelines: list[list[tuple[datetime, float]]] | None = None,
+    thermostat_sensors: set[str] | None = None,
+    signal: IndoorSignal | None = None,
+    climate_celsius: bool = False,
 ) -> list[HistoryDataPoint]:
-    """Build a 5-minute aligned timeline from raw recorder states."""
+    """Build a 5-minute aligned timeline from raw recorder states.
+
+    ``climate_celsius``: the climate entity reports in °C. Its attributes
+    carry no unit of their own; they follow the system's unit.
+    """
+    signal = signal or IndoorSignal()
 
     # Parse climate entity into per-attribute timelines
     indoor_timeline: list[tuple[datetime, float]] = []
     mode_timeline: list[tuple[datetime, str]] = []
     action_timeline: list[tuple[datetime, str]] = []
     setpoint_timeline: list[tuple[datetime, float]] = []
+    aux_timeline: list[tuple[datetime, str]] = []
+    climate_unit = {"unit_of_measurement": UnitOfTemperature.CELSIUS} if climate_celsius else {}
 
     for state in climate_states:
         ts = _state_timestamp(state)
@@ -338,7 +306,7 @@ def _build_aligned_timeline(
         current_temp = attrs.get("current_temperature")
         if current_temp is not None:
             try:
-                temp_f = _to_fahrenheit(float(current_temp), attrs)
+                temp_f = _to_fahrenheit(float(current_temp), climate_unit)
                 indoor_timeline.append((ts, temp_f))
             except (ValueError, TypeError):
                 pass
@@ -373,10 +341,12 @@ def _build_aligned_timeline(
                 mode = "off"
             mode_timeline.append((ts, mode))
 
-        # HVAC action
+        # HVAC action, and whether strip heat is among the equipment running
         hvac_action = attrs.get("hvac_action")
         if hvac_action:
             action_timeline.append((ts, str(hvac_action)))
+        if "equipment_running" in attrs:
+            aux_timeline.append((ts, "aux" if "aux" in str(attrs.get("equipment_running") or "").lower() else ""))
 
         # Setpoint (single or dual-setpoint mode)
         setpoint = attrs.get("temperature")
@@ -392,14 +362,14 @@ def _build_aligned_timeline(
                 setpoint = low  # default to heating bound when idle
         if setpoint is not None and setpoint != "":
             try:
-                sp_f = _to_fahrenheit(float(setpoint), attrs)
+                sp_f = _to_fahrenheit(float(setpoint), climate_unit)
                 setpoint_timeline.append((ts, sp_f))
             except (ValueError, TypeError):
                 pass
 
     # Recorder rows arrive in time order; sorting keeps the lookups below
     # correct if a caller passes them otherwise.
-    for timeline in (indoor_timeline, mode_timeline, action_timeline, setpoint_timeline):
+    for timeline in (indoor_timeline, mode_timeline, action_timeline, setpoint_timeline, aux_timeline):
         timeline.sort(key=lambda item: item[0])
 
     # Generate 5-minute grid
@@ -411,52 +381,19 @@ def _build_aligned_timeline(
 
     # Build aligned data points
     data_points: list[HistoryDataPoint] = []
-    screen = ReadingScreen()
-    fan_hold = FanHold()
+    thermostat_sensors = set(thermostat_sensors or ())
 
     for grid_time in grid_times:
-        # Average all available indoor temp sensors at this grid point,
-        # matching the live SensorHub's multi-sensor averaging behavior.
-        indoor_readings: dict[str, float] = {}
-
-        # The thermostat's reading: its own sensor entity when one is
-        # configured (finer than the climate attribute), else the attribute.
-        own_values = [
-            value
-            for timeline in thermostat_sensor_timelines or []
-            if (value := _interpolate_numeric(timeline, grid_time, MAX_TEMP_GAP_MINUTES)) is not None
-        ]
         climate_temp = _interpolate_numeric(indoor_timeline, grid_time, MAX_TEMP_GAP_MINUTES)
-        thermostat_temp = sum(own_values) / len(own_values) if own_values else climate_temp
         hvac_action = _forward_fill_str(action_timeline, grid_time)
-
         rooms: dict[str, float] = {}
-        for index, sensor_tl in enumerate(indoor_sensor_timelines):
+        for entity_id, sensor_tl in room_timelines.items():
             val = _interpolate_numeric(sensor_tl, grid_time, MAX_TEMP_GAP_MINUTES)
             if val is not None:
-                rooms[f"sensor{index}"] = val
-
-        # As live: while only the fan runs, the thermostat is taken to sit
-        # where it last sat relative to the rooms in still air.
-        averaged_thermostat = fan_hold.reading(
-            thermostat_temp,
-            sum(rooms.values()) / len(rooms) if rooms else None,
-            hvac_action,
-            grid_time,
-        )
-        if averaged_thermostat is not None:
-            indoor_readings["thermostat"] = averaged_thermostat
-        indoor_readings.update(rooms)
-
-        # The same screen the live average goes through: a sensor far from
-        # the rest is left out, and one that jumps alone is flagged.
-        moved_alone = False
-        if indoor_readings:
-            indoor_readings, moved_alone = screen.screen(indoor_readings)
-        # Coming back from the stand-in, or a fan run with nothing to stand
-        # in with, is a step in the signal like a sensor moving alone.
-        moved_alone = moved_alone or fan_hold.released or fan_hold.unsettled
-        indoor_temp = sum(indoor_readings.values()) / len(indoor_readings) if indoor_readings else None
+                rooms[entity_id] = val
+        step = signal.step(rooms, climate_temp, hvac_action, grid_time, thermostat_sensors=thermostat_sensors)
+        indoor_temp = step.house
+        moved_alone = step.skip_learning
         outdoor_temp = _interpolate_numeric(outdoor_states, grid_time, MAX_OUTDOOR_GAP_MINUTES)
         hvac_mode = _forward_fill_str(mode_timeline, grid_time) or "off"
         setpoint = _forward_fill_numeric(setpoint_timeline, grid_time)
@@ -487,10 +424,8 @@ def _build_aligned_timeline(
                 wind_speed_mph=wind,
                 attic_temp=attic,
                 sun_elevation=sun_elev,
-                indoor_sources=len(indoor_readings),
-                thermostat_temp=thermostat_temp,
                 moved_alone=moved_alone,
-                fan_disturbed=fan_hold.active,
+                aux_active=_forward_fill_str(aux_timeline, grid_time) == "aux",
             )
         )
 
@@ -539,14 +474,13 @@ def _collect_outdoor_states(
 def _collect_indoor_temp_timelines(
     states: dict[str, list],
     entity_ids: list[str],
-) -> list[list[tuple[datetime, float]]]:
-    """Collect per-entity indoor temperature timelines for multi-sensor averaging.
+) -> dict[str, list[tuple[datetime, float]]]:
+    """Collect each room sensor's temperature timeline, by entity id.
 
-    Returns one timeline per entity so the bootstrap can interpolate each
-    sensor independently at each grid point and average the results --
-    matching the live SensorHub's multi-sensor averaging behavior.
+    Each sensor is interpolated on its own at every grid point and the
+    results go through IndoorSignal, as live readings do.
     """
-    timelines: list[list[tuple[datetime, float]]] = []
+    timelines: dict[str, list[tuple[datetime, float]]] = {}
     for entity_id in entity_ids:
         timeline: list[tuple[datetime, float]] = []
         for state in states.get(entity_id, []):
@@ -561,7 +495,7 @@ def _collect_indoor_temp_timelines(
                     pass
         if timeline:
             timeline.sort(key=lambda x: x[0])
-            timelines.append(timeline)
+            timelines[entity_id] = timeline
     return timelines
 
 
@@ -626,28 +560,25 @@ def _bootstrap_profiler(
     Returns number of observations recorded.
     """
     count = 0
-    previous_sources: int | None = None
     for point in data_points:
         if not point.valid:
             # Reset profiler's internal tracking on gaps
             profiler._previous_indoor_temp = None
             profiler._previous_timestamp = None
-            previous_sources = None
             continue
 
-        # A sensor joining or leaving the average moves it without the house
-        # changing temperature, so that step must not be learned as a rate.
-        if (previous_sources is not None and point.indoor_sources != previous_sources) or point.moved_alone:
+        # A sensor joining, leaving or jumping, or the fan moving the
+        # thermostat, is not the house changing temperature.
+        if point.moved_alone:
             profiler._previous_indoor_temp = None
             profiler._previous_timestamp = None
-        previous_sources = point.indoor_sources
 
         profiler.record_observation(
             indoor_temp=point.indoor_temp,
             outdoor_temp=point.outdoor_temp,
             hvac_action=point.hvac_action,
             hvac_mode=point.hvac_mode,
-            aux_heat_active=False,
+            aux_heat_active=point.aux_active,
             solar_irradiance=None,
             now=point.timestamp,
             attic_temp=point.attic_temp,
@@ -748,8 +679,8 @@ def _state_attributes(state: Any) -> dict[str, Any]:
 
 
 def _to_fahrenheit(value: float, attrs: dict[str, Any]) -> float:
-    """Convert a temperature value to Fahrenheit based on unit_of_measurement."""
-    unit = attrs.get("unit_of_measurement", "")
+    """Convert a temperature to Fahrenheit by the state's unit (a weather entity's temperature_unit)."""
+    unit = attrs.get("unit_of_measurement") or attrs.get("temperature_unit") or ""
     if unit in (UnitOfTemperature.CELSIUS, "°C"):
         return TemperatureConverter.convert(value, UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
     # Assume Fahrenheit if no unit or already °F

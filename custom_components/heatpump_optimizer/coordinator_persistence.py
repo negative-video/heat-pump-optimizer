@@ -191,7 +191,9 @@ class PersistenceMixin:
             self.strategic.restore_recovery_state(stored.get("morning_recovery_starts"))
         except (TypeError, ValueError, AttributeError):
             _LOGGER.warning("Failed to restore morning recovery state", exc_info=True)
-        self.indoor_signal = IndoorSignal.from_dict(stored.get("indoor_signal"))
+        self.indoor_signal = IndoorSignal.from_dict(
+            stored.get("indoor_signal"), getattr(getattr(self.hass, "config", None), "time_zone", None)
+        )
         try:
             history = [float(t) for t in stored.get("temp_history") or []]
             if history:
@@ -328,9 +330,9 @@ class PersistenceMixin:
         """
         from .learning.history_bootstrap import async_bootstrap_from_history
 
-        # Live learning records the whole-house average on the thermostat's
-        # scale (engine/indoor_signal.py). The replay is given the same
-        # sensors and builds the same signal, so the two never mix.
+        # The replay builds H from the same room sensors with the same
+        # IndoorSignal as live learning (engine/indoor_signal.py), so the two
+        # never mix.
         thermostat_sensors = set(getattr(self.sensor_hub, "_thermostat_temp_entities", None) or ())
 
         result = await async_bootstrap_from_history(
@@ -351,8 +353,8 @@ class PersistenceMixin:
         self._history_bootstrap_result = result.reason if not result.success else "ok"
 
         if result.success:
-            # Start live cycles from the offset the replay measured.
-            self.indoor_signal.seed(result.thermostat_offset)
+            # Start live cycles from the offsets and sensor biases the replay measured.
+            self.indoor_signal.seed(result.signal)
 
             # Reset profiler tracking so the first live cycle starts clean
             # (avoids perpetual skipped_interval from stale bootstrap timestamp)

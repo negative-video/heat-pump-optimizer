@@ -113,7 +113,7 @@ def _arm_label(key: str, cooling: bool, ref_heat: float, ref_cool: float, short:
     return (ARM_SHORT if short else ARM_LABELS)[key]
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _r(value: float | None, digits: int = 2) -> float | None:
@@ -138,6 +138,8 @@ class _LiveDay:
         self.out_n = [0] * n
         self.in_sum = [0.0] * n
         self.in_n = [0] * n
+        self.off_sum = [0.0] * n
+        self.off_n = [0] * n
         self.cloud_sum = [0.0] * n
         self.cloud_n = [0] * n
         self.sun_up: list[bool | None] = [None] * n
@@ -166,6 +168,7 @@ class _LiveDay:
         indoor: float | None,
         outdoor: float | None,
         mode: str,
+        offset: float | None = None,
         heat_sp: float | None,
         cool_sp: float | None,
         action: str | None,
@@ -192,6 +195,9 @@ class _LiveDay:
             self.in_n[h] += 1
             if self.top[h] is None and minute - h * 60 < STEP_MINUTES:
                 self.top[h] = indoor
+        if offset is not None:
+            self.off_sum[h] += offset
+            self.off_n[h] += 1
         if outdoor is not None:
             self.out_sum[h] += outdoor
             self.out_n[h] += 1
@@ -276,6 +282,7 @@ class _LiveDay:
             metered_kwh=round(self.metered_wh / 1000.0, 3) if self.metered_any else None,
             source="live",
             indoor_top=self.top[:n],
+            offset=[round(self.off_sum[h] / self.off_n[h], 2) if self.off_n[h] else None for h in range(n)],
         )
 
     def to_dict(self) -> dict:
@@ -443,6 +450,7 @@ class TwinLedger:
         indoor_temp: float | None,
         outdoor_temp: float | None,
         hvac_mode: str | None,
+        offset: float | None = None,
         target_temp: float | None = None,
         target_low: float | None = None,
         target_high: float | None = None,
@@ -456,6 +464,10 @@ class TwinLedger:
         plan: tuple | None = None,
     ) -> tuple[DayInputs, float | None] | None:
         """Feed one coordinator cycle.
+
+        ``indoor_temp`` is H, the house temperature, and ``offset`` this
+        cycle's thermostat-minus-house reading when it is a clean one
+        (engine/indoor_signal.py).
 
         Returns ``(finished_day, next_top)`` when this cycle starts a new
         local day: the previous day's inputs, and this sample's indoor
@@ -495,6 +507,7 @@ class TwinLedger:
             indoor=indoor_temp,
             outdoor=outdoor_temp,
             mode=mode,
+            offset=offset,
             heat_sp=heat_sp,
             cool_sp=cool_sp,
             action=hvac_action,
@@ -642,7 +655,8 @@ class TwinLedger:
                     "cool": [round(v, 1) for v in res.cool_min_hourly],
                 }
                 mae_sum, mae_n = 0.0, 0
-                for act, sim in zip(inputs.indoor, res.indoor_hourly, strict=False):
+                # Both on the thermostat's scale (H + b).
+                for act, sim in zip(inputs.observed_indoor(), res.indoor_hourly, strict=False):
                     if act is not None:
                         mae_sum += abs(sim - act)
                         mae_n += 1
@@ -718,9 +732,16 @@ class TwinLedger:
         ref_cool: float = DEFAULT_REFERENCE_COOL_F,
         aux_threshold: float | None = None,
     ) -> dict[str, int]:
-        """Merge imported days (section 7). Never replaces a live or recorder day."""
-        new = sorted((d for d in days if d.date not in self.records), key=lambda d: d.date)
-        skipped = len(days) - len(new)
+        """Merge imported days (section 7). Never replaces a live or recorder day.
+
+        Only days with the house temperature (H, built from the export's room
+        sensor columns) are fitted and simulated. Days with nothing but the
+        thermostat's own reading would mix signals; the caller keeps those
+        for the runtime views only.
+        """
+        house_days = [d for d in days if d.signal == "house"]
+        new = sorted((d for d in house_days if d.date not in self.records), key=lambda d: d.date)
+        skipped = len(house_days) - len(new)
         self.fit.add_days(new)
         watts = resolve_watts(
             rated_heat=rated_heat,
@@ -745,7 +766,13 @@ class TwinLedger:
             prev = d
         self._today_cache = None
         self.prune()
-        return {"read": len(days), "merged": len(new), "skipped": skipped, "simulated": simulated}
+        return {
+            "read": len(days),
+            "merged": len(new),
+            "skipped": skipped,
+            "simulated": simulated,
+            "runtime_only": len(days) - len(house_days),
+        }
 
     def prune(self, today: str | None = None) -> None:
         if not self.records and not self.inputs:
@@ -1314,6 +1341,12 @@ class TwinLedger:
         cls, data: dict | None, tz: tzinfo | str, lat: float | None = None, lon: float | None = None
     ) -> TwinLedger:
         data = data or {}
+        if data and int(data.get("version") or 1) < SCHEMA_VERSION:
+            # Version 1 fitted the house model on the thermostat's reading and
+            # mixed it with imported Ecobee readings that cannot be separated
+            # again. Start over on H + b; the recorder backfill refills the
+            # last ten days and an export can be imported again.
+            data = {}
         fit = TwinFit.from_dict(data.get("fit") or {}, lat=lat, lon=lon)
         out = cls(tz, fit.lat, fit.lon)
         out.fit = fit
@@ -1410,14 +1443,16 @@ def _yoy_month(month: str, cur: list[dict], prior: list[dict], heating: bool) ->
 def replay_twin_history(ledger: TwinLedger, series: dict[str, Any]) -> list:
     """Feed recorder series through ``ledger.record_cycle``; return finished days.
 
-    Uses the thermostat's own indoor reading (section 3.1). Days come back
+    ``house`` and ``offset`` are H and the thermostat offset samples, built
+    from the recorder by the same IndoorSignal as live cycles. Days come back
     with ``source = "recorder"`` and no plan rows.
     """
     finished = []
     grid = series["grid"]
     power = series.get("power") or [None] * len(grid)
+    offsets = series.get("offset") or [None] * len(grid)
     for i, instant in enumerate(grid):
-        indoor = series["thermostat_indoor"][i]
+        indoor = series["house"][i]
         action = series["action"][i]
         if indoor is None and action is None:
             continue
@@ -1426,6 +1461,7 @@ def replay_twin_history(ledger: TwinLedger, series: dict[str, Any]) -> list:
         res = ledger.record_cycle(
             instant,
             indoor_temp=indoor,
+            offset=offsets[i],
             outdoor_temp=series["outdoor"][i],
             hvac_mode=mode,
             target_temp=series["temperature"][i],

@@ -67,6 +67,8 @@ class _StubCoordinator(PersistenceMixin):
 
     def __init__(self):
         self._store = MagicMock()
+        self.hass = MagicMock()
+        self.hass.config.time_zone = "UTC"
         self.saved = {}
 
         async def _save(data):

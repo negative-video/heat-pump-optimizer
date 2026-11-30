@@ -126,7 +126,8 @@ class TestReplayHistory:
         n = len(grid)
         series = {
             "grid": grid,
-            "thermostat_indoor": [65.0] * n,
+            "house": [65.0] * n,
+        "offset": [0.0] * n,
             "outdoor": [30.0] * n,
             "action": ["heating" if i % 4 == 0 else "idle" for i in range(n)],
             "aux": [False] * n,
@@ -144,30 +145,49 @@ class TestReplayHistory:
 
 
 class TestImportAndMerge:
-    def test_import_merges_and_feeds_archive(self, tmp_path):
-        stub = _Stub(10.0)
+    def _export(self, tmp_path, rooms: bool):
         header = (
             'Timestamp,"Compressor 1","Compressor 2","Compressor Mode","Auxiliary Heat 1","Auxiliary Heat 2",Fan,'
             'Accessory,"Accessory Type","System Mode","Indoor Temperature","Indoor Humidity","Outdoor Temperature",'
             '"Outdoor Humidity",Event,Climate,"Setpoint Cool","Setpoint Heat"'
         )
+        if rooms:
+            header += ',"Bedroom - Temperature","Office - Temperature"'
         lines = [header]
         t = datetime(2025, 1, 5)
         for i in range(288 * 2):
             ts = (t + timedelta(minutes=5 * i)).strftime("%Y-%m-%d %H:%M:%S")
-            lines.append(f'"{ts}",{300 if i % 3 == 0 else 0},0,heat,0,0,0,0,off,heat,65.0,50,30.0,60,,Home,74,66')
+            row = f'"{ts}",{300 if i % 3 == 0 else 0},0,heat,0,0,0,0,off,heat,65.0,50,30.0,60,,Home,74,66'
+            if rooms:
+                row += ",64.0,63.0"
+            lines.append(row)
         path = tmp_path / "export.csv"
         path.write_text("\n".join(lines))
+        return path
 
+    def _import(self, stub, path):
         async def _exec(fn, *args):
             return fn(*args)
 
         stub.hass.async_add_executor_job = _exec
-        counts = asyncio.run(stub.async_import_thermostat_history(str(path)))
+        return asyncio.run(stub.async_import_thermostat_history(str(path)))
+
+    def test_import_with_room_sensors_merges_and_feeds_archive(self, tmp_path):
+        stub = _Stub(10.0)
+        counts = self._import(stub, self._export(tmp_path, rooms=True))
         assert counts["read"] == 2 and counts["merged"] == 2
+        assert counts["runtime_only"] == 0
         assert counts["archive_days"] == 2
         assert stub.twin_ledger.records["2025-01-05"]["source"] == "import"
         assert "2026-01-01" in stub.twin_ledger.records  # live days kept
+
+    def test_thermostat_only_days_feed_the_runtime_views_only(self, tmp_path):
+        stub = _Stub(10.0)
+        counts = self._import(stub, self._export(tmp_path, rooms=False))
+        assert counts["read"] == 2 and counts["merged"] == 0
+        assert counts["runtime_only"] == 2
+        assert counts["archive_days"] == 2
+        assert "2025-01-05" not in stub.twin_ledger.records
 
     def test_merge_days_skips_existing(self):
         arch = DashboardArchive()

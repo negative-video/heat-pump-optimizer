@@ -11,7 +11,6 @@ All temperatures are normalized to °F. Wind speeds to mph. Pressure to hPa.
 from __future__ import annotations
 
 import logging
-import statistics
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -31,9 +30,6 @@ from homeassistant.util.unit_conversion import (
 )
 
 from ..const import (
-    BLEND_MODE_MEDIAN,
-    BLEND_MODE_NONE,
-    DEFAULT_BLEND_OUTLIER_THRESHOLD_F,
     DEFAULT_DOOR_WINDOW_DEBOUNCE_SECONDS,
     DEFAULT_EMA_ALPHA,
     DEFAULT_FAN_ONLY_WATTS,
@@ -42,7 +38,6 @@ from ..const import (
     DEFAULT_SENSOR_STALE_MINUTES,
 )
 from ..engine.data_types import ForecastPoint
-from ..engine.indoor_signal import FanHold, ReadingScreen
 
 if TYPE_CHECKING:
     from .area_occupancy import AreaOccupancyManager
@@ -62,15 +57,14 @@ class SensorReading:
     max_spread: float = 0.0  # Max difference between sensors (for divergence detection)
     raw_value: float | None = None  # The same reading before smoothing (indoor temperature only)
     includes_rooms: bool = False  # Indoor temperature: something other than the thermostat is in it
-    moved_alone: bool = False  # Indoor temperature: one sensor jumped this cycle while the rest did not
 
 
 def thermostat_temp_entities(registry: Any, climate_entity_id: str, candidates: list[str]) -> set[str]:
     """Sensors in ``candidates`` that belong to the thermostat's own device.
 
-    A thermostat usually exposes its temperature twice: as an attribute of
-    the climate entity and as a sensor entity on the same device. Listing
-    that sensor as an indoor sensor would otherwise count one reading twice.
+    Such a sensor sits at the thermostat, where the air is swapped for the
+    rooms' while only the fan runs, so it is set aside then. Otherwise it
+    counts as one more room.
     """
     climate = registry.async_get(climate_entity_id)
     device_id = getattr(climate, "device_id", None)
@@ -117,9 +111,6 @@ class SensorHub:
         co2_entity: str | None = None,
         rate_entity: str | None = None,
         flat_rate: float | None = None,
-        # Thermostat satellite blend mitigation (optional)
-        blend_mode: str = BLEND_MODE_NONE,
-        blend_outlier_threshold_f: float = DEFAULT_BLEND_OUTLIER_THRESHOLD_F,
         # Humidity-gated sensor squelching (wet rooms)
         humidity_squelch_pairs: list[dict] | None = None,
     ) -> None:
@@ -138,12 +129,10 @@ class SensorHub:
         # Indoor
         self._indoor_temp_entities = indoor_temp_entities or []
         self._indoor_humidity_entities = indoor_humidity_entities or []
-        # Indoor sensors that are the thermostat's own reading (same device).
-        # They stand in for the thermostat's temperature instead of adding to it.
+        # Indoor sensors mounted on the thermostat (same device). They count as
+        # rooms, but are set aside while the fan runs (engine/indoor_signal.py).
         self._thermostat_temp_entities: set[str] = set()
         self._last_indoor_reading: SensorReading | None = None
-        self._reading_screen = ReadingScreen()
-        self.fan_hold = FanHold()
 
         # Energy/solar
         self._solar_production_entity = solar_production_entity
@@ -187,13 +176,6 @@ class SensorHub:
         self._dw_debounce_seconds: int = DEFAULT_DOOR_WINDOW_DEBOUNCE_SECONDS
         self._dw_last_raw: dict[str, tuple[bool, datetime]] = {}
         self._dw_debounced: dict[str, bool] = {}
-
-        # Thermostat satellite blend mitigation (median mode)
-        self._blend_mode: str = blend_mode
-        self._blend_outlier_threshold_f: float = blend_outlier_threshold_f
-        # Public diagnostic state (updated by read_indoor_temp each cycle)
-        self.thermostat_blend_suspected: bool = False
-        self.cross_sensor_spread_f: float = 0.0
 
         # Humidity-gated sensor squelching (wet rooms)
         self._humidity_squelch_pairs: list[dict] = humidity_squelch_pairs or []
@@ -542,30 +524,6 @@ class SensorHub:
 
     # ── Indoor temperature ────────────────────────────────────────────
 
-    def _get_fresh_indoor_entity_values(
-        self,
-        exclude_entities: set[str] | None = None,
-    ) -> list[float]:
-        """Return fresh °F readings from each configured indoor temp entity.
-
-        Used by the median outlier filter to get individual values before
-        they are averaged together.  Stale values are excluded so that
-        offline sensors don't influence the pool.
-        """
-        values: list[float] = []
-        for eid in self._indoor_temp_entities:
-            if exclude_entities and eid in exclude_entities:
-                continue
-            value, unit = self._read_entity_with_unit(eid, -80.0, 200.0, "Indoor temp")
-            if value is None:
-                continue
-            if unit == UnitOfTemperature.CELSIUS or unit == "°C":
-                value = TemperatureConverter.convert(value, UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
-            state = self.hass.states.get(eid)
-            if not self._is_stale(state):
-                values.append(value)
-        return values
-
     def _fresh_indoor_values(self, exclude_entities: set[str] | None = None) -> dict[str, float]:
         """Fresh °F reading of each configured indoor sensor, by entity id."""
         values: dict[str, float] = {}
@@ -580,172 +538,40 @@ class SensorHub:
             values[eid] = value
         return values
 
-    def _median_filter_indoor_temps(
-        self,
-        entity_values: list[float],
-        thermostat_temp: float | None,
-        threshold_f: float,
-    ) -> tuple[float | None, bool, str]:
-        """Pool all indoor sensors, exclude outliers > threshold from median, average remainder.
-
-        Returns (filtered_avg, thermostat_was_excluded, source_string).
-
-        Requires ≥3 sensors for reliable outlier rejection; with fewer sensors,
-        all values are returned unchanged so no sensor is wrongly discarded.
-
-        Kitchen/stove note: a sensor near an active oven spikes as a HIGH outlier
-        and is excluded by the same mechanism as thermostat blending — correct
-        behaviour, since the spike is localised and should not bias the house average.
-        """
-        pool: list[float] = list(entity_values)
-        if thermostat_temp is not None:
-            pool.append(thermostat_temp)
-
-        if not pool:
-            return None, False, "no_sensors"
-
-        if len(pool) < 3:
-            # Insufficient sensors for majority-vote outlier rejection — use all.
-            avg = sum(pool) / len(pool)
-            return avg, False, f"average:{len(pool)}"
-
-        median_val = statistics.median(pool)
-        filtered = [v for v in pool if abs(v - median_val) <= threshold_f]
-        if not filtered:
-            filtered = pool  # safety fallback: never discard everything
-
-        thermostat_excluded = thermostat_temp is not None and abs(thermostat_temp - median_val) > threshold_f
-        avg = sum(filtered) / len(filtered)
-        excluded_count = len(pool) - len(filtered)
-        source = f"median_filtered:{len(filtered)}"
-        if excluded_count:
-            source += f"(-{excluded_count})"
-        return avg, thermostat_excluded, source
-
     def set_thermostat_temp_entities(self, entity_ids: set[str]) -> None:
-        """Mark indoor sensors that are the thermostat's own reading."""
+        """Mark indoor sensors mounted on the thermostat."""
         self._thermostat_temp_entities = set(entity_ids) & set(self._indoor_temp_entities)
 
-    def thermostat_reading(self, thermostat_temp: float | None) -> float | None:
-        """The thermostat's own temperature at its best available resolution."""
-        return self._thermostat_reading(thermostat_temp)
+    @property
+    def thermostat_sensor_ids(self) -> frozenset[str]:
+        """Room sensors on the thermostat's own device, set aside while the fan runs."""
+        return frozenset(self._thermostat_temp_entities)
 
-    def _thermostat_reading(self, thermostat_temp: float | None) -> float | None:
-        """The thermostat's temperature, counted once.
-
-        When one of the indoor sensors is the thermostat's own, its value is
-        used in place of the climate entity's (which is often rounded to a
-        whole degree). None stays None: the caller left the thermostat out.
-        """
-        if thermostat_temp is None or not self._thermostat_temp_entities:
-            return thermostat_temp
-        others = set(self._indoor_temp_entities) - self._thermostat_temp_entities
-        own = self._get_fresh_indoor_entity_values(exclude_entities=others)
-        return sum(own) / len(own) if own else thermostat_temp
+    def room_readings(self) -> dict[str, float]:
+        """Fresh °F reading of each room sensor, wet rooms left out: the input to H."""
+        return self._fresh_indoor_values(exclude_entities=self._get_squelched_entities())
 
     def read_indoor_temp(
         self,
         thermostat_temp: float | None = None,
         *,
         peek: bool = False,
-        hvac_action: str | None = None,
     ) -> SensorReading | None:
-        """Indoor temp: entity average → thermostat.
+        """The plain average of the room sensors, smoothed, for display and feels-like.
 
-        ``hvac_action`` is what the system is doing now. While only the fan
-        runs, the thermostat's reading is stood in for (FanHold).
-
-        ``value`` is EMA-smoothed for display; ``raw_value`` is the same
-        average unsmoothed, which is what the model learns from. With
-        ``peek`` the smoothing state is left alone and ``value`` is the raw
-        average: for a side calculation that must not disturb the main one.
+        The thermostat's reading stands in when no room sensor answers. The
+        models do not learn from this: they use H, which the coordinator
+        builds from ``room_readings`` (engine/indoor_signal.py). With
+        ``peek`` the smoothing state is left alone.
         """
-        raw_value: float | None = None
-        source = "thermostat"
-        sensor_count = 1
-        includes_rooms = False
-
-        # ── Humidity-gated squelching (wet rooms), and the thermostat's own
-        # sensor, which enters through thermostat_temp instead.
-        thermostat_temp = self._thermostat_reading(thermostat_temp)
-        squelched = self._get_squelched_entities() | self._thermostat_temp_entities
-        if not peek:
-            rooms = self._fresh_indoor_values(exclude_entities=squelched)
-            thermostat_temp = self.fan_hold.reading(
-                thermostat_temp,
-                sum(rooms.values()) / len(rooms) if rooms else None,
-                hvac_action,
-                self._now(),
-            )
-
-        # ── Median-filter mode (requires ≥3 sensors for reliable outlier rejection)
-        if self._blend_mode == BLEND_MODE_MEDIAN and self._indoor_temp_entities:
-            entity_values = self._get_fresh_indoor_entity_values(
-                exclude_entities=squelched,
-            )
-            filtered_avg, excluded, filter_source = self._median_filter_indoor_temps(
-                entity_values, thermostat_temp, self._blend_outlier_threshold_f
-            )
-            self.thermostat_blend_suspected = excluded
-            if excluded:
-                _LOGGER.debug(
-                    "Thermostat excluded by median filter: thermostat=%.1f°F, median=%.1f°F, threshold=%.1f°F",
-                    thermostat_temp,
-                    statistics.median(entity_values + ([thermostat_temp] if thermostat_temp is not None else [])),
-                    self._blend_outlier_threshold_f,
-                )
-            if filtered_avg is not None:
-                total_sensors = len(entity_values) + (1 if thermostat_temp is not None else 0)
-                return self._indoor_reading(filtered_avg, filter_source, total_sensors, bool(entity_values), peek)
-            # Fall through if no sensors returned
-
-        # ── Standard mode (occupancy/schedule exclusion handled by caller via thermostat_temp=None)
-        # Room sensors that are answering, plus the thermostat when it is
-        # allowed in. A sensor far from the rest is left out (ReadingScreen).
-        moved_alone = False
-        readings = self._fresh_indoor_values(exclude_entities=squelched)
+        readings = self.room_readings()
         if readings:
-            if thermostat_temp is not None:
-                readings["thermostat"] = thermostat_temp
-            kept = readings
-            if not peek:
-                kept, moved_alone = self._reading_screen.screen(readings)
-            rooms = [key for key in kept if key != "thermostat"]
-            raw_value = sum(kept.values()) / len(kept)
-            sensor_count = len(kept)
-            includes_rooms = bool(rooms)
-            if len(kept) == 1:
-                source = f"entity:{rooms[0]}" if rooms else "thermostat"
-            else:
-                source = f"average:{len(kept)}"
-            if len(kept) < len(readings):
-                source += f"(-{len(readings) - len(kept)})"
-        elif thermostat_temp is not None:
-            # Thermostat only
-            raw_value = thermostat_temp
-
-        if raw_value is None:
+            raw = sum(readings.values()) / len(readings)
+            source = f"entity:{next(iter(readings))}" if len(readings) == 1 else f"average:{len(readings)}"
+            return self._indoor_reading(raw, source, len(readings), True, peek)
+        if thermostat_temp is None:
             return None
-        return self._indoor_reading(raw_value, source, sensor_count, includes_rooms, peek, moved_alone)
-
-    def model_indoor_estimate(self, thermostat_temp: float | None, offset: float | None) -> float | None:
-        """The model's indoor temperature from the sensors as they read now.
-
-        For a plan made before the first update cycle has produced one
-        (startup, a reload after saving settings): the average of the
-        indoor sensors plus the stored thermostat ``offset``. With no room
-        sensors, or no offset learned yet, it is the thermostat's own
-        reading at its best resolution, which is what the first cycle will
-        produce too. A peek: smoothing, the sensor screen and the fan hold
-        are left as they are for the cycle.
-        """
-        reading = self.read_indoor_temp(thermostat_temp, peek=True)
-        if reading is None or reading.raw_value is None:
-            return None
-        if reading.includes_rooms and offset is not None:
-            return reading.raw_value + offset
-        own = self._thermostat_reading(thermostat_temp)
-        return own if own is not None else reading.raw_value
+        return self._indoor_reading(thermostat_temp, "thermostat", 1, False, peek)
 
     def _indoor_reading(
         self,
@@ -754,7 +580,6 @@ class SensorHub:
         sensor_count: int,
         includes_rooms: bool,
         peek: bool,
-        moved_alone: bool = False,
     ) -> SensorReading:
         """Package an indoor average, smoothing it unless this is a peek."""
         if peek:
@@ -770,7 +595,6 @@ class SensorHub:
             sensor_count=sensor_count,
             raw_value=raw_value,
             includes_rooms=includes_rooms,
-            moved_alone=moved_alone,
         )
         if not peek:
             self._last_indoor_reading = reading
@@ -808,27 +632,20 @@ class SensorHub:
         """Attach an AreaOccupancyManager for weighted indoor reads."""
         self._area_manager = manager
 
-    def read_weighted_indoor_temp(
-        self,
-        thermostat_temp: float | None = None,
-        *,
-        hvac_action: str | None = None,
-    ) -> SensorReading | None:
-        """Indoor temp using occupancy-weighted area averaging.
+    def read_weighted_indoor_temp(self, thermostat_temp: float | None = None) -> SensorReading | None:
+        """The room average weighted by occupancy, for the feels-like temperature.
 
-        Falls back to read_indoor_temp() if no area manager is set or
-        if the weighted computation fails.
+        With room-aware sensing set up, occupied rooms count more. This is a
+        comfort figure only: the models never learn from an occupancy-weighted
+        average, which would move whenever people do (it is the effect an
+        Ecobee's "Follow Me" has on its own reading). Falls back to the plain
+        average.
         """
         if self._area_manager is None:
-            return self.read_indoor_temp(thermostat_temp, hvac_action=hvac_action)
-
+            return self.read_indoor_temp(thermostat_temp)
         value, source = self._area_manager.get_weighted_indoor_temp(thermostat_temp)
         if value is None:
-            return self.read_indoor_temp(thermostat_temp, hvac_action=hvac_action)
-        # The area weighting has no stand-in for the thermostat. Keep the
-        # fan state current so the cycle knows not to learn from it.
-        self.fan_hold.reading(None, None, hvac_action, self._now())
-
+            return self.read_indoor_temp(thermostat_temp)
         reading = SensorReading(
             value=value,
             source=source,
@@ -1323,5 +1140,4 @@ class SensorHub:
             "entity_count": len(self._indoor_temp_entities),
             "entities": self._indoor_temp_entities,
             "thermostat_entities": sorted(self._thermostat_temp_entities),
-            "thermostat_held": self.fan_hold.held,
         }

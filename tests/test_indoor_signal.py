@@ -1,8 +1,9 @@
-"""The model's indoor temperature: whole-house average on the thermostat's scale."""
+"""H + b: the house temperature the models learn from, and the thermostat's offset from it."""
 
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -13,95 +14,19 @@ mod = load_module(
     os.path.join(CC, "engine", "indoor_signal.py"),
 )
 IndoorSignal = mod.IndoorSignal
-OFFSET_WINDOW_SAMPLES = mod.OFFSET_WINDOW_SAMPLES
-
-
-class TestWithoutRoomSensors:
-    def test_thermostat_is_the_signal(self):
-        signal = IndoorSignal()
-        assert signal.update(64.9, 64.9, includes_rooms=False, composition="thermostat") == 64.9
-        assert signal.offset is None
-
-    def test_nothing_to_report_without_any_reading(self):
-        assert IndoorSignal().update(None, None, includes_rooms=False) is None
-
-    def test_falls_back_to_the_average_if_the_thermostat_is_silent(self):
-        assert IndoorSignal().update(None, 63.0, includes_rooms=False) == 63.0
-
-
-class TestWithRoomSensors:
-    def test_first_cycle_reads_like_the_thermostat(self):
-        signal = IndoorSignal()
-        assert signal.update(65.0, 63.0, includes_rooms=True, composition="average:5") == pytest.approx(65.0)
-        assert signal.offset == pytest.approx(2.0)
-
-    def test_moves_like_the_house_not_the_thermostat(self):
-        signal = IndoorSignal()
-        for _ in range(OFFSET_WINDOW_SAMPLES):
-            signal.update(64.0, 63.5, includes_rooms=True, composition="average:5")
-        before = signal.update(64.0, 63.5, includes_rooms=True, composition="average:5")
-        # The thermostat jumps a degree (a remote sensor took over); the house did not move.
-        after = signal.update(65.0, 63.5, includes_rooms=True, composition="average:5")
-        assert after - before == pytest.approx(1.0 / OFFSET_WINDOW_SAMPLES, abs=1e-6)
-        # The house warms half a degree; the signal follows nearly all of it.
-        warmer = signal.update(65.0, 64.0, includes_rooms=True, composition="average:5")
-        assert warmer - after == pytest.approx(0.5, abs=0.01)
-
-    def test_offset_settles_on_the_long_run_difference(self):
-        signal = IndoorSignal()
-        # A day where the thermostat reads 2 F warm for a quarter of it and level otherwise.
-        for day in range(4):
-            for i in range(OFFSET_WINDOW_SAMPLES):
-                thermostat = 65.0 if i < OFFSET_WINDOW_SAMPLES // 4 else 63.0
-                signal.update(thermostat, 63.0, includes_rooms=True, composition="average:5")
-        assert signal.offset == pytest.approx(0.5, abs=0.25)
-
-    def test_average_alone_keeps_the_last_offset(self):
-        signal = IndoorSignal()
-        signal.update(64.0, 63.0, includes_rooms=True, composition="average:5")
-        # Thermostat excluded this cycle (blend mitigation): no new evidence about the offset.
-        assert signal.update(None, 63.2, includes_rooms=True, composition="average:4") == pytest.approx(64.2)
-        assert signal.offset == pytest.approx(1.0)
-
-
-class TestComposition:
-    def test_change_is_flagged_once(self):
-        signal = IndoorSignal()
-        signal.update(64.0, 63.0, includes_rooms=True, composition="average:5")
-        assert signal.composition_changed is False
-        signal.update(64.0, 63.4, includes_rooms=True, composition="average:4")
-        assert signal.composition_changed is True
-        signal.update(64.0, 63.4, includes_rooms=True, composition="average:4")
-        assert signal.composition_changed is False
-
-    def test_losing_every_room_sensor_is_a_change(self):
-        signal = IndoorSignal()
-        signal.update(64.0, 63.0, includes_rooms=True, composition="average:5")
-        signal.update(64.0, 64.0, includes_rooms=False, composition="thermostat")
-        assert signal.composition_changed is True
-
-
-class TestPersistence:
-    def test_round_trip(self):
-        signal = IndoorSignal()
-        signal.update(64.0, 63.0, includes_rooms=True, composition="average:5")
-        restored = IndoorSignal.from_dict(signal.to_dict())
-        assert restored.offset == pytest.approx(1.0)
-        assert restored.samples == 1
-
-    def test_bad_data_starts_fresh(self):
-        assert IndoorSignal.from_dict({"offset": "warm"}).offset is None
-        assert IndoorSignal.from_dict(None).samples == 0
-
-    def test_seed_only_fills_an_empty_offset(self):
-        signal = IndoorSignal()
-        signal.seed(0.6)
-        assert signal.offset == pytest.approx(0.6)
-        signal.seed(3.0)
-        assert signal.offset == pytest.approx(0.6)
-
-
+HouseTemperature = mod.HouseTemperature
+FanState = mod.FanState
+OffsetProfile = mod.OffsetProfile
 ReadingScreen = mod.ReadingScreen
+FAN_SETTLE_MINUTES = mod.FAN_SETTLE_MINUTES
+
+T0 = datetime(2026, 11, 29, 21, 0, tzinfo=UTC)
+
+
+def _at(minutes):
+    return T0 + timedelta(minutes=minutes)
+
+
 OUTLIER_F = mod.OUTLIER_F
 REJOIN_CYCLES = mod.REJOIN_CYCLES
 
@@ -163,82 +88,186 @@ class TestReadingScreen:
         assert clean
 
 
-FanHold = mod.FanHold
-FAN_SETTLE_MINUTES = mod.FAN_SETTLE_MINUTES
+ROOMS = {"bedroom": 66.0, "sitting": 62.0, "kitchen": 64.0}
 
 
-def _at(minutes):
-    from datetime import UTC, datetime, timedelta
+class TestHouseTemperature:
+    def test_plain_mean_when_every_sensor_answers(self):
+        house = HouseTemperature()
+        value, moved, used = house.update(ROOMS)
+        assert value == pytest.approx(64.0)
+        assert used == ("bedroom", "kitchen", "sitting")
+        value, _, _ = house.update(ROOMS)
+        assert value == pytest.approx(64.0)
 
-    return datetime(2026, 11, 29, 21, 0, tzinfo=UTC) + timedelta(minutes=minutes)
+    def test_a_sensor_dropping_out_does_not_move_the_house(self):
+        house = HouseTemperature()
+        house.update(ROOMS)
+        without_bedroom = {k: v for k, v in ROOMS.items() if k != "bedroom"}
+        value, _, used = house.update(without_bedroom)
+        assert "bedroom" not in used
+        assert value == pytest.approx(64.0)  # a plain mean would read 63.0
+
+    def test_a_new_sensor_joins_without_a_step(self):
+        house = HouseTemperature()
+        house.update(ROOMS)
+        value, _, _ = house.update({**ROOMS, "attic_room": 70.0})
+        assert value == pytest.approx(64.0)
+        assert house.bias["attic_room"] == pytest.approx(6.0)
+
+    def test_a_peek_remembers_nothing(self):
+        house = HouseTemperature()
+        house.update(ROOMS, learn=False)
+        assert house.bias == {}
+
+    def test_no_readings_no_house(self):
+        assert HouseTemperature().update({}) == (None, False, ())
 
 
-class TestFanHold:
-    """With only the fan running the thermostat's reading moves toward the rooms."""
+class TestFanState:
+    def test_fan_then_settle(self):
+        fan = FanState()
+        fan.track("fan", _at(0))
+        assert fan.active
+        fan.track("idle", _at(FAN_SETTLE_MINUTES - 5))
+        assert fan.active
+        fan.track("idle", _at(FAN_SETTLE_MINUTES + 5))
+        assert not fan.active
 
-    def _settled(self):
-        hold = FanHold()
-        for minute in (0, 5, 10, 15):
-            assert hold.reading(64.2, 63.0, "idle", _at(minute)) == 64.2
-        return hold  # still-air gap: thermostat 1.2 F above the rooms
+    def test_heating_ends_it_at_once(self):
+        fan = FanState()
+        fan.track("fan", _at(0))
+        fan.track("heating", _at(5))
+        assert not fan.active
 
-    def test_still_air_reading_passes_through(self):
-        hold = self._settled()
-        assert not hold.active and not hold.held and not hold.released
 
-    def test_fan_run_follows_the_rooms_not_the_thermostat(self):
-        hold = self._settled()
-        # The thermostat falls 1.4 F while the rooms drift down 0.1 F.
-        assert hold.reading(63.5, 62.95, "fan", _at(20)) == pytest.approx(64.15)
-        assert hold.reading(62.8, 62.9, "fan", _at(25)) == pytest.approx(64.1)
-        assert hold.active and hold.held
+class TestOffsetProfile:
+    def test_empty_profile_is_zero(self):
+        assert OffsetProfile().at(T0) == 0.0
 
-    def test_hold_lasts_through_the_settle_time(self):
-        hold = self._settled()
-        hold.reading(62.8, 62.9, "fan", _at(20))
-        assert hold.reading(63.2, 62.9, "idle", _at(20 + FAN_SETTLE_MINUTES - 5)) == pytest.approx(64.1)
-        assert hold.held and not hold.released
-        # Settled: the real reading again, and the cycle is flagged as a step.
-        assert hold.reading(63.9, 62.9, "idle", _at(20 + FAN_SETTLE_MINUTES)) == 63.9
-        assert not hold.active and not hold.held and hold.released
-        hold.reading(63.9, 62.9, "idle", _at(25 + FAN_SETTLE_MINUTES))
-        assert not hold.released
+    def test_each_hour_keeps_its_own_offset(self):
+        profile = OffsetProfile()
+        for day in range(3):
+            base = T0.replace(hour=0) + timedelta(days=day)
+            for minute in range(0, 24 * 60, 5):
+                when = base + timedelta(minutes=minute)
+                profile.record(2.0 if when.hour < 6 else 0.5, when)
+        assert profile.at(T0.replace(hour=3, minute=30)) == pytest.approx(2.0)
+        assert profile.at(T0.replace(hour=12, minute=30)) == pytest.approx(0.5)
+        # Half way between the 05:30 and 06:30 centres: half way between offsets.
+        assert profile.at(T0.replace(hour=6, minute=0)) == pytest.approx(1.25)
 
-    def test_the_dip_does_not_become_the_remembered_gap(self):
-        hold = self._settled()
-        hold.reading(62.8, 62.9, "fan", _at(20))
-        hold.reading(62.9, 62.9, "idle", _at(25))  # settling, still depressed
-        hold.reading(64.2, 63.0, "idle", _at(60))
-        # A second fan run stands in with the still-air gap, not the dip.
-        assert hold.reading(63.0, 63.0, "fan", _at(65)) == pytest.approx(64.2)
+    def test_an_hour_with_no_samples_uses_the_mean(self):
+        profile = OffsetProfile()
+        profile.record(1.0, T0.replace(hour=10, minute=30))
+        assert profile.at(T0.replace(hour=20, minute=30)) == pytest.approx(1.0)
 
-    def test_heating_ends_the_hold_at_once(self):
-        hold = self._settled()
-        hold.reading(62.8, 62.9, "fan", _at(20))
-        assert hold.reading(62.8, 62.9, "heating", _at(25)) == 62.8
-        assert not hold.active and hold.released
+    def test_local_hours(self):
+        from zoneinfo import ZoneInfo
 
-    def test_heating_does_not_set_the_gap(self):
-        hold = self._settled()
-        hold.reading(66.0, 63.0, "heating", _at(20))  # warm air at the thermostat
-        assert hold.reading(65.0, 63.2, "fan", _at(25)) == pytest.approx(64.4)  # rooms + 1.2
+        profile = OffsetProfile(ZoneInfo("America/New_York"))
+        profile.record(3.0, datetime(2026, 11, 29, 8, 30, tzinfo=UTC))  # 03:30 local
+        assert profile.slots[3] == pytest.approx(3.0)
 
-    def test_without_rooms_the_reading_passes_and_is_flagged(self):
-        hold = FanHold()
-        hold.reading(64.2, None, "idle", _at(0))
-        assert hold.reading(63.0, None, "fan", _at(5)) == 63.0
-        assert hold.active and not hold.held and hold.unsettled
-        hold.reading(63.5, None, "idle", _at(10))
-        assert hold.unsettled  # still settling
-        hold.reading(64.0, None, "idle", _at(5 + FAN_SETTLE_MINUTES))
-        assert not hold.unsettled and not hold.released
+    def test_round_trip(self):
+        profile = OffsetProfile()
+        profile.record(1.5, T0)
+        again = OffsetProfile.from_dict(profile.to_dict())
+        assert again.slots == profile.slots
+        assert again.counts == profile.counts
 
-    def test_fan_before_any_still_air_reading_has_nothing_to_stand_in_with(self):
-        hold = FanHold()
-        assert hold.reading(63.0, 62.5, "fan", _at(0)) == 63.0
-        assert hold.unsettled
 
-    def test_a_thermostat_left_out_stays_out(self):
-        hold = self._settled()
-        assert hold.reading(None, 62.9, "fan", _at(20)) is None
-        assert hold.active and not hold.held
+class TestStep:
+    def test_without_room_sensors_the_thermostat_is_the_house(self):
+        signal = IndoorSignal()
+        step = signal.step({}, 64.0, "idle", T0)
+        assert step.house == 64.0
+        assert step.includes_rooms is False
+        assert step.offset is None
+        assert signal.model_temperature(step, T0) == 64.0
+
+    def test_with_rooms_the_offset_is_sampled(self):
+        signal = IndoorSignal()
+        step = signal.step(ROOMS, 65.0, "idle", T0)
+        assert step.house == pytest.approx(64.0)
+        assert step.offset == pytest.approx(1.0)
+        assert signal.model_temperature(step, T0) == pytest.approx(65.0)
+
+    def test_fan_sets_the_thermostat_sensor_aside_and_takes_no_offset(self):
+        signal = IndoorSignal()
+        rooms = {**ROOMS, "sensor.stat": 64.0}
+        signal.step(rooms, 64.5, "idle", _at(0), thermostat_sensors={"sensor.stat"})
+        # The fan drags the thermostat-mounted sensor toward the rooms.
+        step = signal.step({**rooms, "sensor.stat": 62.0}, 63.0, "fan", _at(5), thermostat_sensors={"sensor.stat"})
+        assert "sensor.stat" not in step.composition
+        assert step.house == pytest.approx(64.0)
+        assert step.offset is None
+
+    def test_fan_without_rooms_is_not_learned_from(self):
+        signal = IndoorSignal()
+        signal.step({}, 64.0, "idle", _at(0))
+        assert signal.step({}, 63.0, "fan", _at(5)).skip_learning is True
+
+    def test_composition_change_is_flagged(self):
+        signal = IndoorSignal()
+        signal.step(ROOMS, 64.0, "idle", _at(0))
+        assert signal.step(ROOMS, 64.0, "idle", _at(5)).skip_learning is False
+        fewer = {k: v for k, v in ROOMS.items() if k != "kitchen"}
+        assert signal.step(fewer, 64.0, "idle", _at(10)).skip_learning is True
+
+    def test_a_peek_changes_nothing(self):
+        signal = IndoorSignal()
+        signal.step(ROOMS, 65.0, "idle", T0, learn=False)
+        assert signal.profile.empty
+        assert signal.last is None
+
+
+class TestBlendingIsNotLearnedAsWeather:
+    """The review's finding: an Ecobee that blends its bedroom sensor at night.
+
+    The house holds a constant 64 F. The thermostat reads the house by day and
+    3 F warm from 22:00 to 06:00. The old running-mean offset turned that into
+    a ramp the model learned as drift; H must not move at all.
+    """
+
+    def test_house_is_flat_and_the_profile_finds_the_night_offset(self):
+        signal = IndoorSignal()
+        houses = []
+        for minute in range(0, 14 * 24 * 60, 5):
+            when = T0.replace(hour=0) + timedelta(minutes=minute)
+            blended = 64.0 + (3.0 if when.hour >= 22 or when.hour < 6 else 0.0)
+            step = signal.step({"a": 63.0, "b": 65.0, "c": 64.0}, blended, "idle", when)
+            houses.append(step.house)
+        assert max(houses) - min(houses) == pytest.approx(0.0)
+        assert signal.offset_at(T0.replace(hour=2, minute=30)) == pytest.approx(3.0, abs=0.01)
+        assert signal.offset_at(T0.replace(hour=14, minute=30)) == pytest.approx(0.0, abs=0.01)
+
+
+class TestPersistence:
+    def test_round_trip(self):
+        signal = IndoorSignal()
+        signal.step(ROOMS, 65.0, "idle", T0)
+        again = IndoorSignal.from_dict(signal.to_dict())
+        assert again.house.bias == pytest.approx(signal.house.bias)
+        assert again.profile.slots == signal.profile.slots
+
+    def test_bad_data_starts_fresh(self):
+        again = IndoorSignal.from_dict({"bias": "nonsense", "profile": {"slots": [1]}})
+        assert again.house.bias == {}
+        assert again.profile.empty
+
+    def test_old_single_offset_seeds_every_hour(self):
+        again = IndoorSignal.from_dict({"offset": 0.8, "samples": 500})
+        assert again.offset_at(T0) == pytest.approx(0.8)
+
+    def test_seed_only_fills_what_is_empty(self):
+        replay = IndoorSignal()
+        replay.step(ROOMS, 65.0, "idle", T0)
+        live = IndoorSignal()
+        live.seed(replay)
+        assert live.offset_at(T0) == pytest.approx(1.0)
+        assert live.house.bias == pytest.approx(replay.house.bias)
+        other = IndoorSignal()
+        other.step(ROOMS, 67.0, "idle", T0)
+        live.seed(other)
+        assert live.offset_at(T0) == pytest.approx(1.0)

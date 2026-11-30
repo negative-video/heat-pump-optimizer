@@ -1,10 +1,10 @@
-"""Each consumer of the indoor temperature gets the signal it was built on.
+"""Each consumer of the indoor temperature gets H + b (engine/indoor_signal.py).
 
-Since 0.6.0 the update cycle swaps the whole-house signal into the
-thermostat state. That is right for learning and forecasting. It was wrong
-for the twin, whose history and whose simulated thermostat are both the
-thermostat's own reading, and it left the Now tab drawing its recorded line
-on one scale and its forecast on another.
+H, the house temperature, is what every model learns from: the profiler, the
+history replay, the twin and an import. b, the thermostat's offset from it,
+is what a simulated thermostat adds before comparing with its setpoint. The
+update cycle swaps H + b(now) into the thermostat state for forecasting,
+planning and scoring.
 """
 
 from __future__ import annotations
@@ -24,20 +24,24 @@ from tests.test_history_bootstrap import FakeRecorder, RecorderState, _install_r
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "custom_components" / "heatpump_optimizer"
 CLIMATE = "climate.thermostat"
-OWN = "sensor.thermostat_temperature"
-WEIGHTED = "sensor.optimizer_weighted_indoor_temperature"
+ROOM_A = "sensor.bedroom_temperature"
+ROOM_B = "sensor.office_temperature"
 
 
-# ── Twin: the thermostat's own reading ─────────────────────────────
+# ── Twin: H and the offset ─────────────────────────────────────────
 
 
 class _Twin(TwinMixin):
-    def __init__(self, own_reading):
+    def __init__(self, house, offset=None):
         self.twin_ledger = MagicMock()
         self.twin_ledger.record_cycle.return_value = None
         self.optimizer_is_controlling = False
-        if own_reading is not ...:
-            self._thermostat_indoor_temp = own_reading
+        if house is not ...:
+            self._house_temp = house
+        self._offset = offset
+
+    def _thermostat_offset_sample(self):
+        return self._offset
 
     def _get_current_entry(self, now):
         return None
@@ -45,7 +49,7 @@ class _Twin(TwinMixin):
 
 def _cycle(twin):
     state = SimpleNamespace(
-        indoor_temp=64.3,  # the whole-house signal, as the update cycle leaves it
+        indoor_temp=64.3,  # H + b(now), as the update cycle leaves it
         hvac_mode="heat",
         target_temp=63.0,
         target_temp_low=None,
@@ -53,28 +57,35 @@ def _cycle(twin):
         hvac_action="idle",
     )
     twin._record_twin_cycle(datetime(2026, 11, 30, 12, 0, tzinfo=UTC), state, 45.0, False, None, False, None)
-    return twin.twin_ledger.record_cycle.call_args.kwargs["indoor_temp"]
+    return twin.twin_ledger.record_cycle.call_args.kwargs
 
 
 class TestTwinLiveFeed:
-    def test_twin_records_the_thermostats_own_reading(self):
-        assert _cycle(_Twin(63.8)) == 63.8
+    def test_twin_records_the_house_and_the_offset(self):
+        kwargs = _cycle(_Twin(63.6, 0.7))
+        assert kwargs["indoor_temp"] == 63.6
+        assert kwargs["offset"] == 0.7
 
-    def test_falls_back_to_the_state_when_there_is_no_own_reading(self):
-        assert _cycle(_Twin(None)) == 64.3
-        assert _cycle(_Twin(...)) == 64.3
+    def test_falls_back_to_the_state_before_the_first_cycle(self):
+        assert _cycle(_Twin(None))["indoor_temp"] == 64.3
+        assert _cycle(_Twin(...))["indoor_temp"] == 64.3
 
 
 # ── Recorder series: what the backfills are built from ─────────────
 
 
 class _Dashboard(DashboardMixin):
-    def __init__(self, own=(), offset=None, weighted=False):
+    def __init__(self, rooms=(), live_offset=None):
         self.hass = SimpleNamespace(config=SimpleNamespace(units=SimpleNamespace(temperature_unit="°F")))
-        self.entry = SimpleNamespace(entry_id="abc") if weighted else None
+        self.entry = None
         self.climate_entity_id = CLIMATE
-        self.sensor_hub = SimpleNamespace(_outdoor_temp_entities=[], _thermostat_temp_entities=set(own))
-        self.indoor_signal = IndoorSignal(offset=offset)
+        self.sensor_hub = SimpleNamespace(
+            _outdoor_temp_entities=[], _indoor_temp_entities=list(rooms), thermostat_sensor_ids=frozenset()
+        )
+        self.indoor_signal = IndoorSignal()
+        if live_offset is not None:
+            self.indoor_signal.profile.slots = [live_offset] * 24
+            self.indoor_signal.profile.counts = [100] * 24
 
 
 def _rows(entity_values, hours=6):
@@ -104,45 +115,46 @@ def _series(monkeypatch, dashboard, states):
 
 
 class TestRecorderSeries:
-    def test_thermostat_series_is_the_rounded_attribute_without_an_own_sensor(self, monkeypatch):
+    def test_without_rooms_the_house_is_the_thermostat(self, monkeypatch):
         series = _series(monkeypatch, _Dashboard(), _rows({CLIMATE: _climate}))
         assert series["thermostat_indoor"][-1] == 64.0
+        assert series["house"][-1] == 64.0
+        assert series["offset"][-1] is None
+        assert series["indoor"][-1] == 64.0
 
-    def test_thermostat_series_uses_its_own_sensor_when_it_has_one(self, monkeypatch):
-        states = _rows({CLIMATE: _climate, OWN: lambda step: ("63.72", {"unit_of_measurement": "°F"})})
-        series = _series(monkeypatch, _Dashboard(own=[OWN]), states)
-        assert series["thermostat_indoor"][-1] == 63.72
-        assert series["indoor"][-1] == 63.72  # no weighted history: the thermostat's stands in
+    def test_rooms_make_the_house_and_the_offset(self, monkeypatch):
+        states = _rows(
+            {
+                CLIMATE: _climate,
+                ROOM_A: lambda step: ("63.0", {"unit_of_measurement": "°F"}),
+                ROOM_B: lambda step: ("62.0", {"unit_of_measurement": "°F"}),
+            }
+        )
+        series = _series(monkeypatch, _Dashboard(rooms=[ROOM_A, ROOM_B], live_offset=1.2), states)
+        assert series["house"][-1] == 62.5
+        assert series["offset"][-1] == 1.5  # 64 at the thermostat, 62.5 in the house
+        # The panel's line: H on the thermostat's scale, with the offsets known live.
+        assert series["indoor"][-1] == 62.5 + 1.2
 
-    def test_a_nearly_empty_own_sensor_is_not_used(self, monkeypatch):
-        states = _rows({CLIMATE: _climate})
-        states[OWN] = _rows({OWN: lambda step: ("63.72", {"unit_of_measurement": "°F"})}, hours=1)[OWN][:3]
-        series = _series(monkeypatch, _Dashboard(own=[OWN]), states)
-        assert series["thermostat_indoor"][-1] == 64.0
-
-    def test_weighted_history_is_put_on_the_thermostats_scale(self, monkeypatch):
-        registry = types.ModuleType("homeassistant.helpers.entity_registry")
-        registry.async_get = lambda hass: SimpleNamespace(async_get_entity_id=lambda *args: WEIGHTED)
-        helpers = sys.modules.get("homeassistant.helpers") or types.ModuleType("homeassistant.helpers")
-        monkeypatch.setitem(sys.modules, "homeassistant.helpers", helpers)
-        monkeypatch.setitem(sys.modules, "homeassistant.helpers.entity_registry", registry)
-        monkeypatch.setattr(helpers, "entity_registry", registry, raising=False)
-
-        states = _rows({CLIMATE: _climate, WEIGHTED: lambda step: ("63.4", {})})
-        series = _series(monkeypatch, _Dashboard(offset=0.6, weighted=True), states)
-        assert series["indoor"][-1] == 64.0  # 63.4 average + 0.6 offset
-        assert series["thermostat_indoor"][-1] == 64.0  # untouched
-
-        plain = _series(monkeypatch, _Dashboard(offset=None, weighted=True), states)
-        assert plain["indoor"][-1] == 63.4
+    def test_an_unavailable_room_drops_out(self, monkeypatch):
+        states = _rows(
+            {
+                CLIMATE: _climate,
+                ROOM_A: lambda step: ("63.0", {"unit_of_measurement": "°F"}),
+                ROOM_B: lambda step: ("62.0", {}) if step < 36 else ("unavailable", {}),
+            }
+        )
+        series = _series(monkeypatch, _Dashboard(rooms=[ROOM_A, ROOM_B]), states)
+        # B's remembered bias keeps the house where it was when B left.
+        assert series["house"][-1] == 62.5
 
 
 class TestTwinBackfillSource:
-    def test_twin_history_replay_reads_the_thermostat_series(self):
+    def test_twin_history_replay_reads_the_house_series(self):
         source = (ROOT / "learning" / "twin_ledger.py").read_text()
         replay = source[source.index("def replay_twin_history(") :]
-        assert 'series["thermostat_indoor"][i]' in replay
-        assert 'series["indoor"]' not in replay
+        assert 'series["house"][i]' in replay
+        assert "offset=offsets[i]" in replay
 
 
 # ── Panel and sensor text ──────────────────────────────────────────
@@ -185,17 +197,18 @@ class TestFanAndReadoutWiring:
     def _cycle(self):
         return (ROOT / "coordinator.py").read_text()
 
-    def test_the_cycle_tells_the_sensor_hub_what_the_system_is_doing(self):
-        assert "effective_thermo_temp, hvac_action=thermo_state.hvac_action" in self._cycle()
-
-    def test_a_fan_disturbed_reading_is_not_evidence_about_the_offset(self):
-        assert "if effective_thermo_temp is not None and not fan_hold.active else None" in self._cycle()
-
-    def test_fan_steps_are_not_learned_as_rates(self):
+    def test_the_cycle_builds_h_from_the_rooms_with_what_the_system_is_doing(self):
         source = self._cycle()
-        reset = source[source.index("self.indoor_signal.composition_changed") :]
+        step = source[source.index("step = self.indoor_signal.step(") :]
+        step = step[: step.index(")\n")]
+        assert "self.sensor_hub.room_readings()" in step
+        assert "thermo_state.hvac_action" in step
+        assert "thermostat_sensors=self.sensor_hub.thermostat_sensor_ids" in step
+
+    def test_flagged_steps_are_not_learned_as_rates(self):
+        source = self._cycle()
+        reset = source[source.index("if step.skip_learning:") :]
         reset = reset[: reset.index("thermo_state = self._in_model_terms(thermo_state)")]
-        assert "fan_hold.released" in reset and "fan_hold.unsettled" in reset
         assert "self.profiler._previous_indoor_temp = None" in reset
 
     def test_the_reality_check_is_scored_in_the_models_temperature(self):
@@ -208,17 +221,23 @@ class TestFanAndReadoutWiring:
         assert "apparent_temp=self._model_apparent_temp" in source
         assert "apparent_temp=self._current_apparent_temp" not in source
 
+    def test_simulators_use_the_offset(self):
+        source = self._cycle()
+        assert "ThermalSimulator(self.model, offset=self._thermostat_offset_at)" in source
+        twin = (ROOT / "coordinator_twin.py").read_text()
+        assert "ThermalSimulator(model, offset=offset)" in twin
+
 
 class TestFirstPlanStartsFromTheHouse:
     def _source(self):
         return (ROOT / "coordinator.py").read_text()
 
-    def test_no_model_temperature_yet_means_an_estimate_not_the_raw_reading(self):
+    def test_no_model_temperature_yet_means_a_peek_not_the_raw_reading(self):
         source = self._source()
         body = source[source.index("def _in_model_terms(self, state):") :]
-        body = body[: body.index("def _mark_thermostat_temp_entities")]
-        assert "self.sensor_hub.model_indoor_estimate(state.indoor_temp, self.indoor_signal.offset)" in body
-        assert body.index("if model_indoor is None:") < body.index("model_indoor_estimate")
+        body = body[: body.index("def _thermostat_offset_sample")]
+        assert "learn=False" in body
+        assert body.index("if model_indoor is None:") < body.index("self.indoor_signal.step(")
 
     def test_the_plan_run_reads_the_thermostat_in_model_terms(self):
         source = self._source()
@@ -228,7 +247,7 @@ class TestFirstPlanStartsFromTheHouse:
     def test_recovery_replan_waits_for_this_cycles_reading(self):
         source = self._source()
         flagged = source.index("replan_after_recovery = self._thermostat_was_unavailable")
-        signal = source.index("self._model_indoor_temp = self.indoor_signal.update(")
+        signal = source.index("self._model_indoor_temp = self.indoor_signal.model_temperature(")
         replan = source.index("if replan_after_recovery:")
         assert flagged < signal < replan
         assert "await self._run_strategic_optimization()" in source[replan : replan + 200]

@@ -56,7 +56,8 @@ def _series(days: int, power: float | None):
     n = len(grid)
     return {
         "grid": grid,
-        "thermostat_indoor": [62.0] * n,
+        "house": [62.0] * n,
+        "offset": [0.0] * n,
         "outdoor": [40.0] * n,
         "action": ["heating" if i % 2 == 0 else "idle" for i in range(n)],
         "aux": [False] * n,

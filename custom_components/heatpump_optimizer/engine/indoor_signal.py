@@ -1,95 +1,43 @@
-"""The indoor temperature the model learns from, forecasts and plans against.
+"""The indoor temperature the integration learns from and plans with.
 
 A thermostat reports one spot in the house, and often not even that: an
 Ecobee blends in whichever remote sensor it thinks is occupied, and a
 thermostat by a west window reads the afternoon sun as if the whole house
-felt it. When room sensors are configured, the model follows the average of
-all of them instead.
+felt it. So two quantities are kept apart (H + b):
 
-The thermostat still acts on its own reading, and comfort ranges and
-setpoints are thermostat numbers. So the average is shifted by the long-run
-difference between the thermostat and the average: the signal moves like the
-house, on the thermostat's scale. Day-to-day wobble in that difference (the
-sun on the thermostat's wall, a remote sensor taking over at night) is
-averaged away, which is the point.
+* **H, the house.** An equal-weight average of the room sensors. A sensor far
+  from the rest is held out (``ReadingScreen``), and each sensor's usual
+  difference from the house is remembered, so one dropping out or coming back
+  does not move H. It is never weighted by occupancy. Every model learns
+  from H: rates of change do not care what scale they are read on, and a
+  signal that jumps whenever the thermostat changes what it blends would be
+  learned as weather.
+* **b, the thermostat offset.** What the thermostat reads minus H. It follows
+  the comfort-setting schedule through the day (the bedroom sensor at night,
+  the living room by day), so it is kept as a profile by hour of day.
+
+A simulated thermostat runs while H + b(t) is on the wrong side of its
+setpoint, because that is what the real one compares. Comfort ranges and
+setpoints stay thermostat numbers, and so does the "model temperature" shown
+and planned against: H + b(t).
+
+With no room sensors H is the thermostat's own reading and b is 0.
+
+The live cycle, the history replay, the recorder backfills and the Beestat
+import all go through ``IndoorSignal.step``, so they never mix signals.
 
 No Home Assistant imports: this is pure arithmetic, tested on its own.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
-# The offset is a running mean over this many cycles: one day at the
-# five-minute update interval, so one day's swing cannot move it far.
-OFFSET_WINDOW_SAMPLES = 288
-
-
-@dataclass
-class IndoorSignal:
-    """Tracks the thermostat-to-house offset and produces the model's indoor temperature."""
-
-    offset: float | None = None
-    samples: int = 0
-    composition: str | None = None
-    composition_changed: bool = False
-
-    def update(
-        self,
-        thermostat_temp: float | None,
-        house_temp: float | None,
-        *,
-        includes_rooms: bool,
-        composition: str | None = None,
-    ) -> float | None:
-        """Return the model's indoor temperature for this cycle.
-
-        ``thermostat_temp`` is the thermostat's own reading. ``house_temp`` is
-        the unsmoothed average of every configured indoor sensor (the
-        thermostat among them), ``includes_rooms`` says whether anything
-        other than the thermostat is in it, and ``composition`` names what
-        went into it, so a sensor joining or leaving can be noticed.
-        """
-        if house_temp is None or not includes_rooms:
-            # No room sensors answering: the thermostat is all there is.
-            value = thermostat_temp if thermostat_temp is not None else house_temp
-            composition = "thermostat"
-        else:
-            if thermostat_temp is not None:
-                difference = thermostat_temp - house_temp
-                self.samples += 1
-                if self.offset is None:
-                    self.offset = difference
-                else:
-                    weight = max(1.0 / self.samples, 1.0 / OFFSET_WINDOW_SAMPLES)
-                    self.offset += weight * (difference - self.offset)
-            value = house_temp + (self.offset or 0.0)
-
-        self.composition_changed = self.composition is not None and composition != self.composition
-        self.composition = composition
-        return value
-
-    def seed(self, offset: float | None) -> None:
-        """Start from an offset measured elsewhere (the history replay), if none is known yet."""
-        if offset is not None and self.offset is None:
-            self.offset = float(offset)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"offset": self.offset, "samples": self.samples}
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> IndoorSignal:
-        data = data or {}
-        offset = data.get("offset")
-        try:
-            offset = None if offset is None else float(offset)
-            samples = int(data.get("samples") or 0)
-        except (TypeError, ValueError):
-            offset, samples = None, 0
-        return cls(offset=offset, samples=max(samples, 0))
-
+# ── Screening one cycle of room readings ──────────────────────────────
 
 # A reading further than this from the median of all readings is left out
 # of the average. Rooms in one house routinely sit 3-5 F apart; a sensor that is
@@ -111,11 +59,10 @@ def _median(values: list[float]) -> float:
 
 
 class ReadingScreen:
-    """Keeps a misbehaving sensor out of the whole-house average.
+    """Keeps a misbehaving sensor out of the house average.
 
-    Called once per cycle with every reading that would go into the average.
-    Needs at least three readings to judge one against the rest; with fewer
-    it passes them through.
+    Called once per cycle with every room reading. Needs at least three
+    readings to judge one against the rest; with fewer it passes them through.
     """
 
     def __init__(self) -> None:
@@ -136,7 +83,7 @@ class ReadingScreen:
                     self._held_out[key] -= 1
                     if self._held_out[key] <= 0:
                         del self._held_out[key]
-        kept = {k: v for k, v in readings.items() if k not in self._held_out} or dict(readings)
+        kept = self.peek(readings)
 
         moved_alone = False
         changes = [value - self._previous[key] for key, value in kept.items() if key in self._previous]
@@ -147,83 +94,292 @@ class ReadingScreen:
         self._previous = dict(readings)
         return kept, moved_alone
 
-
-# After the fan stops, the thermostat's reading takes about this long to come
-# back to what it shows in still air.
-FAN_SETTLE_MINUTES = 30
-# How much each still-air cycle moves the remembered gap between the
-# thermostat and the rooms: about the last twenty minutes at five-minute cycles.
-GAP_WEIGHT = 0.25
-# Actions with nothing running. Only these say what the thermostat reads in
-# still air.
-STILL_ACTIONS = (None, "idle", "off")
+    def peek(self, readings: dict[str, float]) -> dict[str, float]:
+        """The readings that would count, without judging this cycle."""
+        return {k: v for k, v in readings.items() if k not in self._held_out} or dict(readings)
 
 
-class FanHold:
-    """Stands in for the thermostat's reading while only the fan is running.
+# ── H: the house temperature ──────────────────────────────────────────
 
-    With the blower on and no heating or cooling, the air at the thermostat
-    is swapped for air from the rest of the house and its reading moves
-    toward the rooms. In the house this was written for it fell about 1.4 F
-    an hour through fan-only runs while the rooms drifted as they always do,
-    and came back over the half hour after the fan stopped. None of that is
-    the house changing temperature.
+# How fast a sensor's remembered difference from the house follows it: about a
+# day at five-minute cycles. Only used while that sensor is away.
+BIAS_WEIGHT = 1.0 / 288.0
+# The thermostat's key when it votes in the screen.
+_REFERENCE = "__thermostat__"
 
-    So while the fan runs alone, and until it has settled afterwards, the
-    thermostat is taken to sit where it last sat relative to the rooms with
-    the air still. With no room sensors there is nothing to stand in with:
-    the reading passes through and ``active`` says not to learn from it.
+
+class HouseTemperature:
+    """The equal-weight average of the room sensors, steady as sensors come and go.
+
+    Each sensor's usual difference from the house (its bias) is remembered.
+    H is the mean of ``reading - bias`` over the sensors answering, so when
+    every sensor answers it is their plain mean, and when one is missing (or
+    held out, or set aside while the fan runs) the others still say where the
+    house is. A sensor seen for the first time takes its bias from the
+    others, so it joins without a step.
     """
 
     def __init__(self) -> None:
-        self._gap: float | None = None  # thermostat minus rooms, in still air
+        self.screen = ReadingScreen()
+        self.bias: dict[str, float] = {}
+
+    def update(
+        self,
+        readings: dict[str, float],
+        *,
+        reference: float | None = None,
+        learn: bool = True,
+    ) -> tuple[float | None, bool, tuple[str, ...]]:
+        """Return ``(H, moved_alone, sensors used)`` for this cycle's readings.
+
+        ``reference`` (the thermostat's reading) votes in the screen without
+        being averaged, so two room sensors can still be judged against a
+        third reading. With ``learn`` False nothing is remembered.
+        """
+        if not readings:
+            return None, False, ()
+        judged = dict(readings)
+        if reference is not None:
+            judged[_REFERENCE] = reference
+        if learn:
+            kept, moved_alone = self.screen.screen(judged)
+        else:
+            kept, moved_alone = self.screen.peek(judged), False
+        kept.pop(_REFERENCE, None)
+        kept = kept or dict(readings)
+        known = {k: v for k, v in kept.items() if k in self.bias}
+        if known:
+            value = sum(v - self.bias[k] for k, v in known.items()) / len(known)
+        else:
+            value = sum(kept.values()) / len(kept)
+        if learn:
+            for key, reading in kept.items():
+                gap = reading - value
+                previous = self.bias.get(key)
+                self.bias[key] = gap if previous is None else previous + BIAS_WEIGHT * (gap - previous)
+        return value, moved_alone, tuple(sorted(kept))
+
+
+# ── Fan-only running ──────────────────────────────────────────────────
+
+# After the fan stops, a sensor at the thermostat takes about this long to
+# come back to what it shows in still air.
+FAN_SETTLE_MINUTES = 30
+# Actions with nothing running.
+STILL_ACTIONS = (None, "idle", "off")
+
+
+class FanState:
+    """Whether only the fan is running, or has just stopped.
+
+    With the blower on and no heating or cooling, the air at the thermostat is
+    swapped for air from the rest of the house, so anything mounted there
+    reads toward the rooms. In the house this was written for the thermostat
+    fell about 1.4 F an hour through fan-only runs while the rooms drifted as
+    they always do, and came back over the half hour after the fan stopped.
+    """
+
+    def __init__(self) -> None:
         self._settle_until: datetime | None = None
-        self.active = False  # fan-only now, or settling after it
-        self.held = False  # the reading returned this cycle is a stand-in
-        self.released = False  # first cycle back on the real reading
+        self.active = False
 
     def track(self, hvac_action: str | None, now: datetime) -> None:
-        """Note what the system is doing this cycle, without a reading to judge."""
         if hvac_action == "fan":
             self._settle_until = now + timedelta(minutes=FAN_SETTLE_MINUTES)
         elif hvac_action not in STILL_ACTIONS:
-            # Heating or cooling: the reading the model has always learned
-            # those from, so the hold ends at once.
+            # Heating or cooling moves the air too, but those are the readings
+            # the model has always learned from.
             self._settle_until = None
         elif self._settle_until is not None and now >= self._settle_until:
             self._settle_until = None
         self.active = self._settle_until is not None
 
-    def reading(
-        self,
-        thermostat_temp: float | None,
-        rooms_temp: float | None,
-        hvac_action: str | None,
-        now: datetime,
-    ) -> float | None:
-        """The thermostat's reading to average this cycle.
 
-        ``rooms_temp`` is the mean of the room sensors, None without any.
-        A thermostat reading of None (the caller left it out) stays None.
-        """
-        was_held = self.held
-        self.track(hvac_action, now)
-        self.held = False
-        value = thermostat_temp
-        if thermostat_temp is not None:
-            if self.active:
-                if self._gap is not None and rooms_temp is not None:
-                    self.held = True
-                    value = rooms_temp + self._gap
-            elif rooms_temp is None:
-                self._gap = None
-            elif hvac_action in STILL_ACTIONS:
-                gap = thermostat_temp - rooms_temp
-                self._gap = gap if self._gap is None else self._gap + GAP_WEIGHT * (gap - self._gap)
-        self.released = was_held and not self.held
-        return value
+# ── b: the thermostat offset, by hour of day ──────────────────────────
+
+# Each hour's offset is a running mean over about two weeks of that hour.
+SLOT_WINDOW = 12 * 14
+
+
+class OffsetProfile:
+    """What the thermostat reads minus the house, for each local hour.
+
+    ``at`` interpolates between hour centres, so the offset changes smoothly
+    across a comfort-setting change instead of in an hourly step. An hour with
+    no samples yet uses the mean of the others; with none at all it is 0.
+    """
+
+    def __init__(self, tz: tzinfo | None = None) -> None:
+        self.tz = tz or UTC
+        self.slots: list[float | None] = [None] * 24
+        self.counts: list[int] = [0] * 24
+
+    def record(self, sample: float, when: datetime) -> None:
+        hour = when.astimezone(self.tz).hour
+        self.counts[hour] += 1
+        previous = self.slots[hour]
+        if previous is None:
+            self.slots[hour] = sample
+        else:
+            weight = max(1.0 / self.counts[hour], 1.0 / SLOT_WINDOW)
+            self.slots[hour] = previous + weight * (sample - previous)
 
     @property
-    def unsettled(self) -> bool:
-        """The thermostat's reading is disturbed by the fan and nothing stands in for it."""
-        return self.active and not self.held
+    def mean(self) -> float | None:
+        known = [v for v in self.slots if v is not None]
+        return sum(known) / len(known) if known else None
+
+    @property
+    def empty(self) -> bool:
+        return all(v is None for v in self.slots)
+
+    def at(self, when: datetime) -> float:
+        mean = self.mean
+        if mean is None:
+            return 0.0
+        local = when.astimezone(self.tz)
+        position = local.hour + local.minute / 60.0 - 0.5
+        lower = math.floor(position)
+        frac = position - lower
+        first = self.slots[lower % 24]
+        second = self.slots[(lower + 1) % 24]
+        first = mean if first is None else first
+        second = mean if second is None else second
+        return first + frac * (second - first)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"slots": [None if v is None else round(v, 4) for v in self.slots], "counts": list(self.counts)}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None, tz: tzinfo | None = None) -> OffsetProfile:
+        profile = cls(tz)
+        data = data or {}
+        slots = data.get("slots") or []
+        counts = data.get("counts") or []
+        if len(slots) == 24:
+            try:
+                profile.slots = [None if v is None else float(v) for v in slots]
+                profile.counts = [max(int(c), 0) for c in counts] if len(counts) == 24 else [0] * 24
+            except (TypeError, ValueError):
+                profile.slots, profile.counts = [None] * 24, [0] * 24
+        return profile
+
+
+# ── One cycle ─────────────────────────────────────────────────────────
+
+
+@dataclass
+class IndoorStep:
+    """What one cycle's readings say about the house."""
+
+    house: float | None  # H; the thermostat's reading when there are no room sensors
+    offset: float | None  # this cycle's thermostat-minus-house sample, when it is a clean one
+    includes_rooms: bool
+    skip_learning: bool  # the change since last cycle is not the house changing temperature
+    composition: str  # which sensors made H
+
+
+def _zone(name: str | None) -> tzinfo:
+    if not name:
+        return UTC
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError):
+        return UTC
+
+
+class IndoorSignal:
+    """H and b for one house: the one place every path builds them."""
+
+    def __init__(self, time_zone: str | None = None) -> None:
+        self.time_zone = time_zone or "UTC"
+        self.house = HouseTemperature()
+        self.fan = FanState()
+        self.profile = OffsetProfile(_zone(self.time_zone))
+        self.composition: str | None = None
+        self.last: IndoorStep | None = None
+
+    def step(
+        self,
+        rooms: dict[str, float],
+        thermostat: float | None,
+        hvac_action: str | None,
+        now: datetime,
+        *,
+        thermostat_sensors: frozenset[str] | set[str] = frozenset(),
+        learn: bool = True,
+    ) -> IndoorStep:
+        """Build this cycle's H from the room readings and the thermostat's.
+
+        ``rooms`` maps each answering room sensor to its °F reading.
+        ``thermostat_sensors`` names the ones mounted on the thermostat, which
+        are set aside while the fan runs. With ``learn`` False nothing is
+        remembered (a peek for a plan made between cycles).
+        """
+        if learn:
+            self.fan.track(hvac_action, now)
+        fan = self.fan.active
+        if fan and thermostat_sensors:
+            rooms = {k: v for k, v in rooms.items() if k not in thermostat_sensors}
+        house, moved_alone, used = self.house.update(rooms, reference=None if fan else thermostat, learn=learn)
+        if house is None:
+            # The thermostat is all there is. While the fan pulls its reading
+            # toward the rooms there is nothing to stand in with, so those
+            # cycles are not learned from.
+            step = IndoorStep(thermostat, None, False, fan, "thermostat")
+        else:
+            sample = thermostat - house if thermostat is not None and not fan else None
+            if learn and sample is not None:
+                self.profile.record(sample, now)
+            step = IndoorStep(house, sample, True, moved_alone, ",".join(used))
+        if learn:
+            if self.composition is not None and step.composition != self.composition:
+                step.skip_learning = True
+            self.composition = step.composition
+            self.last = step
+        return step
+
+    def offset_at(self, when: datetime) -> float:
+        """b at ``when``: what the thermostat is expected to read above the house."""
+        return self.profile.at(when)
+
+    def model_temperature(self, step: IndoorStep | None, when: datetime) -> float | None:
+        """H + b: the house on the thermostat's scale."""
+        if step is None or step.house is None:
+            return None
+        return step.house + self.offset_at(when) if step.includes_rooms else step.house
+
+    def seed(self, other: IndoorSignal | None) -> None:
+        """Start from what the history replay measured, where nothing is known yet."""
+        if other is None:
+            return
+        if self.profile.empty and not other.profile.empty:
+            self.profile.slots = list(other.profile.slots)
+            # A handful of samples, so live readings take over quickly.
+            self.profile.counts = [min(c, 12) for c in other.profile.counts]
+        if not self.house.bias:
+            self.house.bias = dict(other.house.bias)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "bias": {k: round(v, 4) for k, v in self.house.bias.items()},
+            "profile": self.profile.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None, time_zone: str | None = None) -> IndoorSignal:
+        signal = cls(time_zone)
+        data = data or {}
+        signal.profile = OffsetProfile.from_dict(data.get("profile"), _zone(signal.time_zone))
+        bias = data.get("bias")
+        if isinstance(bias, dict):
+            try:
+                signal.house.bias = {str(k): float(v) for k, v in bias.items()}
+            except (TypeError, ValueError):
+                signal.house.bias = {}
+        # Before H + b the offset was one running mean: start every hour there.
+        old = data.get("offset")
+        if signal.profile.empty and isinstance(old, (int, float)):
+            signal.profile.slots = [float(old)] * 24
+            signal.profile.counts = [1] * 24
+        return signal

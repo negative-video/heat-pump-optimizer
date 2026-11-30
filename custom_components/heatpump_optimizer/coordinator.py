@@ -47,10 +47,6 @@ from .const import (
     ACTIVATION_TIER_LEARNING,
     AGGRESSIVENESS_AGGRESSIVE,
     AGGRESSIVENESS_CONSERVATIVE,
-    BLEND_MODE_MEDIAN,
-    BLEND_MODE_NONE,
-    BLEND_MODE_OCCUPANCY,
-    BLEND_MODE_SCHEDULE,
     CONF_AREA_SENSOR_CONFIG,
     CONF_ARRIVAL_SLEEP_CUTOFF,
     CONF_ATTIC_TEMP_ENTITY,
@@ -59,10 +55,6 @@ from .const import (
     CONF_AUX_HEAT_TYPE,
     CONF_AUXILIARY_APPLIANCES,
     CONF_BAROMETRIC_PRESSURE_ENTITY,
-    CONF_BLEND_MITIGATION_MODE,
-    CONF_BLEND_OUTLIER_THRESHOLD_F,
-    CONF_BLEND_SCHEDULE_END,
-    CONF_BLEND_SCHEDULE_START,
     CONF_CALENDAR_AWAY_KEYWORDS,
     CONF_CALENDAR_DEFAULT_MODE,
     CONF_CALENDAR_ENTITIES,
@@ -109,15 +101,11 @@ from .const import (
     CONF_SOLAR_IRRADIANCE_ENTITY,
     CONF_SOLAR_PRODUCTION_ENTITY,
     CONF_SUN_ENTITY,
-    CONF_THERMOSTAT_OCCUPANCY_ENTITY,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
     CONF_UV_INDEX_ENTITY,
     CONF_WIND_SPEED_ENTITY,
     DEFAULT_ARRIVAL_SLEEP_CUTOFF,
-    DEFAULT_BLEND_OUTLIER_THRESHOLD_F,
-    DEFAULT_BLEND_SCHEDULE_END,
-    DEFAULT_BLEND_SCHEDULE_START,
     DEFAULT_CALENDAR_AWAY_KEYWORDS,
     DEFAULT_CALENDAR_DEFAULT_MODE,
     DEFAULT_CALENDAR_HOME_KEYWORDS,
@@ -338,34 +326,6 @@ class HeatPumpOptimizerCoordinator(
         else:
             self._power_default_watts = float(DEFAULT_HVAC_POWER_WATTS)
 
-        # Thermostat satellite blend mitigation config
-        self._blend_mode: str = opts.get(CONF_BLEND_MITIGATION_MODE, BLEND_MODE_NONE)
-        self._thermostat_occ_entity: str | None = opts.get(CONF_THERMOSTAT_OCCUPANCY_ENTITY) or None
-        self._blend_outlier_threshold_f: float = float(
-            opts.get(CONF_BLEND_OUTLIER_THRESHOLD_F, DEFAULT_BLEND_OUTLIER_THRESHOLD_F)
-        )
-
-        # Parse schedule start/end as datetime.time objects
-        def _parse_time(s: str, default: str) -> dt_time:
-            try:
-                h, m = (s or default).split(":")
-                return dt_time(int(h), int(m))
-            except (ValueError, AttributeError):
-                h, m = default.split(":")
-                return dt_time(int(h), int(m))
-
-        self._blend_schedule_start: dt_time = _parse_time(
-            opts.get(CONF_BLEND_SCHEDULE_START, DEFAULT_BLEND_SCHEDULE_START),
-            DEFAULT_BLEND_SCHEDULE_START,
-        )
-        self._blend_schedule_end: dt_time = _parse_time(
-            opts.get(CONF_BLEND_SCHEDULE_END, DEFAULT_BLEND_SCHEDULE_END),
-            DEFAULT_BLEND_SCHEDULE_END,
-        )
-        # Runtime blend detection state (updated each cycle)
-        self._thermostat_blend_suspected: bool = False
-        self._last_indoor_noise_scale: float = 1.0
-
         # SensorHub — centralized sensor reads with fallback chains
         self.sensor_hub = SensorHub(
             hass,
@@ -393,8 +353,6 @@ class HeatPumpOptimizerCoordinator(
             co2_entity=self._co2_entity_id,
             rate_entity=self._rate_entity_id,
             flat_rate=self._flat_rate,
-            blend_mode=self._blend_mode,
-            blend_outlier_threshold_f=self._blend_outlier_threshold_f,
             humidity_squelch_pairs=self._parse_squelch_pairs(opts.get(CONF_HUMIDITY_SQUELCH_PAIRS, "")),
         )
 
@@ -474,7 +432,10 @@ class HeatPumpOptimizerCoordinator(
                 "recorder history and typically has a usable model within hours"
             )
 
-        self.simulator = ThermalSimulator(self.model)
+        # Simulated thermostats compare H + b(t) with their setpoints
+        # (engine/indoor_signal.py). Looked up per call: the signal object is
+        # replaced when learned state is restored.
+        self.simulator = ThermalSimulator(self.model, offset=self._thermostat_offset_at)
         self.optimizer = ScheduleOptimizer(self.model, self.simulator)
 
         # Aux heat activation learner
@@ -591,11 +552,12 @@ class HeatPumpOptimizerCoordinator(
         self.baseline_capture = BaselineCapture()
         self.counterfactual = CounterfactualSimulator(deadband=self._thermostat_deadband)
 
-        # The indoor temperature the model works in: the whole-house average
-        # on the thermostat's scale (engine/indoor_signal.py).
-        self.indoor_signal = IndoorSignal()
-        self._model_indoor_temp: float | None = None
-        self._thermostat_indoor_temp: float | None = None
+        # H, the house temperature every model learns from, and b, the
+        # thermostat's offset from it (engine/indoor_signal.py).
+        self.indoor_signal = IndoorSignal(getattr(getattr(hass, "config", None), "time_zone", None))
+        self._house_temp: float | None = None  # H
+        self._model_indoor_temp: float | None = None  # H + b(now): the house on the thermostat's scale
+        self._thermostat_indoor_temp: float | None = None  # what the thermostat reads
 
         # Measured, weather-normalized savings (headline) and the A/B trial
         # that can validate them. These deliberately do not depend on the
@@ -870,86 +832,31 @@ class HeatPumpOptimizerCoordinator(
         indoor_humidity_reading = self.sensor_hub.read_weighted_indoor_humidity(thermo_state.humidity)
         self._current_indoor_humidity = indoor_humidity_reading.value if indoor_humidity_reading else None
 
-        # Thermostat satellite blend detection (occupancy/schedule modes).
-        # For median mode, SensorHub handles detection internally during read_indoor_temp.
-        # We run detection before reading so occupancy/schedule modes can exclude
-        # the thermostat by passing thermostat_temp=None to SensorHub.
-        if self._blend_mode != BLEND_MODE_MEDIAN:
-            self._thermostat_blend_suspected = self._detect_thermostat_blend()
-
-        # Compute the effective thermostat temperature for sensor fusion.
-        # When blend is suspected (occupancy or schedule modes), pass None so
-        # SensorHub falls back to indoor entity averaging only (e.g. EP1).
-        effective_thermo_temp = (
-            None
-            if (self._thermostat_blend_suspected and self._blend_mode in (BLEND_MODE_OCCUPANCY, BLEND_MODE_SCHEDULE))
-            else thermo_state.indoor_temp
-        )
-
-        # Read weighted indoor temp (falls back to thermostat if no area manager)
-        indoor_temp_reading = self.sensor_hub.read_weighted_indoor_temp(
-            effective_thermo_temp, hvac_action=thermo_state.hvac_action
-        )
-
-        # For median mode, update the blend flag after SensorHub has run its filter
-        if self._blend_mode == BLEND_MODE_MEDIAN:
-            self._thermostat_blend_suspected = self.sensor_hub.thermostat_blend_suspected
-
+        # The room average for display and the feels-like temperature
+        # (occupancy-weighted when room-aware sensing is set up). The models
+        # do not learn from it.
+        indoor_temp_reading = self.sensor_hub.read_weighted_indoor_temp(thermo_state.indoor_temp)
         effective_indoor_temp = indoor_temp_reading.value if indoor_temp_reading else thermo_state.indoor_temp
         self._effective_indoor_temp = effective_indoor_temp
 
-        # Noise scale for EKF: inflate R_meas only when thermostat is the sole
-        # remaining sensor and blend is suspected (occupancy/schedule modes only).
-        # In median mode the thermostat is simply excluded from the pool, so the
-        # remaining sensor data is clean and no noise inflation is needed.
-        thermostat_is_only_source = (
-            indoor_temp_reading is not None
-            and indoor_temp_reading.sensor_count == 1
-            and "thermostat" in (indoor_temp_reading.source or "")
+        # H + b (engine/indoor_signal.py). H is what every model learns from;
+        # from here on thermo_state carries H + b(now), the house on the
+        # thermostat's scale, which forecasting, planning and scoring use.
+        # With no room sensors both are the thermostat's own reading.
+        self._thermostat_indoor_temp = thermo_state.indoor_temp
+        step = self.indoor_signal.step(
+            self.sensor_hub.room_readings(),
+            thermo_state.indoor_temp,
+            thermo_state.hvac_action,
+            now,
+            thermostat_sensors=self.sensor_hub.thermostat_sensor_ids,
         )
-        self._last_indoor_noise_scale = (
-            4.0
-            if (
-                self._thermostat_blend_suspected
-                and self._blend_mode in (BLEND_MODE_OCCUPANCY, BLEND_MODE_SCHEDULE)
-                and thermostat_is_only_source
-            )
-            else 1.0
-        )
-
-        # Compute cross-sensor spread for diagnostics (always, regardless of mode)
-        self._cross_sensor_spread_f: float = 0.0
-        if thermo_state.indoor_temp is not None and self.sensor_hub._indoor_temp_entities:
-            entity_only_reading = self.sensor_hub.read_indoor_temp(thermostat_temp=None, peek=True)
-            if entity_only_reading is not None:
-                self._cross_sensor_spread_f = abs(thermo_state.indoor_temp - entity_only_reading.value)
-
-        # From here on the cycle works in the model's indoor temperature: the
-        # whole-house average, shifted onto the thermostat's scale. Learning,
-        # forecasting, planning and scoring all read thermo_state.indoor_temp,
-        # so this one substitution moves them together. With no room sensors
-        # it is the thermostat's own reading, as before.
-        self._thermostat_indoor_temp = self.sensor_hub.thermostat_reading(thermo_state.indoor_temp)
-        fan_hold = self.sensor_hub.fan_hold
-        self._model_indoor_temp = self.indoor_signal.update(
-            # A thermostat reading that was kept out of the average as
-            # suspect is not evidence about the offset either, and nor is
-            # one the fan is pulling toward the rooms.
-            self._thermostat_indoor_temp if effective_thermo_temp is not None and not fan_hold.active else None,
-            indoor_temp_reading.raw_value if indoor_temp_reading else None,
-            includes_rooms=bool(indoor_temp_reading and indoor_temp_reading.includes_rooms),
-            composition=indoor_temp_reading.source if indoor_temp_reading else None,
-        )
-        if (
-            self.indoor_signal.composition_changed
-            or (indoor_temp_reading and indoor_temp_reading.moved_alone)
-            or fan_hold.released
-            or fan_hold.unsettled
-        ):
-            # A sensor joined or left the average, or jumped on its own, or
-            # the thermostat's reading is moving with the fan (or has just
-            # come back from a stand-in): that step is not the house
-            # changing temperature and must not be learned as a rate.
+        self._house_temp = step.house
+        self._model_indoor_temp = self.indoor_signal.model_temperature(step, now)
+        if step.skip_learning:
+            # A sensor joined or left, one jumped on its own, or the fan is
+            # moving the thermostat's reading with nothing to stand in:
+            # that step is not the house changing temperature.
             self.profiler._previous_indoor_temp = None
             self.profiler._previous_timestamp = None
         thermo_state = self._in_model_terms(thermo_state)
@@ -991,22 +898,9 @@ class HeatPumpOptimizerCoordinator(
         else:
             ir.async_delete_issue(self.hass, DOMAIN, "outdoor_temp_stale")
 
-        # Indoor sensor divergence (>3°F spread across multiple sensors)
-        if indoor_temp_reading and indoor_temp_reading.sensor_count > 1:
-            if indoor_temp_reading.max_spread > 3.0:
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    "indoor_sensors_diverging",
-                    is_fixable=False,
-                    severity=ir.IssueSeverity.WARNING,
-                    translation_key="indoor_sensors_diverging",
-                    translation_placeholders={
-                        "spread": f"{indoor_temp_reading.max_spread:.1f}",
-                    },
-                )
-            else:
-                ir.async_delete_issue(self.hass, DOMAIN, "indoor_sensors_diverging")
+        # The old "indoor sensors diverging" issue is gone: the house average
+        # screens a stray sensor itself. Clear any left from before.
+        ir.async_delete_issue(self.hass, DOMAIN, "indoor_sensors_diverging")
 
         # Door/window sensor unavailability
         dw_entities = self.sensor_hub._door_window_entities
@@ -1301,15 +1195,19 @@ class HeatPumpOptimizerCoordinator(
         _profiler_attic = self.sensor_hub.read_attic_temp()
         _profiler_sun_elev = self.sensor_hub.read_sun_elevation()
 
+        # The profiler learns from H, the house itself: the thermostat's
+        # offset from it moves when the thermostat changes what it blends,
+        # and that is not the house changing temperature.
+        house_temp = self._house_temp if self._house_temp is not None else thermo_state.indoor_temp
         try:
-            if thermo_state.indoor_temp is not None and outdoor_temp is not None:
+            if house_temp is not None and outdoor_temp is not None:
                 # Seeded from floor area, not estimated. This used to read the
                 # EKF's C_inv state, so the appliance-BTU conversion moved
                 # whenever the filter wandered -- the profiler's own training
                 # data depended on the model the profiler was replacing.
                 c_air = thermal_mass_for(self._home_sqft)
                 self._last_profiler_status = self.profiler.record_observation(
-                    indoor_temp=thermo_state.indoor_temp,
+                    indoor_temp=house_temp,
                     outdoor_temp=outdoor_temp,
                     hvac_action=thermo_state.hvac_action,
                     hvac_mode=thermo_state.hvac_mode,
@@ -1331,7 +1229,7 @@ class HeatPumpOptimizerCoordinator(
                 self._last_profiler_status = "skipped_no_temps"
                 _LOGGER.warning(
                     "Profiler skipped — missing temps: indoor=%s, outdoor=%s",
-                    thermo_state.indoor_temp,
+                    house_temp,
                     outdoor_temp,
                 )
         except Exception:  # noqa: BLE001
@@ -2231,22 +2129,34 @@ class HeatPumpOptimizerCoordinator(
         _LOGGER.info("Model reset complete — learning from scratch with fresh EKF")
 
     def _in_model_terms(self, state):
-        """A thermostat state with its temperature replaced by the model's indoor temperature."""
+        """A thermostat state with its temperature replaced by H + b(now)."""
         if state is None or state.indoor_temp is None:
             return state
         model_indoor = self._model_indoor_temp
         if model_indoor is None:
-            # No update cycle has run yet. Without this the first plan after
-            # a restart started from the thermostat entity's own value, a
-            # whole degree on an Ecobee, and its forecast began up to half a
-            # degree from the house until the next hourly plan.
-            model_indoor = self.sensor_hub.model_indoor_estimate(state.indoor_temp, self.indoor_signal.offset)
+            # No update cycle has run yet (startup, a reload after saving
+            # settings). Without this the first plan started from the
+            # thermostat entity's own value, a whole degree on an Ecobee.
+            now = datetime.now(UTC)
+            peek = self.indoor_signal.step(
+                self.sensor_hub.room_readings(), state.indoor_temp, state.hvac_action, now, learn=False
+            )
+            model_indoor = self.indoor_signal.model_temperature(peek, now)
         if model_indoor is None:
             return state
         return replace(state, indoor_temp=model_indoor)
 
+    def _thermostat_offset_sample(self) -> float | None:
+        """This cycle's thermostat-minus-house reading, None when not a clean one."""
+        step = self.indoor_signal.last
+        return step.offset if step is not None else None
+
+    def _thermostat_offset_at(self, when: datetime) -> float:
+        """b(t) for the simulators: what the thermostat reads above the house."""
+        return self.indoor_signal.offset_at(when)
+
     def _mark_thermostat_temp_entities(self) -> None:
-        """Find indoor sensors that are the thermostat's own, so it counts once."""
+        """Find indoor sensors mounted on the thermostat, which are set aside while the fan runs."""
         try:
             from homeassistant.helpers import entity_registry as er
 
@@ -2763,53 +2673,6 @@ class HeatPumpOptimizerCoordinator(
             actual_delta=predicted_delta + actual_delta,
             timestamp=now,
         )
-
-    # ── Thermostat blend detection ───────────────────────────────────
-
-    def _detect_thermostat_blend(self) -> bool:
-        """Return True when the thermostat is likely blending toward a satellite sensor.
-
-        Three detection strategies based on configured blend_mitigation_mode:
-
-        - occupancy: thermostat area shows no occupancy but people are home elsewhere.
-          Requires CONF_THERMOSTAT_OCCUPANCY_ENTITY (e.g. binary_sensor.my_ecobee_occupancy).
-
-        - schedule: current local time is within the configured suppression window
-          (e.g. 22:00–08:00). Works for regular-schedule households without occupancy sensors.
-
-        - median: detection is handled by SensorHub during read_indoor_temp(); this method
-          just returns the cached SensorHub state.
-
-        - none (default): always returns False (feature disabled).
-        """
-        if self._blend_mode == BLEND_MODE_OCCUPANCY:
-            if not self._thermostat_occ_entity:
-                return False
-            state = self.hass.states.get(self._thermostat_occ_entity)
-            if state is None or state.state in ("unavailable", "unknown"):
-                return False
-            if state.state == "on":
-                return False  # thermostat area is occupied — no blending
-            # Thermostat area unoccupied; if people are home elsewhere, blend is active
-            return self.occupancy.get_people_home_count() > 0
-
-        if self._blend_mode == BLEND_MODE_SCHEDULE:
-            from homeassistant.util import dt as dt_util
-
-            now_time = dt_util.now().time()
-            start = self._blend_schedule_start
-            end = self._blend_schedule_end
-            if start > end:  # overnight window e.g. 22:00–08:00
-                return now_time >= start or now_time < end
-            return start <= now_time < end
-
-        if self._blend_mode == BLEND_MODE_MEDIAN:
-            # SensorHub sets thermostat_blend_suspected during read_indoor_temp()
-            return self.sensor_hub.thermostat_blend_suspected
-
-        return False  # BLEND_MODE_NONE
-
-    # ── Kalman filter feeding ────────────────────────────────────────
 
     def _morning_recovery_config(self) -> MorningRecoveryConfig:
         """Occupant's morning preference, from the sleep-schedule options."""

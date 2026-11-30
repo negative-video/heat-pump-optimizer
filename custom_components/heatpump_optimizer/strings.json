@@ -127,7 +127,6 @@
           "schedule": "Calendar scheduling & pre-conditioning",
           "indoor_sensing": "Indoor sensing",
           "outdoor_sensors": "Outdoor & building sensors",
-          "blend_mitigation": "Thermostat sensor blending",
           "humidity_squelch": "Wet room squelch",
           "appliances": "Auxiliary appliances"
         }
@@ -450,24 +449,6 @@
         "description": "Assign temperature, humidity, and motion sensors to each room. Discovered sensors are pre-filled from your area registry -- adjust as needed. Rooms: {room_details}",
         "data": {}
       },
-      "blend_mitigation": {
-        "title": "Thermostat Sensor Blending",
-        "description": "Some smart thermostats (Ecobee, Nest) invisibly blend their temperature reading toward an occupied satellite sensor. At night this can shift the reported temperature 5-6°F from the actual room reading, corrupting the thermal model. Choose a mitigation strategy below, or leave disabled if you don't use satellite sensors.",
-        "data": {
-          "blend_mitigation_mode": "Mitigation mode",
-          "thermostat_occupancy_entity": "Thermostat occupancy sensor",
-          "blend_schedule_start": "Suppression window start",
-          "blend_schedule_end": "Suppression window end",
-          "blend_outlier_threshold_f": "Outlier threshold (°F)"
-        },
-        "data_description": {
-          "blend_mitigation_mode": "Disabled: no mitigation. Occupancy-Based: excludes thermostat when its area is unoccupied but people are home. Time Schedule: excludes thermostat during a fixed window. Multi-Sensor Median: pools all sensors and excludes outliers.",
-          "thermostat_occupancy_entity": "The binary sensor from your thermostat that reports room occupancy (e.g., Ecobee occupancy). Only used in Occupancy-Based mode.",
-          "blend_schedule_start": "Time to start suppressing the thermostat reading (e.g., 22:00). Only used in Time Schedule mode.",
-          "blend_schedule_end": "Time to stop suppressing the thermostat reading (e.g., 08:00). Only used in Time Schedule mode.",
-          "blend_outlier_threshold_f": "How far a sensor can deviate from the median before being excluded. Lower values are stricter. Only used in Multi-Sensor Median mode."
-        }
-      },
       "humidity_squelch": {
         "title": "Wet Room Squelch",
         "description": "If a temperature sensor is in a bathroom or laundry room, pair it with a co-located humidity sensor. The temperature and humidity sensors will be excluded from indoor averages when humidity spikes (e.g., during showers). Activates at 65% RH, deactivates at 55% RH (hysteresis).",
@@ -611,10 +592,6 @@
     "outdoor_temp_stale": {
       "title": "Outdoor temperature sensor stale",
       "description": "Your outdoor temperature sensor hasn't reported a fresh reading recently. The optimizer is using forecast data as a fallback.\n\nCheck the sensor's battery or connectivity in **Settings → Devices & Services**."
-    },
-    "indoor_sensors_diverging": {
-      "title": "Indoor temperature sensors disagree",
-      "description": "Your indoor temperature sensors disagree by {spread}°F. This may indicate a faulty sensor or a sensor placed near a heat source.\n\nCheck your sensors in **Settings → Devices & Services** and verify their placement."
     },
     "door_window_sensor_unavailable": {
       "title": "Door/window sensor unavailable",

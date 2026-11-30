@@ -28,7 +28,7 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
-from .const import BLEND_MODE_NONE, PHASE_PRECONDITIONING
+from .const import PHASE_PRECONDITIONING
 from .savings_tracker import TIER_LEARNING, TIER_PROJECTED
 
 
@@ -206,13 +206,11 @@ class DataBuilderMixin:
             "current_indoor_temp": thermo_state.indoor_temp if thermo_state else None,
             "weighted_indoor_temp": getattr(self, "_effective_indoor_temp", None),
             "humidity": thermo_state.humidity if thermo_state else None,
-            # Thermostat blend mitigation diagnostics
-            "thermostat_blend_suspected": getattr(self, "_thermostat_blend_suspected", False),
-            "thermostat_blend_mode": self._blend_mode,
-            "cross_sensor_spread_f": getattr(self, "_cross_sensor_spread_f", 0.0),
-            "indoor_thermo_excluded": (
-                getattr(self, "_thermostat_blend_suspected", False) and self._blend_mode != BLEND_MODE_NONE
-            ),
+            # H + b (engine/indoor_signal.py)
+            "house_temp": _round2(getattr(self, "_house_temp", None)),
+            "thermostat_offset_now": _round2(self._thermostat_offset_sample()),
+            "thermostat_offset_expected": _round2(self.indoor_signal.offset_at(datetime.now(UTC))),
+            "thermostat_offset_profile": [_round2(v) for v in self.indoor_signal.profile.slots],
             # Humidity squelch diagnostics
             "humidity_squelch_active": bool(self.sensor_hub.squelched_entities),
             "squelched_entities": self.sensor_hub.squelched_entities,
@@ -267,9 +265,10 @@ class DataBuilderMixin:
             "outdoor_temp_info": _outdoor_info,
             "indoor_temp_info": {
                 **self.sensor_hub.get_indoor_temp_info(getattr(self, "_thermostat_indoor_temp", None)),
+                "house_temperature": _round1(getattr(self, "_house_temp", None)),
                 "model_temperature": _round1(getattr(self, "_model_indoor_temp", None)),
                 "thermostat_temperature": _round1(getattr(self, "_thermostat_indoor_temp", None)),
-                "thermostat_offset": _round2(self.indoor_signal.offset),
+                "thermostat_offset": _round2(self._thermostat_offset_sample()),
             },
             # Savings tracking — suppress unreliable values during learning
             # (tracker still records internally so data is ready when tier upgrades)

@@ -153,6 +153,10 @@ class SimulationPoint:
     hvac_mode: str = "off"  # which side ran this step: "cool", "heat", "off"
     aux_running: bool = False  # electric strip heat staged in
     cumulative_aux_minutes: float = 0.0
+    # The house temperature (H) behind indoor_temp, which is H plus the
+    # thermostat offset at this time (engine/indoor_signal.py). Equal to
+    # indoor_temp when the simulation has no offset.
+    house_temp: float | None = None
 
 
 @dataclass

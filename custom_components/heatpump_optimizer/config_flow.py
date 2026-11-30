@@ -18,10 +18,6 @@ from .const import (
     AGGRESSIVENESS_BALANCED,
     AGGRESSIVENESS_CONSERVATIVE,
     AUX_HEAT_TYPES,
-    BLEND_MODE_MEDIAN,
-    BLEND_MODE_NONE,
-    BLEND_MODE_OCCUPANCY,
-    BLEND_MODE_SCHEDULE,
     CONF_AREA_SENSOR_CONFIG,
     CONF_ARRIVAL_SLEEP_CUTOFF,
     CONF_ATTIC_TEMP_ENTITY,
@@ -31,10 +27,6 @@ from .const import (
     CONF_AUXILIARY_APPLIANCES,
     CONF_AWAY_COMFORT_DELTA,
     CONF_BAROMETRIC_PRESSURE_ENTITY,
-    CONF_BLEND_MITIGATION_MODE,
-    CONF_BLEND_OUTLIER_THRESHOLD_F,
-    CONF_BLEND_SCHEDULE_END,
-    CONF_BLEND_SCHEDULE_START,
     CONF_CALENDAR_AWAY_KEYWORDS,
     CONF_CALENDAR_DEFAULT_MODE,
     CONF_CALENDAR_ENTITIES,
@@ -113,7 +105,6 @@ from .const import (
     CONF_SOLAR_PANEL_EFFICIENCY,
     CONF_SOLAR_PRODUCTION_ENTITY,
     CONF_SUN_ENTITY,
-    CONF_THERMOSTAT_OCCUPANCY_ENTITY,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
     CONF_TWIN_REFERENCE_COOL_F,
@@ -126,9 +117,6 @@ from .const import (
     DEFAULT_ARRIVAL_SLEEP_CUTOFF,
     DEFAULT_AUX_HEAT_TYPE,
     DEFAULT_AWAY_COMFORT_DELTA,
-    DEFAULT_BLEND_OUTLIER_THRESHOLD_F,
-    DEFAULT_BLEND_SCHEDULE_END,
-    DEFAULT_BLEND_SCHEDULE_START,
     DEFAULT_CALENDAR_AWAY_KEYWORDS,
     DEFAULT_CALENDAR_DEFAULT_MODE,
     DEFAULT_CALENDAR_HOME_KEYWORDS,
@@ -663,7 +651,6 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                 "schedule",
                 "indoor_sensing",
                 "outdoor_sensors",
-                "blend_mitigation",
                 "humidity_squelch",
                 "appliances",
             ],
@@ -2303,84 +2290,6 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                     ),
                 }
             ),
-        )
-
-    async def async_step_blend_mitigation(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Configure thermostat satellite sensor blend mitigation.
-
-        Some thermostats (Ecobee, Nest) blend their reported temperature toward
-        an occupied satellite/room sensor. This causes the EKF thermal model to
-        receive artificially warm temperatures at night, corrupting building
-        thermal estimates. Three mitigation strategies are available.
-        """
-        if user_input is not None:
-            user_input = self._strip_empty_strings(user_input)
-            self._options.update(user_input)
-            return self.async_create_entry(title="", data=self._options)
-
-        current_mode = self._options.get(CONF_BLEND_MITIGATION_MODE, BLEND_MODE_NONE)
-
-        schema: dict = {
-            vol.Optional(
-                CONF_BLEND_MITIGATION_MODE,
-                default=current_mode,
-            ): selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=[
-                        selector.SelectOptionDict(
-                            value=BLEND_MODE_NONE,
-                            label="Disabled",
-                        ),
-                        selector.SelectOptionDict(
-                            value=BLEND_MODE_OCCUPANCY,
-                            label="Occupancy-Based (requires thermostat occupancy sensor + ≥1 room sensor)",
-                        ),
-                        selector.SelectOptionDict(
-                            value=BLEND_MODE_SCHEDULE,
-                            label="Time Schedule (suppress thermostat during configured hours)",
-                        ),
-                        selector.SelectOptionDict(
-                            value=BLEND_MODE_MEDIAN,
-                            label="Multi-Sensor Median (requires ≥3 indoor sensors)",
-                        ),
-                    ],
-                ),
-            ),
-            # Occupancy mode — thermostat built-in occupancy sensor
-            vol.Optional(
-                CONF_THERMOSTAT_OCCUPANCY_ENTITY,
-                default=self._options.get(CONF_THERMOSTAT_OCCUPANCY_ENTITY, ""),
-            ): selector.EntitySelector(
-                selector.EntitySelectorConfig(
-                    domain="binary_sensor",
-                ),
-            ),
-            # Schedule mode — suppression window start/end
-            vol.Optional(
-                CONF_BLEND_SCHEDULE_START,
-                default=self._options.get(CONF_BLEND_SCHEDULE_START, DEFAULT_BLEND_SCHEDULE_START),
-            ): selector.TimeSelector(),
-            vol.Optional(
-                CONF_BLEND_SCHEDULE_END,
-                default=self._options.get(CONF_BLEND_SCHEDULE_END, DEFAULT_BLEND_SCHEDULE_END),
-            ): selector.TimeSelector(),
-            # Median mode — outlier threshold
-            vol.Optional(
-                CONF_BLEND_OUTLIER_THRESHOLD_F,
-                default=self._options.get(CONF_BLEND_OUTLIER_THRESHOLD_F, DEFAULT_BLEND_OUTLIER_THRESHOLD_F),
-            ): selector.NumberSelector(
-                selector.NumberSelectorConfig(
-                    min=1.5,
-                    max=6.0,
-                    step=0.5,
-                    unit_of_measurement="°F",
-                ),
-            ),
-        }
-
-        return self.async_show_form(
-            step_id="blend_mitigation",
-            data_schema=vol.Schema(schema),
         )
 
     async def async_step_humidity_squelch(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

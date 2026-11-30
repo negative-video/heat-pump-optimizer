@@ -92,16 +92,16 @@ class TwinMixin:
             cloud = getattr(forecast[0], "cloud_cover", None)
             sun = getattr(forecast[0], "sun_elevation", None)
         mode, heat_sp, cool_sp = plan_row(self._get_current_entry(now))
-        # The twin simulates a thermostat holding a setpoint, and the
-        # thermostat holds its own reading. Its history (the recorder
-        # backfill, an imported export) is that reading too. thermo_state
-        # carries the whole-house signal by now, so the thermostat's own
-        # value is passed here instead; mixing the two would fit the house
-        # model on one signal and grade it on another.
-        own_reading = getattr(self, "_thermostat_indoor_temp", None)
+        # The twin's house model learns from H, like every other model, and
+        # its simulated thermostat compares H + b with the setpoints. The
+        # recorder backfill and an import build the same pair
+        # (engine/indoor_signal.py).
+        house = getattr(self, "_house_temp", None)
+        offset_sample = self._thermostat_offset_sample() if hasattr(self, "_thermostat_offset_sample") else None
         res = self.twin_ledger.record_cycle(
             now,
-            indoor_temp=own_reading if own_reading is not None else getattr(thermo_state, "indoor_temp", None),
+            indoor_temp=house if house is not None else getattr(thermo_state, "indoor_temp", None),
+            offset=offset_sample,
             outdoor_temp=outdoor_temp,
             hvac_mode=getattr(thermo_state, "hvac_mode", None),
             target_temp=getattr(thermo_state, "target_temp", None),
@@ -155,7 +155,8 @@ class TwinMixin:
             return None
         action = getattr(thermo_state, "hvac_action", None)
         running = {"heating": "heat", "cooling": "cool"}.get(action)
-        return ThermalSimulator(model).simulate(
+        offset = getattr(self, "_thermostat_offset_at", None)
+        return ThermalSimulator(model, offset=offset).simulate(
             indoor,
             forecast,
             entries,

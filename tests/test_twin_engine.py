@@ -637,5 +637,5 @@ class TestImportParser:
 
 def test_day_builder_ignores_rows_outside_day():
     b = _DayBuilder(date(2026, 1, 15), UTC)
-    b.add(datetime(2026, 1, 16, 0, 5, tzinfo=UTC), {"Indoor Temperature": "62"})
+    b.add(datetime(2026, 1, 16, 0, 5, tzinfo=UTC), {"Indoor Temperature": "62"}, lambda v: v, None)
     assert b.rows == 0
