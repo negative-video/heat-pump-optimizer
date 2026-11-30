@@ -92,9 +92,16 @@ class TwinMixin:
             cloud = getattr(forecast[0], "cloud_cover", None)
             sun = getattr(forecast[0], "sun_elevation", None)
         mode, heat_sp, cool_sp = plan_row(self._get_current_entry(now))
+        # The twin simulates a thermostat holding a setpoint, and the
+        # thermostat holds its own reading. Its history (the recorder
+        # backfill, an imported export) is that reading too. thermo_state
+        # carries the whole-house signal by now, so the thermostat's own
+        # value is passed here instead; mixing the two would fit the house
+        # model on one signal and grade it on another.
+        own_reading = getattr(self, "_thermostat_indoor_temp", None)
         res = self.twin_ledger.record_cycle(
             now,
-            indoor_temp=getattr(thermo_state, "indoor_temp", None),
+            indoor_temp=own_reading if own_reading is not None else getattr(thermo_state, "indoor_temp", None),
             outdoor_temp=outdoor_temp,
             hvac_mode=getattr(thermo_state, "hvac_mode", None),
             target_temp=getattr(thermo_state, "target_temp", None),

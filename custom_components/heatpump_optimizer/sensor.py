@@ -1572,6 +1572,9 @@ class LearningProgressSensor(OptimizerBaseSensor):
 
         activation_tier = self.coordinator.data.get("activation_tier", "learning")
 
+        if not baseline_only and self.coordinator.data.get("monitor_only"):
+            # Nothing is being optimized: the thermostat runs its own program.
+            return f"Monitor only ({conf_pct}% model confidence)"
         if not baseline_only and tier == "calibrated":
             return "Fully calibrated"
         if not baseline_only:

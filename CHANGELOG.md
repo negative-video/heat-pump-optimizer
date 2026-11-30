@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.2
+
+### Fixed
+
+- **The twin was fitted on one temperature and fed another.** Its history (the recorder backfill and any imported thermostat export) is the thermostat's own reading. Since 0.6.0 each new day was recorded in the whole-house signal instead. The twin simulates a thermostat holding a setpoint, and the thermostat holds its own reading, so new days are recorded in that reading again. Where the thermostat has its own temperature sensor, the recorder backfill now uses it instead of the thermostat entity's rounded value.
+- **A step between the recorded line and the forecast on the Now tab.** The recorded indoor line was the plain average of the indoor sensors; the forecast starts from that average on the thermostat's scale. On the development house the two met 0.6°F apart. The recorded line and the Indoor figure above it are now on the forecast's scale, which is also the scale of the setpoints and the comfort range drawn beside them. The dashboard's history backfill does the same.
+- **"Optimizer active" shown in monitor-only mode.** The Learning Progress sensor, and the banner the dashboard builds from it, said the optimizer was active while it was only watching. The sensor now reads "Monitor only" with the model's confidence, and the banner is not shown.
+
 ## 0.7.1
 
 ### Fixed

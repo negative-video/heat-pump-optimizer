@@ -84,7 +84,7 @@ The forecast describes what the house will do, so it follows whoever is setting 
 
 This example has 21 months behind it because past thermostat history was imported. A new install starts with the days it has seen. If you have a [Beestat](https://beestat.io/) export, the [`import_thermostat_history`](docs/services.md#heatpump_optimizerimport_thermostat_history) service loads earlier seasons.
 
-**Twin**: a model fitted to your house replays each day twice, once with your real schedule and once holding a fixed reference temperature, to estimate what your schedule saves and what one degree costs. It grades its own accuracy and shows no figures until it has about a month of data. This tab is the newest part and is still being validated.
+**Twin**: a model fitted to your house replays each day twice, once with your real schedule and once holding a fixed reference temperature, to estimate what your schedule saves and what one degree costs. It grades its own accuracy and shows no figures until it has about a month of data. The twin simulates your thermostat holding a setpoint, so it works from the thermostat's own reading, not the room-sensor average. This tab is the newest part and is still being validated.
 
 **Overview**: a summary of the above.
 
@@ -94,7 +94,7 @@ The integration also creates about 65 entities for your own dashboards and autom
 
 A thermostat measures one spot. If that spot gets afternoon sun, or the thermostat blends in a remote sensor when a room is occupied, the model learns that as if the whole house did it.
 
-Add indoor temperature sensors during setup, or later under **Configure → Advanced settings → Indoor sensing**, and the model learns from, forecasts and plans against the average of all of them, the thermostat included. The average is kept on the thermostat's scale, so your comfort range and setpoints still mean what they say.
+Add indoor temperature sensors during setup, or later under **Configure → Advanced settings → Indoor sensing**, and the model learns from, forecasts and plans against the average of all of them, the thermostat included. The average is kept on the thermostat's scale, so your comfort range and setpoints still mean what they say, and the Now tab draws its indoor line on that scale too.
 
 On the house this was developed on, two weeks of history gave these forecast errors:
 

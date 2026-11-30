@@ -1924,6 +1924,9 @@ function dvStatStrip(states, hass) {
   const now = Date.now();
 
   const indoor = findEntity(states, "weighted_indoor_temp") || findEntity(states, "apparent_temperature");
+  // The number the forecast starts from and the floor is compared with:
+  // the whole-house average on the thermostat's scale.
+  const indoorNow = dvNum(findEntity(states, "indoor_temp_source")?.attributes?.model_temperature);
   const outdoor = findEntity(states, "outdoor_temp_source");
   const phase = findEntity(states, "current_phase");
   const mae = findEntity(states, "model_accuracy");
@@ -1968,7 +1971,7 @@ function dvStatStrip(states, hass) {
     `<div class="dv-stat"><div class="dv-stat-label">${label}</div><div class="dv-stat-value">${value}</div><div class="dv-stat-sub">${sub || "&nbsp;"}</div></div>`;
 
   return `<section class="card dv-stats">
-    ${cell("Indoor", `${fmt(indoor)}<small>${esc(unit)}</small>`, floorText)}
+    ${cell("Indoor", `${indoorNow == null ? fmt(indoor) : dvFmt(indoorNow, 1)}<small>${esc(unit)}</small>`, floorText)}
     ${cell("Outdoor", `${fmt(outdoor)}<small>${esc(unit)}</small>`, low ? `low ${dvFmt(low.v, 0)}° at ${dvHM(low.t)}` : "")}
     ${cell("Phase", esc(phaseInfo.label), tactical.tactical_state ? `${esc(tactical.tactical_state)}, ${dvSigned(tactical.tactical_correction, 1)}°` : "")}
     ${cell(
@@ -2017,6 +2020,16 @@ function dvFrom(pts, t0) {
   return out;
 }
 
+/**
+ * Degrees to add to the plain sensor average to put it on the thermostat's
+ * scale, which is the scale the forecast, setpoints and comfort range are in.
+ * Zero with no room sensors.
+ */
+function dvIndoorShift(states) {
+  const v = dvNum(findEntity(states, "indoor_temp_source")?.attributes?.thermostat_offset);
+  return v == null ? 0 : v;
+}
+
 function dvTimeline(states, retro, dash, W) {
   const sched = findEntity(states, "schedule");
   const a = (sched && sched.attributes) || {};
@@ -2036,7 +2049,13 @@ function dvTimeline(states, retro, dash, W) {
   const t1 = fc.length ? now + 24 * DV_HOUR : now + DV_HOUR;
 
   const r = retro || {};
-  const indoor = dvSeries(r.indoorW && r.indoorW.length ? r.indoorW : r.indoor).filter((p) => p[0] >= t0);
+  // The recorded line is the plain average; the forecast starts from the
+  // average on the thermostat's scale. Without the shift the two met with
+  // a step at "now" (0.6 F on the development house).
+  const shift = r.indoorW && r.indoorW.length ? dvIndoorShift(states) : 0;
+  const indoor = dvSeries(r.indoorW && r.indoorW.length ? r.indoorW : r.indoor)
+    .filter((p) => p[0] >= t0)
+    .map((p) => [p[0], p[1] + shift]);
   const outdoor = dvSeries(r.outdoor).filter((p) => p[0] >= t0);
   const spRaw = (r.setpoints || []).map((p) => [p.t, cooling ? p.high : p.low]).filter((p) => p[1] != null);
   const plan = (Array.isArray(a.entries) ? a.entries : [])

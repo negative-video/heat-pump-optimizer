@@ -187,9 +187,10 @@ class DashboardMixin:
         """Recorder history on a regular grid, shared by the archive and twin backfills.
 
         Returns ``{"grid": [...], <series>: [...]}`` with every series filled
-        forward onto the grid: ``indoor`` (the panel's weighted temperature
-        when the recorder kept enough of it, else the thermostat's),
-        ``thermostat_indoor``, ``outdoor``, ``action``, ``aux``,
+        forward onto the grid: ``indoor`` (the panel's weighted temperature,
+        put on the thermostat's scale, when the recorder kept enough of it,
+        else the thermostat's), ``thermostat_indoor`` (from the thermostat's
+        own sensor when it has one, which is not rounded), ``outdoor``, ``action``, ``aux``,
         ``heat_setpoint``, ``mode``, ``temperature``, ``target_low``,
         ``target_high`` and ``power`` (None without a power sensor). None when the recorder is unavailable or has no
         thermostat history.
@@ -225,6 +226,12 @@ class DashboardMixin:
         power_id = getattr(self, "_power_entity_id", None)
         if power_id:
             entity_ids.append(power_id)
+        # The thermostat's own temperature sensor, when it has one: the same
+        # reading as the climate entity's, without the rounding.
+        own_ids = sorted(getattr(self.sensor_hub, "_thermostat_temp_entities", None) or [])[:1]
+        own_id = own_ids[0] if own_ids and own_ids[0] not in entity_ids else None
+        if own_id:
+            entity_ids.append(own_id)
 
         end = datetime.now(UTC).replace(second=0, microsecond=0)
         start = end - timedelta(days=days)
@@ -287,10 +294,28 @@ class DashboardMixin:
             for i, (when, value) in enumerate(low)
         ]
         thermostat_indoor = _temps("current_temperature")
+        if own_id:
+            own = [
+                (
+                    when,
+                    _number(
+                        state.state,
+                        str((state.attributes or {}).get("unit_of_measurement", "")).endswith("C"),
+                    ),
+                )
+                for state in states.get(own_id, [])
+                if (when := _stamp(state)) is not None
+            ]
+            if sum(1 for _, value in own if value is not None) >= 12:
+                thermostat_indoor = own
         indoor = thermostat_indoor
         if weighted_id:
+            # The weighted sensor is the plain average of the indoor sensors.
+            # The panel and the forecast use that average on the thermostat's
+            # scale, so the tracked offset is added here as it is live.
+            shift = getattr(getattr(self, "indoor_signal", None), "offset", None) or 0.0
             weighted = [
-                (when, _number(state.state, celsius))
+                (when, None if (value := _number(state.state, celsius)) is None else value + shift)
                 for state in states.get(weighted_id, [])
                 if (when := _stamp(state)) is not None
             ]
