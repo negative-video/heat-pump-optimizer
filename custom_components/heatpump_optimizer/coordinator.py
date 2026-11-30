@@ -854,11 +854,11 @@ class HeatPumpOptimizerCoordinator(
             self._thermostat_unavailable_count = 0
             self._last_good_thermo_state = thermo_state
 
-        # Thermostat recovered from unavailable — force re-optimization
-        if self._thermostat_was_unavailable:
-            _LOGGER.info("Thermostat recovered from unavailable — triggering re-optimization")
-            self._thermostat_was_unavailable = False
-            await self._run_strategic_optimization()
+        # Thermostat recovered from unavailable — force re-optimization, once
+        # this cycle has read the house (below): the plan must start from the
+        # temperature now, not the one from before the thermostat dropped out.
+        replan_after_recovery = self._thermostat_was_unavailable
+        self._thermostat_was_unavailable = False
 
         # Track temperature history for stale sensor detection
         if thermo_state.indoor_temp is not None:
@@ -967,6 +967,10 @@ class HeatPumpOptimizerCoordinator(
             self.profiler._previous_indoor_temp = None
             self.profiler._previous_timestamp = None
         thermo_state = self._in_model_terms(thermo_state)
+
+        if replan_after_recovery:
+            _LOGGER.info("Thermostat recovered from unavailable — triggering re-optimization")
+            await self._run_strategic_optimization()
 
         # Calculate apparent temperature (humidity-adjusted feels-like temp)
         if effective_indoor_temp is not None and self._current_indoor_humidity is not None:
@@ -2247,8 +2251,16 @@ class HeatPumpOptimizerCoordinator(
 
     def _in_model_terms(self, state):
         """A thermostat state with its temperature replaced by the model's indoor temperature."""
+        if state is None or state.indoor_temp is None:
+            return state
         model_indoor = self._model_indoor_temp
-        if model_indoor is None or state is None or state.indoor_temp is None:
+        if model_indoor is None:
+            # No update cycle has run yet. Without this the first plan after
+            # a restart started from the thermostat entity's own value, a
+            # whole degree on an Ecobee, and its forecast began up to half a
+            # degree from the house until the next hourly plan.
+            model_indoor = self.sensor_hub.model_indoor_estimate(state.indoor_temp, self.indoor_signal.offset)
+        if model_indoor is None:
             return state
         return replace(state, indoor_temp=model_indoor)
 

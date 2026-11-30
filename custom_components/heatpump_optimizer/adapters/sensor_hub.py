@@ -728,6 +728,25 @@ class SensorHub:
             return None
         return self._indoor_reading(raw_value, source, sensor_count, includes_rooms, peek, moved_alone)
 
+    def model_indoor_estimate(self, thermostat_temp: float | None, offset: float | None) -> float | None:
+        """The model's indoor temperature from the sensors as they read now.
+
+        For a plan made before the first update cycle has produced one
+        (startup, a reload after saving settings): the average of the
+        indoor sensors plus the stored thermostat ``offset``. With no room
+        sensors, or no offset learned yet, it is the thermostat's own
+        reading at its best resolution, which is what the first cycle will
+        produce too. A peek: smoothing, the sensor screen and the fan hold
+        are left as they are for the cycle.
+        """
+        reading = self.read_indoor_temp(thermostat_temp, peek=True)
+        if reading is None or reading.raw_value is None:
+            return None
+        if reading.includes_rooms and offset is not None:
+            return reading.raw_value + offset
+        own = self._thermostat_reading(thermostat_temp)
+        return own if own is not None else reading.raw_value
+
     def _indoor_reading(
         self,
         raw_value: float,

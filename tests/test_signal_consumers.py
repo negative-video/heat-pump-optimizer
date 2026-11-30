@@ -207,3 +207,28 @@ class TestFanAndReadoutWiring:
         assert "thermo_state.indoor_temp, self._current_indoor_humidity" in source[built : built + 200]
         assert "apparent_temp=self._model_apparent_temp" in source
         assert "apparent_temp=self._current_apparent_temp" not in source
+
+
+class TestFirstPlanStartsFromTheHouse:
+    def _source(self):
+        return (ROOT / "coordinator.py").read_text()
+
+    def test_no_model_temperature_yet_means_an_estimate_not_the_raw_reading(self):
+        source = self._source()
+        body = source[source.index("def _in_model_terms(self, state):") :]
+        body = body[: body.index("def _mark_thermostat_temp_entities")]
+        assert "self.sensor_hub.model_indoor_estimate(state.indoor_temp, self.indoor_signal.offset)" in body
+        assert body.index("if model_indoor is None:") < body.index("model_indoor_estimate")
+
+    def test_the_plan_run_reads_the_thermostat_in_model_terms(self):
+        source = self._source()
+        run = source[source.index("async def _run_strategic_optimization(") :]
+        assert "thermo_state = self._in_model_terms(self.thermostat.read_state())" in run
+
+    def test_recovery_replan_waits_for_this_cycles_reading(self):
+        source = self._source()
+        flagged = source.index("replan_after_recovery = self._thermostat_was_unavailable")
+        signal = source.index("self._model_indoor_temp = self.indoor_signal.update(")
+        replan = source.index("if replan_after_recovery:")
+        assert flagged < signal < replan
+        assert "await self._run_strategic_optimization()" in source[replan : replan + 200]

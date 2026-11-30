@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.4
+
+### Fixed
+
+- **The first forecast after a restart started from the wrong temperature.** A plan made before the first five-minute update had no model temperature to start from and used the thermostat entity's own value, which on an Ecobee is a whole degree. On the development house the forecast began at 64.0°F with the house at 63.5°F, and stayed that far off until the next hourly plan. The same happened after saving a settings change, which reloads the integration. The first plan now starts from the current sensor average plus the stored thermostat offset, or from the thermostat's own sensor where there is no offset yet.
+- **A plan made when the thermostat came back from being unavailable** started from the temperature recorded before it dropped out. It now runs after that cycle has read the house.
+
+### Changed
+
+- **README**: the room sensor notes separate what you can do from what the integration does on its own.
+
 ## 0.7.3
 
 ### Fixed

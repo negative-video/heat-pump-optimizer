@@ -1454,3 +1454,51 @@ class TestFanOnlyThermostatReading:
         r = hub.read_indoor_temp(thermostat_temp=63.0, hvac_action="fan")
         assert r.raw_value == 63.0
         assert hub.fan_hold.unsettled
+
+
+class TestModelIndoorEstimate:
+    """A plan made before the first update cycle starts from the house, not the rounded thermostat value."""
+
+    def _hub(self, states):
+        hub = _make_hub(_make_hass(states), indoor_temp_entities=list(states))
+        hub.set_thermostat_temp_entities({"sensor.t_temp"})
+        return hub
+
+    def _states(self):
+        return {
+            "sensor.t_temp": _make_state(63.5, unit="°F"),
+            "sensor.kitchen": _make_state(62.6, unit="°F"),
+            "sensor.bedroom": _make_state(62.8, unit="°F"),
+        }
+
+    def test_average_plus_the_stored_offset(self):
+        hub = self._hub(self._states())
+        average = (63.5 + 62.6 + 62.8) / 3
+        # The thermostat entity says 64; its own sensor says 63.5.
+        assert hub.model_indoor_estimate(64.0, 0.58) == pytest.approx(average + 0.58)
+
+    def test_before_an_offset_is_learned_it_reads_like_the_thermostat(self):
+        hub = self._hub(self._states())
+        # As the first update cycle will: its own sensor, not the entity's 64.
+        assert hub.model_indoor_estimate(64.0, None) == pytest.approx(63.5)
+
+    def test_rooms_alone_are_used_when_the_thermostat_is_silent(self):
+        hub = _make_hub(_make_hass({"sensor.kitchen": _make_state(62.6, unit="°F")}), indoor_temp_entities=["sensor.kitchen"])
+        assert hub.model_indoor_estimate(None, None) == pytest.approx(62.6)
+
+    def test_thermostat_only_uses_its_own_sensor(self):
+        hub = self._hub({"sensor.t_temp": _make_state(63.5, unit="°F")})
+        # No rooms, so no offset applies: the stored one is ignored.
+        assert hub.model_indoor_estimate(64.0, 0.58) == pytest.approx(63.5)
+
+    def test_no_sensors_at_all_is_the_thermostat_value(self):
+        hub = _make_hub(_make_hass({}))
+        assert hub.model_indoor_estimate(64.0, None) == 64.0
+        assert hub.model_indoor_estimate(None, None) is None
+
+    def test_it_leaves_the_cycle_state_alone(self):
+        hub = self._hub(self._states())
+        hub.model_indoor_estimate(64.0, 0.58)
+        assert hub._ema_indoor_temp is None
+        assert hub._last_indoor_reading is None
+        assert not hub.fan_hold.active and hub._reading_screen._previous == {}

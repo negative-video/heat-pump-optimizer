@@ -104,13 +104,16 @@ On the house this was developed on, two weeks of history gave these forecast err
 | 6 hours | 1.11°F | 0.62°F |
 | 24 hours | 1.22°F | 0.61°F |
 
-Those figures use the heating runtime and weather that actually happened, so they measure the model alone. A few things help:
+Those figures use the heating runtime and weather that actually happened, so they measure the model alone. Two things help:
 
 - Put sensors in rooms that differ: sunny and shaded sides, upstairs and down.
 - Leave out a sensor that sits in moving air or next to equipment. One noisy sensor costs more than it adds.
+
+The average is protected from readings that are not the house changing temperature:
+
 - A sensor that goes quiet is kept for 3 hours; one that reports unavailable is dropped until it returns.
 - A sensor reading more than 6°F from the rest is left out until it has been back in line for an hour, so one that gets moved or covered does not drag the average.
-- While only the fan is running, the thermostat's reading moves toward the rooms without the house changing temperature. It is stood in for until 30 minutes after the fan stops.
+- While only the fan is running, the thermostat's reading moves toward the rooms. It is stood in for until 30 minutes after the fan stops.
 
 With no room sensors the model uses the thermostat's own reading, as before. Details are in the [configuration guide](docs/configuration.md#optional-sensors).
 

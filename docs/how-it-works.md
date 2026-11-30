@@ -30,6 +30,8 @@ The indoor forecast is a simulation of the house under a setpoint schedule. With
 
 The program is read from what the thermostat did. The integration keeps each day's setpoints and reduces the recent days it was not controlling (up to 28, none older than 60 days) to a typical weekday and a typical weekend day in 15-minute slots: the most common mode, and the median setpoint. Two days are enough to start; weekdays and weekends get separate schedules once there are two of each. The setpoint in force now is held until the typical day next moves by half a degree or more, the way a thermostat holds a manual change until its next scheduled period. The thermostat's current mode is kept for the whole forecast.
 
+Every forecast starts from the model's indoor temperature now. Right after a restart or a saved settings change, before the first five-minute update has run, that is the current sensor average plus the stored thermostat offset (the thermostat's own sensor on a new install).
+
 Before there are two days to read a schedule from, the thermostat's current setpoint is held for the whole forecast. The `forecast_basis` attribute of the Optimization Schedule sensor says which one is in use: `thermostat`, `plan`, or in rare cases `passive` (drift only: control is on but the model is still in its learning tier).
 
 ### Performance Profiler
