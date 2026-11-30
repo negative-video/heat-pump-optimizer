@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.0
+
+### Changed
+
+- Rewrote the text throughout: setup and Configure screens, service descriptions, repair notices, the dashboard, the README and the docs. It is shorter and plainer, and how the integration behaves has not changed.
+- Setup and Configure screens use sentence-case titles and shorter labels. Some options and menu entries are renamed: Control behavior (was Optimizer behavior), Calendars & pre-conditioning, Wet room sensors, Appliances. Stored settings are unaffected.
+- Morning warm-up choices are now Warm by a set time, Hold and wait, and Step up when sleep ends.
+- Services are renamed in the UI: Replan now, Pause, Resume, Reset model, Replay history, Export model, Import model. Service IDs are the same, so automations keep working.
+- On the dashboard, Status reads Learning and Overridden (were Getting ready and Standing back), matching the Status sensor.
+- The README screenshots are redrawn with the new text.
+
+### Removed
+
+- The unused "Minimum time between setpoint changes" label. The option was not shown in Configure.
+
+### Fixed
+
+- Docs: the tactical controller's disturbed state starts at a 3°F forecast error, not 2°F. The Meter check baseline sensor has three states, and `reset_model` keeps the thermostat offsets.
+
 ## 0.8.1
 
 ### Fixed

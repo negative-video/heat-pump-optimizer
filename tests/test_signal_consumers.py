@@ -201,16 +201,16 @@ class TestMonitorOnlyStatus:
     def test_panel_banner_only_fires_for_an_active_optimizer(self):
         """The panel's status comes from the coordinator's ``status``, not sensor text.
 
-        Only ``controlling`` says it sets the thermostat; ``watching`` says it never does.
+        Only ``controlling`` says it sets the thermostat; ``watching`` says it does not.
         """
         panel = (ROOT / "frontend" / "panel.js").read_text()
         assert "learning_progress" not in panel
         assert "const st = STATUS[N.status]" in panel
         table = panel[panel.index("const STATUS = {") : panel.index("const BASIS = {")]
         lines = {line.split(":")[0].strip(): line for line in table.splitlines()[1:-1]}
-        assert "never changes your thermostat" in lines["watching"]
-        assert "It sets your thermostat" in lines["controlling"]
-        assert all("It sets your thermostat" not in text for key, text in lines.items() if key != "controlling")
+        assert "The thermostat is not changed" in lines["watching"]
+        assert "Setting the thermostat" in lines["controlling"]
+        assert all("Setting the thermostat" not in text for key, text in lines.items() if key != "controlling")
 
 
 # ── Fan-only running and the accuracy readout ──────────────────────

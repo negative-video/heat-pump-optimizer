@@ -3,39 +3,36 @@
     "step": {
       "user": {
         "title": "Equipment",
-        "description": "Select your thermostat and one or more weather sources. The first weather entity is primary; additional ones serve as fallbacks if the primary is unavailable.",
+        "description": "Choose the thermostat and at least one weather source. The first weather entity is used and the others are fallbacks.",
         "data": {
-          "climate_entity": "Climate entity (thermostat)",
-          "weather_entities": "Weather entities (first = primary, rest = fallback)",
-          "monitor_only": "Monitor only (no thermostat control)"
+          "climate_entity": "Thermostat",
+          "weather_entities": "Weather entities",
+          "monitor_only": "Monitor only"
         },
         "data_description": {
-          "monitor_only": "On by default: the integration learns, forecasts and tracks energy, and never changes your thermostat. Turn it off here to let it set temperatures. Later, use the Control switch on the device page or the panel's Home tab."
+          "monitor_only": "On: the integration learns and forecasts and does not change the thermostat. Off: it sets the thermostat. The Control switch changes this later."
         }
       },
       "thermal_profile": {
-        "title": "Thermal Model",
-        "description": "Choose how to initialize the optimizer's thermal model of your home.",
+        "title": "Thermal model",
+        "description": "How the model of the house starts.",
         "data": {
-          "initialization_mode": "Initialization method"
+          "initialization_mode": "Start from"
         },
         "data_description": {
-          "initialization_mode": "\"Learn automatically\" starts fresh and calibrates from your thermostat history. \"Restore exported model\" loads a previously saved model."
+          "initialization_mode": "Learn automatically replays up to 10 days of thermostat history. Restore exported model loads a model saved with the export_model action."
         }
       },
       "thermal_profile_import": {
-        "title": "Restore Exported Model",
-        "description": "Paste the JSON data from a previously exported model.",
+        "title": "Restore exported model",
+        "description": "Paste the JSON returned by the export_model action.",
         "data": {
-          "model_import_data": "Exported model JSON"
-        },
-        "data_description": {
-          "model_import_data": "Paste the JSON from the export_model service."
+          "model_import_data": "Model JSON"
         }
       },
       "air_sensors": {
-        "title": "Air Sensors",
-        "description": "Optional indoor and outdoor sensors that significantly improve the optimizer's accuracy. Detected sensors are pre-filled -- adjust as needed. You can skip this step and configure sensors later.",
+        "title": "Air sensors",
+        "description": "Optional. Room sensors let the model learn from the whole house. Detected sensors are pre-filled.",
         "data": {
           "indoor_temp_entities": "Indoor temperature sensors",
           "indoor_humidity_entities": "Indoor humidity sensors",
@@ -44,51 +41,50 @@
         }
       },
       "presence_setup": {
-        "title": "Presence Detection",
-        "description": "Optional person or presence entities for home/away detection. When everyone is away, the optimizer widens the comfort range to save more energy.",
+        "title": "Presence",
+        "description": "Optional. People or presence sensors. When everyone is away, the comfort range is widened.",
         "data": {
           "occupancy_entities": "Presence entities"
         }
       },
       "hvac_specs": {
-        "title": "HVAC System Specs",
-        "description": "Optional details about your HVAC system. These improve cold-start accuracy so the optimizer makes better decisions from day one. Skip if unsure — the model will learn these automatically.",
+        "title": "HVAC system",
+        "description": "Optional. Used for the starting model until the house has been measured.",
         "data": {
           "home_sqft": "Home size (sq ft)",
-          "hvac_tonnage": "HVAC tonnage",
-          "aux_heat_type": "Auxiliary heat type",
-          "aux_heat_kw": "Auxiliary heat capacity (kW)"
+          "hvac_tonnage": "Heat pump size (tons)",
+          "aux_heat_type": "Backup heat",
+          "aux_heat_kw": "Strip heat size (kW)"
         },
         "data_description": {
-          "home_sqft": "Approximate conditioned square footage of your home.",
-          "hvac_tonnage": "Rated tonnage of your heat pump or AC unit. Check the model number plate or your installer's paperwork.",
-          "aux_heat_type": "Type of backup/auxiliary heat: electric resistance strips, gas furnace, or none.",
-          "aux_heat_kw": "Rated capacity of your auxiliary heat source in kilowatts. For gas furnaces, enter the electrical equivalent."
+          "home_sqft": "Conditioned floor area.",
+          "hvac_tonnage": "From the outdoor unit's nameplate.",
+          "aux_heat_kw": "For a gas furnace, enter the electrical equivalent."
         }
       },
       "comfort": {
-        "title": "Temperature Boundaries",
-        "description": "The optimizer saves energy by shifting when your HVAC runs.\n\nCOOLING: pre-cool toward the minimum during efficient hours, coast up toward the maximum during expensive hours.\nHEATING: pre-heat toward the maximum during efficient hours, coast down toward the minimum during expensive hours.\n\nA wider range means more savings. Safety limits are absolute guardrails that are never exceeded.",
+        "title": "Temperature boundaries",
+        "description": "The range the integration may set the thermostat within while it is in control. The safety limits are never crossed.",
         "data": {
-          "safety_heat_min": "Safety minimum (heating guardrail)",
-          "safety_cool_max": "Safety maximum (cooling guardrail)",
-          "comfort_cool_min": "Coolest the optimizer will target (cooling)",
-          "comfort_cool_max": "Warmest the optimizer will allow (cooling)",
-          "comfort_heat_min": "Coolest the optimizer will allow (heating)",
-          "comfort_heat_max": "Warmest the optimizer will target (heating)"
+          "safety_heat_min": "Safety minimum",
+          "safety_cool_max": "Safety maximum",
+          "comfort_cool_min": "Cooling: lowest setpoint",
+          "comfort_cool_max": "Cooling: highest setpoint",
+          "comfort_heat_min": "Heating: lowest setpoint",
+          "comfort_heat_max": "Heating: highest setpoint"
         },
         "data_description": {
-          "safety_heat_min": "Absolute floor. Your home will never be cooler than this, even when away or during demand response. Example: 45°F.",
-          "safety_cool_max": "Absolute ceiling. Your home will never be warmer than this, even when away or during demand response. Example: 90°F.",
-          "comfort_cool_min": "Pre-cool target during efficient hours (e.g. cool mornings). Example: 72°F.",
-          "comfort_cool_max": "How warm you'll accept during expensive/inefficient afternoon hours. Example: 78°F.",
-          "comfort_heat_min": "How cool you'll accept during expensive/inefficient hours. Example: 62°F.",
-          "comfort_heat_max": "Pre-heat target during efficient hours (e.g. mild afternoons). Example: 70°F."
+          "safety_heat_min": "The house is never allowed below this, including when away or during demand response.",
+          "safety_cool_max": "The house is never allowed above this, including when away or during demand response.",
+          "comfort_cool_min": "The coldest setpoint used when pre-cooling.",
+          "comfort_cool_max": "The warmest setpoint used when cooling.",
+          "comfort_heat_min": "The coldest setpoint used when heating.",
+          "comfort_heat_max": "The warmest setpoint used when pre-heating."
         }
       },
       "reconfigure": {
         "title": "Thermostat & weather",
-        "description": "Change the thermostat or weather source. What has been learned is kept.",
+        "description": "Change the thermostat or weather source. The learned model is kept.",
         "data": {
           "climate_entity": "Thermostat",
           "weather_entities": "Weather sources"
@@ -96,16 +92,16 @@
       }
     },
     "error": {
-      "sensor_overlap": "A sensor cannot be used as both indoor and outdoor -- please remove the duplicate",
-      "invalid_model_data": "Invalid model data -- paste the JSON from the export_model service",
-      "cool_range_inverted": "Cooling minimum must be less than cooling maximum",
-      "heat_range_inverted": "Heating minimum must be less than heating maximum",
-      "safety_above_comfort": "Safety minimum must be below the comfort heating minimum",
-      "comfort_above_safety": "Comfort cooling maximum must be below the safety maximum"
+      "sensor_overlap": "The same sensor is listed as both indoor and outdoor.",
+      "cool_range_inverted": "The cooling minimum must be below the cooling maximum.",
+      "heat_range_inverted": "The heating minimum must be below the heating maximum.",
+      "safety_above_comfort": "The safety minimum must be below the heating minimum.",
+      "comfort_above_safety": "The cooling maximum must be below the safety maximum.",
+      "invalid_model_data": "This is not a model exported by the export_model action."
     },
     "abort": {
-      "already_configured": "This thermostat already has a Heat Pump Optimizer entry.",
-      "reconfigure_successful": "Saved. The integration reloaded with the new thermostat and weather source."
+      "already_configured": "This thermostat already has an entry.",
+      "reconfigure_successful": "Saved and reloaded."
     }
   },
   "options": {
@@ -122,38 +118,38 @@
       },
       "advanced": {
         "menu_options": {
-          "behavior": "Optimizer behavior",
-          "schedule": "Calendar scheduling & pre-conditioning",
+          "behavior": "Control behavior",
+          "schedule": "Calendars & pre-conditioning",
           "indoor_sensing": "Indoor sensing",
           "outdoor_sensors": "Outdoor & building sensors",
-          "humidity_squelch": "Wet room squelch",
-          "appliances": "Auxiliary appliances",
+          "humidity_squelch": "Wet room sensors",
+          "appliances": "Appliances",
           "profile_control": "Thermostat profile control"
         }
       },
       "equipment": {
         "title": "HVAC system",
-        "description": "Home size, equipment size, strip heat and the twin's reference temperatures. To change the thermostat or weather source, use Reconfigure on the integration's page.",
+        "description": "House and equipment size, strip heat, and the twin's reference temperatures. The thermostat and weather source are changed with Reconfigure on the integration's page.",
         "data": {
-          "aux_heat_override_entity": "Aux heat override sensor (optional)",
-          "duct_temp_entity": "Supply duct temperature sensor (optional)",
-          "twin_reference_heat_f": "Twin reference heat setpoint (°F)",
-          "twin_reference_cool_f": "Twin reference cool setpoint (°F)",
+          "aux_heat_override_entity": "Strip heat sensor",
+          "duct_temp_entity": "Supply duct temperature sensor",
+          "twin_reference_heat_f": "Reference heat setpoint (°F)",
+          "twin_reference_cool_f": "Reference cool setpoint (°F)",
           "home_sqft": "Home size (sq ft)",
-          "hvac_tonnage": "HVAC tonnage",
-          "aux_heat_type": "Auxiliary heat type",
+          "hvac_tonnage": "Heat pump size (tons)",
+          "aux_heat_type": "Backup heat",
           "aux_heat_kw": "Strip heat size (kW)"
         },
         "data_description": {
-          "aux_heat_override_entity": "A binary sensor or input_boolean that turns on when auxiliary/emergency heat is running. Use this if your thermostat doesn't report aux heat status.",
-          "duct_temp_entity": "A temperature sensor in your supply ductwork. When configured, the integration detects auxiliary heat automatically from high supply air temperatures without any manual template setup. This is separate from the crawlspace sensor used for boundary zone modeling.",
-          "twin_reference_heat_f": "The fixed heat setpoint the twin compares your house against. 72 matches what thermostat vendors usually show.",
-          "twin_reference_cool_f": "The fixed cool setpoint the twin compares your house against."
+          "aux_heat_override_entity": "Optional. A binary sensor that is on while strip heat runs, for thermostats that do not report it.",
+          "duct_temp_entity": "Optional. Strip heat is detected from high supply air temperature.",
+          "twin_reference_heat_f": "The twin compares your settings with holding this setpoint all day.",
+          "twin_reference_cool_f": "The same, for cooling."
         }
       },
       "outdoor_sensors": {
-        "title": "Outdoor & Building Sensors",
-        "description": "Optional outdoor and building envelope sensors that improve prediction accuracy. Detected sensors are pre-filled -- adjust as needed.",
+        "title": "Outdoor & building sensors",
+        "description": "Optional. Detected sensors are pre-filled.",
         "data": {
           "outdoor_temp_entities": "Outdoor temperature sensors",
           "outdoor_humidity_entities": "Outdoor humidity sensors",
@@ -164,387 +160,360 @@
         }
       },
       "energy": {
-        "title": "Energy & Cost Tracking",
-        "description": "Configure power monitoring, electricity rates and carbon intensity to price the twin's energy figures. Detected entities are pre-filled where possible.",
+        "title": "Energy, price & carbon",
+        "description": "Power, electricity price and carbon intensity. These turn the energy figures into cost and CO₂.",
         "data": {
           "hvac_power_entity": "HVAC power sensor",
-          "hvac_seer": "HVAC SEER1 rating",
-          "hvac_power_default_watts": "Fallback HVAC power (watts)",
-          "cooling_watts": "Cooling power draw (watts)",
-          "heating_watts": "Heating power draw (watts)",
-          "co2_entity": "CO₂ intensity sensor",
-          "co2_fixed_intensity": "Fixed grid carbon intensity",
+          "hvac_seer": "SEER rating",
+          "hvac_power_default_watts": "Fallback HVAC power (W)",
+          "cooling_watts": "Cooling power (W)",
+          "heating_watts": "Heating power (W)",
+          "co2_entity": "Carbon intensity sensor",
+          "co2_fixed_intensity": "Fixed carbon intensity (g/kWh)",
           "electricity_rate_entity": "Electricity rate entity",
-          "electricity_flat_rate": "Flat electricity rate ($/kWh)",
+          "electricity_flat_rate": "Flat electricity rate (per kWh)",
           "solar_production_entity": "Solar production sensor"
         },
         "data_description": {
-          "hvac_power_entity": "A sensor that reports your HVAC system's current power draw in watts.",
-          "hvac_seer": "Enter the SEER1 rating (not SEER2). If you only have a SEER2 rating, multiply it by 1.04 to approximate SEER1 (e.g. SEER2 15.2 → enter 15.8).",
-          "hvac_power_default_watts": "Fallback power estimate when no HVAC power sensor is available. Set to your system's typical draw.",
-          "cooling_watts": "Measured power draw during cooling mode. Overrides the spec-derived estimate. Leave blank to auto-calculate from tonnage and SEER.",
-          "heating_watts": "Measured power draw during heat pump heating mode. Overrides the spec-derived estimate. Leave blank to auto-calculate from cooling watts.",
-          "electricity_rate_entity": "A sensor or input_number that provides your current electricity rate in $/kWh. Accepts sensor entities or helpers like input_number.",
-          "electricity_flat_rate": "Flat electricity rate in $/kWh. Only used when no rate entity is configured. Set to 0 to disable.",
-          "co2_entity": "A sensor reporting your grid's carbon intensity (for example from Electricity Maps or WattTime). g/kWh, kg/kWh, lb/MWh and t/MWh are converted; an indoor CO₂ sensor (ppm) is ignored.",
-          "co2_fixed_intensity": "Your grid's average carbon intensity in grams of CO₂ per kWh, used when there is no intensity sensor or it is unavailable. Leave empty to show no carbon figures without a sensor.",
-          "solar_production_entity": "Optional. With solar, HVAC power is reported net of what the panels supply."
+          "hvac_power_entity": "Power drawn by the HVAC system, in watts.",
+          "hvac_seer": "SEER, not SEER2. To convert, multiply SEER2 by 1.04.",
+          "hvac_power_default_watts": "Used when there is no power sensor.",
+          "cooling_watts": "Measured draw while cooling. Empty: estimated from tonnage and SEER.",
+          "heating_watts": "Measured draw while the heat pump heats. Empty: estimated from the cooling power.",
+          "electricity_rate_entity": "A sensor or input_number giving the current price per kWh.",
+          "electricity_flat_rate": "Used when there is no rate entity. 0 turns cost figures off.",
+          "co2_entity": "Grid carbon intensity. g/kWh, kg/kWh, lb/MWh and t/MWh are accepted.",
+          "co2_fixed_intensity": "Used when there is no sensor or it is unavailable. Empty: no CO₂ figures without a sensor.",
+          "solar_production_entity": "Optional. HVAC power is then reported net of solar production."
         }
       },
       "behavior": {
-        "title": "Optimizer Behavior",
-        "description": "Tune how aggressively the optimizer shifts your HVAC runtime and how it handles manual overrides.",
+        "title": "Control behavior",
+        "description": "How far and how often the setpoint moves while the integration is in control.",
         "data": {
-          "optimization_aggressiveness": "Optimization aggressiveness",
-          "override_grace_period_hours": "Override grace period",
-          "reoptimize_interval_hours": "Re-optimization interval",
-          "max_setpoint_change_per_hour": "Maximum temperature change rate",
-          "dwell_time_minutes": "Minimum time between setpoint changes"
+          "optimization_aggressiveness": "Aggressiveness",
+          "override_grace_period_hours": "Pause after a manual change (hours)",
+          "reoptimize_interval_hours": "Replan every (hours)",
+          "max_setpoint_change_per_hour": "Largest setpoint change per hour"
         },
         "data_description": {
-          "optimization_aggressiveness": "Conservative uses the inner 60% of your comfort range. Balanced uses the full range. Aggressive reoptimizes more often and allows larger corrections.",
-          "override_grace_period_hours": "How long to pause optimization after you manually adjust the thermostat.",
-          "reoptimize_interval_hours": "How often to rebuild the schedule from the latest forecast.",
-          "max_setpoint_change_per_hour": "Limits how quickly the optimizer can change your setpoint to avoid jarring temperature swings.",
-          "dwell_time_minutes": "Minimum time between setpoint writes (5-30 min). Increase if your thermostat reacts poorly to frequent changes."
+          "optimization_aggressiveness": "Conservative uses the middle 60% of the comfort range. Balanced uses all of it. Aggressive also replans more often and allows larger corrections.",
+          "override_grace_period_hours": "How long the thermostat is left alone after someone changes it by hand."
         }
       },
       "comfort": {
-        "title": "Temperature Boundaries",
-        "description": "The optimizer saves energy by shifting when your HVAC runs.\n\nCOOLING: pre-cool toward the minimum during efficient hours, coast up toward the maximum during expensive hours.\nHEATING: pre-heat toward the maximum during efficient hours, coast down toward the minimum during expensive hours.\n\nA wider range means more savings. Safety limits are absolute guardrails that are never exceeded.",
+        "title": "Temperature boundaries",
+        "description": "The range the integration may set the thermostat within while it is in control. The safety limits are never crossed.",
         "data": {
-          "safety_heat_min": "Safety minimum (heating guardrail)",
-          "safety_cool_max": "Safety maximum (cooling guardrail)",
-          "comfort_cool_min": "Coolest the optimizer will target (cooling)",
-          "comfort_cool_max": "Warmest the optimizer will allow (cooling)",
-          "comfort_heat_min": "Coolest the optimizer will allow (heating)",
-          "comfort_heat_max": "Warmest the optimizer will target (heating)"
+          "safety_heat_min": "Safety minimum",
+          "safety_cool_max": "Safety maximum",
+          "comfort_cool_min": "Cooling: lowest setpoint",
+          "comfort_cool_max": "Cooling: highest setpoint",
+          "comfort_heat_min": "Heating: lowest setpoint",
+          "comfort_heat_max": "Heating: highest setpoint"
         },
         "data_description": {
-          "safety_heat_min": "Absolute floor. Your home will never be cooler than this, even when away or during demand response. Example: 45°F.",
-          "safety_cool_max": "Absolute ceiling. Your home will never be warmer than this, even when away or during demand response. Example: 90°F.",
-          "comfort_cool_min": "Pre-cool target during efficient hours (e.g. cool mornings). Example: 72°F.",
-          "comfort_cool_max": "How warm you'll accept during expensive/inefficient afternoon hours. Example: 78°F.",
-          "comfort_heat_min": "How cool you'll accept during expensive/inefficient hours. Example: 62°F.",
-          "comfort_heat_max": "Pre-heat target during efficient hours (e.g. mild afternoons). Example: 70°F."
+          "safety_heat_min": "The house is never allowed below this, including when away or during demand response.",
+          "safety_cool_max": "The house is never allowed above this, including when away or during demand response.",
+          "comfort_cool_min": "The coldest setpoint used when pre-cooling.",
+          "comfort_cool_max": "The warmest setpoint used when cooling.",
+          "comfort_heat_min": "The coldest setpoint used when heating.",
+          "comfort_heat_max": "The warmest setpoint used when pre-heating."
         }
       },
       "sleep_schedule": {
-        "title": "Sleep Schedule",
-        "description": "Optional tighter comfort bounds during sleeping hours, and how the house warms back up afterwards. When enabled, the optimizer uses these narrower ranges at night so it won't pre-heat or pre-cool aggressively while you're sleeping. The morning options below apply to heating: they decide when the heat setpoint climbs from the sleep minimum back to the daytime minimum.",
+        "title": "Sleep schedule",
+        "description": "A separate comfort range for the night, and how the heat setpoint returns to the daytime minimum in the morning.",
         "data": {
-          "sleep_schedule_enabled": "Enable sleep schedule",
-          "sleep_schedule_start": "Bedtime",
+          "sleep_schedule_enabled": "Use a sleep schedule",
+          "sleep_schedule_start": "Sleep starts",
           "sleep_schedule_end": "Sleep ends",
-          "sleep_comfort_cool_min": "Sleep: coolest target (cooling)",
-          "sleep_comfort_cool_max": "Sleep: warmest allowed (cooling)",
-          "sleep_comfort_heat_min": "Sleep: coolest allowed (heating)",
-          "sleep_comfort_heat_max": "Sleep: warmest target (heating)",
+          "sleep_comfort_cool_min": "Sleep cooling: lowest setpoint",
+          "sleep_comfort_cool_max": "Sleep cooling: highest setpoint",
+          "sleep_comfort_heat_min": "Sleep heating: lowest setpoint",
+          "sleep_comfort_heat_max": "Sleep heating: highest setpoint",
           "morning_recovery_mode": "Morning warm-up",
           "morning_weekday_time": "Weekday time",
           "morning_weekend_time": "Weekend time",
-          "morning_hold_temp": "Interim temperature (energy first only)",
-          "morning_warm_outdoor_temp": "Outdoor temperature to finish at (energy first only)"
+          "morning_hold_temp": "Interim temperature",
+          "morning_warm_outdoor_temp": "Outdoor temperature to finish at"
         },
         "data_description": {
-          "sleep_schedule_start": "When to switch to sleep comfort bounds (e.g. 22:00).",
-          "sleep_schedule_end": "When sleep comfort bounds stop applying (e.g. 07:00). The heat setpoint then follows the morning warm-up choice below.",
-          "sleep_comfort_cool_min": "How cool the optimizer will target at night when cooling. Example: 70°F.",
-          "sleep_comfort_cool_max": "How warm you'll accept at night when cooling. Example: 76°F.",
-          "sleep_comfort_heat_min": "How cool you'll accept at night when heating. Example: 60°F.",
-          "sleep_comfort_heat_max": "How warm the optimizer will target at night when heating. Example: 66°F.",
-          "morning_recovery_mode": "Warm by a set time: the house reaches the daytime heating minimum by the time below, starting as late as the forecast allows. Costs more on cold mornings because the heat pump works in the coldest hours. Hold and wait: holds the interim temperature after sleep ends and finishes once it is warm enough outside, or at the time below at the latest. Uses less energy; the house reaches full temperature later.",
-          "morning_weekday_time": "Monday to Friday. Warm by a set time: when the house should be at the daytime minimum. Hold and wait: the latest the final warm-up may start.",
-          "morning_weekend_time": "Saturday and Sunday. Same meaning as the weekday time.",
-          "morning_hold_temp": "Heat setpoint held between the end of sleep and the final warm-up. Leave empty to use halfway between the sleep minimum and the daytime minimum.",
-          "morning_warm_outdoor_temp": "The final warm-up starts once the forecast outdoor temperature reaches this. Heat pumps deliver noticeably more heat above about 35°F."
+          "morning_recovery_mode": "Warm by a set time: the house reaches the daytime heating minimum by the time below, starting as late as the forecast allows. Hold and wait: the interim temperature is held after sleep ends, and the warm-up finishes when it is warm enough outside or at the time below. Hold and wait uses less energy on cold mornings.",
+          "morning_weekday_time": "Monday to Friday. Warm by a set time: when the house should reach the daytime minimum. Hold and wait: the latest the warm-up may start.",
+          "morning_weekend_time": "Saturday and Sunday.",
+          "morning_hold_temp": "Hold and wait only. Empty: halfway between the sleep minimum and the daytime minimum.",
+          "morning_warm_outdoor_temp": "Hold and wait only. The warm-up finishes once the forecast outdoor temperature reaches this."
         }
       },
       "presence": {
-        "title": "Presence & Away",
-        "description": "Configure presence detection to widen the optimization range when you're away.",
+        "title": "Presence & away",
+        "description": "When everyone is away, the comfort range is widened.",
         "data": {
           "occupancy_entities": "Presence entities",
-          "occupancy_debounce_minutes": "Presence debounce (minutes)",
-          "away_comfort_delta": "Away mode temperature delta",
-          "home_zone_states_text": "Additional home zone names"
+          "occupancy_debounce_minutes": "Delay before away (minutes)",
+          "away_comfort_delta": "Away: widen the range by",
+          "home_zone_states_text": "Other zones that count as home"
         },
         "data_description": {
-          "occupancy_entities": "Person entities, binary sensors, or device trackers used to detect if someone is home.",
-          "occupancy_debounce_minutes": "How long to wait after the last sensor reports 'away' before switching to away mode.",
-          "away_comfort_delta": "How much wider to make the optimization range when everyone is away.",
-          "home_zone_states_text": "Comma-separated zone names that count as 'home' for presence detection (e.g., 'Lake Monticello, Neighborhood'). Person entities in these zones will be treated as home."
+          "occupancy_entities": "People, device trackers or binary sensors.",
+          "home_zone_states_text": "Zone names, separated by commas."
         }
       },
       "profile_control": {
-        "title": "Thermostat Profile Control",
-        "description": "Automatically set your thermostat's comfort profile (home/away/sleep) based on presence detection and time of day. This replaces standalone automations that control your thermostat's mode.",
+        "title": "Thermostat profile control",
+        "description": "Sets the thermostat's comfort profile (home, away, sleep) from presence and the time of day.",
         "data": {
-          "profile_control_enabled": "Enable profile control",
-          "profile_entity_type": "Profile control method",
+          "profile_control_enabled": "Set the thermostat's profile",
+          "profile_entity_type": "Set it with",
           "profile_entity": "Profile select entity",
           "profile_map_home": "Home profile name",
           "profile_map_away": "Away profile name",
           "profile_map_sleep": "Sleep profile name",
-          "arrival_sleep_cutoff": "Arrival sleep cutoff time",
-          "sleep_away_override": "Override sleep to away when nobody home",
-          "sleep_away_delay_minutes": "Away transition delay (minutes)"
+          "arrival_sleep_cutoff": "Arrivals after this time get the sleep profile",
+          "sleep_away_override": "Use away at night when nobody is home",
+          "sleep_away_delay_minutes": "Delay before away while the system runs (minutes)"
         },
         "data_description": {
-          "profile_control_enabled": "When enabled, the integration will set your thermostat's comfort profile based on presence and time of day.",
-          "profile_entity_type": "How to control the profile: via a select entity (Ecobee, etc.) or via the climate entity's preset mode.",
-          "profile_entity": "The select entity that controls your thermostat's comfort profile (e.g., select.my_ecobee_current_mode).",
-          "profile_map_home": "The profile/preset name your thermostat uses for home mode.",
-          "profile_map_away": "The profile/preset name your thermostat uses for away mode.",
-          "profile_map_sleep": "The profile/preset name your thermostat uses for sleep mode.",
-          "arrival_sleep_cutoff": "When someone arrives after this time, set the profile to sleep instead of home.",
-          "sleep_away_override": "When nobody is home and the sleep schedule activates, use away mode instead of sleep to save energy.",
-          "sleep_away_delay_minutes": "If the HVAC is actively running when transitioning to away, wait this many minutes before switching to let the cycle complete."
+          "profile_entity_type": "A select entity (Ecobee and others) or the climate entity's preset mode.",
+          "profile_map_home": "As the thermostat names it.",
+          "sleep_away_delay_minutes": "Lets a running cycle finish before the profile changes."
         }
       },
       "schedule": {
-        "title": "Calendar Scheduling & Pre-Conditioning",
-        "description": "Use calendar entities to forecast departure and arrival patterns for your household. The optimizer applies wider comfort ranges when everyone is away and pre-conditions your home efficiently before the first person returns. Add one calendar per household member for best results.",
+        "title": "Calendars & pre-conditioning",
+        "description": "Calendar events that say when people are away. The comfort range is widened while everyone is away, and the house is back in range before the first person returns.",
         "data": {
-          "calendar_entities": "Calendar entities",
+          "calendar_entities": "Calendars",
           "calendar_away_keywords": "Away keywords",
-          "preconditioning_buffer_minutes": "Pre-conditioning buffer (minutes)",
-          "departure_trigger_window_minutes": "Departure trigger window (minutes)",
-          "configure_departures": "Configure departure profiles",
-          "show_advanced": "Show advanced calendar settings"
+          "preconditioning_buffer_minutes": "Ready this long before arrival (minutes)",
+          "departure_trigger_window_minutes": "Watch for departure this long before an event ends (minutes)",
+          "configure_departures": "Set up departure profiles",
+          "show_advanced": "Show more calendar settings"
         },
         "data_description": {
-          "calendar_entities": "One calendar per household member whose events indicate their location (e.g., 'Remote', 'In-Person'). Events from all calendars are merged to build the occupancy forecast.",
-          "calendar_away_keywords": "Comma-separated keywords in event titles that mean someone is away (e.g., 'Office, In-Person, On-Site').",
-          "preconditioning_buffer_minutes": "How many minutes before your expected arrival to have the house at the home comfort range.",
-          "departure_trigger_window_minutes": "How many minutes before the calendar event ends to start watching for zone departure.",
-          "configure_departures": "Pair each household member with their work zone and travel time sensor for accurate pre-conditioning.",
-          "show_advanced": "Configure home keywords and the default occupancy mode when no calendar event is active."
+          "calendar_entities": "One per person. Events from all calendars are combined.",
+          "calendar_away_keywords": "Words in an event title that mean the person is away, separated by commas.",
+          "configure_departures": "Pairs each person with a work zone and a travel time sensor."
         }
       },
       "schedule_departures": {
-        "title": "Departure Profiles",
-        "description": "Pair each household member with their work zone and travel time sensor. When someone leaves their zone, their specific travel sensor is used to estimate arrival time. Fields are shown in pairs per person.\n\n{person_list}",
+        "title": "Departure profiles",
+        "description": "Pair each person with a work zone and a travel time sensor. When they leave the zone, the sensor gives the arrival time.\n\n{person_list}",
         "data": {}
       },
       "schedule_advanced": {
-        "title": "Advanced Calendar Settings",
-        "description": "These settings are only needed if your calendar contains events that indicate when you're home (e.g., 'WFH' or 'Remote'). Most users only need away keywords -- the optimizer assumes you're home when there's no away event.",
+        "title": "More calendar settings",
+        "description": "Only needed when calendar events mark time at home.",
         "data": {
-          "calendar_default_mode": "Default mode (no event)",
+          "calendar_default_mode": "Mode when there is no event",
           "calendar_home_keywords": "Home keywords"
         },
         "data_description": {
-          "calendar_default_mode": "Occupancy mode to assume when there is no calendar event. Most users should leave this as 'home'.",
-          "calendar_home_keywords": "Comma-separated keywords in event titles that mean someone is home (e.g., 'WFH, Remote, Home'). Only useful if your default mode is 'away'."
+          "calendar_home_keywords": "Words in an event title that mean the person is home, separated by commas. Used when the mode with no event is away."
         }
       },
       "appliances": {
-        "title": "Auxiliary Appliances",
+        "title": "Appliances",
         "description": "{appliance_summary}",
         "data": {
-          "appliance_action": "Choose an action"
+          "appliance_action": "Action"
         }
       },
       "appliance_preset": {
-        "title": "Choose Appliance Type",
-        "description": "Pick a common appliance type to pre-fill typical values, or choose Custom to enter your own.\n\nEach preset provides default thermal impact (BTU/hr) and power draw estimates. You'll configure the state entity (the sensor that tells HA when it's running) on the next screen.",
+        "title": "Appliance type",
+        "description": "A type fills in typical heat output and power. Custom leaves them empty.",
         "data": {
           "appliance_preset": "Appliance type"
         }
       },
       "appliance_device": {
-        "title": "Select Device",
-        "description": "Pick the device to monitor. Its state and power entities will be detected automatically. Toggle 'Configure manually' to skip device selection.",
+        "title": "Device",
+        "description": "The device's state and power entities are found automatically.",
         "data": {
           "appliance_device": "Device",
-          "skip_device": "Configure manually"
+          "skip_device": "Enter entities by hand"
         }
       },
       "appliance_edit": {
-        "title": "Configure Appliance",
-        "description": "Configure the appliance details. For most appliances, just provide the power draw -- thermal impact is calculated automatically. All electrical energy consumed by an appliance inside your home becomes heat.",
+        "title": "Appliance",
+        "description": "Electricity used indoors becomes heat in the house, so the power draw is usually all that is needed.",
         "data": {
           "name": "Name",
           "state_entity": "State entity",
           "active_states": "Active states",
-          "power_entity": "Power sensor (optional)",
+          "power_entity": "Power sensor",
           "estimated_watts": "Power draw (W)",
           "thermal_factor": "Thermal factor (BTU/W)"
         },
         "data_description": {
-          "name": "A short name for this appliance (e.g., \"Water Heater\", \"Dryer\").",
-          "state_entity": "The entity that reports whether this appliance is running -- a binary_sensor, switch, water_heater, or sensor.",
-          "active_states": "Comma-separated state values that mean \"running\". Default: on. For sensors with specific states, use the exact string (e.g., \"compressor_running\").",
-          "power_entity": "A sensor reporting real-time power in watts (e.g., from a smart plug). When available, live readings drive the thermal model for more accurate predictions.",
-          "estimated_watts": "Power draw when running. This is the primary input for thermal impact calculation. If you have a power sensor, this serves as a fallback.",
-          "thermal_factor": "BTU per watt of thermal impact. 3.412 is correct for any appliance fully inside your home (all electricity becomes heat). Negative values mean cooling (e.g., -9.14 for a heat pump water heater). Presets handle special cases automatically."
+          "state_entity": "The entity that shows whether the appliance is running.",
+          "active_states": "States that mean running, separated by commas. Default: on.",
+          "power_entity": "Optional. Live watts are used when available.",
+          "estimated_watts": "Used when there is no power sensor.",
+          "thermal_factor": "3.412 for an appliance inside the house. Negative values cool: -9.14 for a heat pump water heater."
         }
       },
       "indoor_sensing": {
-        "title": "Indoor Sensing",
-        "description": "How the integration reads indoor temperature and humidity. Simple mode uses a flat list of sensors. Room-Aware mode discovers rooms from your Home Assistant areas, assigns sensors per room, and weights occupied rooms in the feels-like temperature. Either way the house temperature counts every room equally.",
+        "title": "Indoor sensing",
+        "description": "Simple uses one list of sensors. Room-aware groups sensors by Home Assistant area and can weight occupied rooms in the feels-like temperature. The house temperature counts every room equally in both.",
         "data": {
-          "indoor_sensing_mode": "Sensing mode"
+          "indoor_sensing_mode": "Mode"
         }
       },
       "indoor_simple": {
-        "title": "Indoor Sensors",
-        "description": "Select indoor temperature and humidity sensors. The optimizer averages all selected sensors for a whole-house reading.",
+        "title": "Indoor sensors",
+        "description": "The house temperature is the average of the temperature sensors.",
         "data": {
           "indoor_temp_entities": "Indoor temperature sensors",
           "indoor_humidity_entities": "Indoor humidity sensors"
         }
       },
       "indoor_rooms": {
-        "title": "Room-Aware Settings",
-        "description": "Room-aware sensing weights rooms by occupancy for the feels-like temperature only. The house temperature the models learn from always counts every room equally. After setting the mode, you'll select rooms and assign sensors.",
+        "title": "Room-aware settings",
+        "description": "Weighting applies to the feels-like temperature only. Rooms and sensors are chosen on the next screens.",
         "data": {
-          "indoor_weighting_mode": "Weighting mode",
-          "room_occupancy_debounce_minutes": "Room occupancy debounce (minutes)",
-          "occupied_weight_multiplier": "Occupied room weight multiplier"
+          "indoor_weighting_mode": "Weighting",
+          "room_occupancy_debounce_minutes": "Room stays occupied for (minutes)",
+          "occupied_weight_multiplier": "Occupied room weight"
         },
         "data_description": {
-          "indoor_weighting_mode": "Equal: all rooms averaged equally. Occupied only: only rooms with detected motion contribute. Weighted: occupied rooms count more but unoccupied rooms still contribute.",
-          "room_occupancy_debounce_minutes": "How long a room stays 'occupied' after the last motion is detected. Longer values prevent flickering from hallway sensors.",
-          "occupied_weight_multiplier": "How much more occupied rooms count vs unoccupied. Only used in Weighted mode."
+          "indoor_weighting_mode": "Equal: every room counts the same. Occupied only: rooms with motion. Weighted: occupied rooms count more.",
+          "room_occupancy_debounce_minutes": "After the last motion.",
+          "occupied_weight_multiplier": "Weighted mode only."
         }
       },
       "indoor_rooms_discover": {
-        "title": "Select Rooms",
-        "description": "These rooms were discovered from your Home Assistant area registry. Each room shows its detected sensors. Select the rooms to include, then assign sensors on the next page.",
+        "title": "Rooms",
+        "description": "Areas that have a temperature sensor.",
         "data": {
           "selected_areas": "Rooms to include"
         }
       },
       "indoor_rooms_no_areas": {
-        "title": "No Rooms Found",
-        "description": "No areas with temperature sensors were found in your Home Assistant area registry.\n\nTo use room-aware sensing:\n1. Go to Settings → Areas in Home Assistant\n2. Create areas for your rooms (e.g., Living Room, Bedroom)\n3. Assign your temperature sensors to the correct areas\n4. Return here to configure room-aware sensing\n\nPress Submit to continue without room-aware sensing."
+        "title": "No rooms found",
+        "description": "No Home Assistant area has a temperature sensor. Assign the sensors to areas under Settings → Areas, then return here.\n\nSubmit continues without room-aware sensing."
       },
       "indoor_rooms_edit": {
-        "title": "Room Sensors",
-        "description": "Assign temperature, humidity, and motion sensors to each room. Discovered sensors are pre-filled from your area registry -- adjust as needed. Rooms: {room_details}",
+        "title": "Room sensors",
+        "description": "Temperature, humidity and motion sensors for each room, pre-filled from the areas. Rooms: {room_details}",
         "data": {}
       },
       "humidity_squelch": {
-        "title": "Wet Room Squelch",
-        "description": "If a temperature sensor is in a bathroom or laundry room, pair it with a co-located humidity sensor. The temperature and humidity sensors will be excluded from indoor averages when humidity spikes (e.g., during showers). Activates at 65% RH, deactivates at 55% RH (hysteresis).",
+        "title": "Wet room sensors",
+        "description": "A temperature sensor in a bathroom or laundry room is left out of the indoor averages while the paired humidity sensor reads above 65%, until it falls below 55%.",
         "data": {
-          "squelch_temp_entity": "Temperature sensor to squelch",
-          "squelch_humidity_entity": "Co-located humidity sensor (trigger)"
-        },
-        "data_description": {
-          "squelch_temp_entity": "The indoor temperature sensor in the wet room (bathroom, laundry). It will be excluded from the indoor average when the paired humidity sensor indicates a moisture event.",
-          "squelch_humidity_entity": "The humidity sensor in the same room. When it exceeds 65% RH, the paired temperature sensor is squelched until humidity drops below 55% RH."
+          "squelch_temp_entity": "Temperature sensor",
+          "squelch_humidity_entity": "Humidity sensor in the same room"
         }
       }
     },
     "error": {
-      "sensor_overlap": "A sensor cannot be used as both indoor and outdoor -- please remove the duplicate",
-      "cool_range_inverted": "Cooling minimum must be less than cooling maximum",
-      "heat_range_inverted": "Heating minimum must be less than heating maximum",
-      "safety_above_comfort": "Safety minimum must be below the comfort heating minimum",
-      "comfort_above_safety": "Comfort cooling maximum must be below the safety maximum"
+      "sensor_overlap": "The same sensor is listed as both indoor and outdoor.",
+      "cool_range_inverted": "The cooling minimum must be below the cooling maximum.",
+      "heat_range_inverted": "The heating minimum must be below the heating maximum.",
+      "safety_above_comfort": "The safety minimum must be below the heating minimum.",
+      "comfort_above_safety": "The cooling maximum must be below the safety maximum."
     }
   },
   "services": {
     "force_reoptimize": {
-      "name": "Force Re-optimization",
-      "description": "Immediately re-run the schedule optimizer with the latest forecast."
+      "name": "Replan now",
+      "description": "Rebuilds the plan from the latest forecast."
     },
     "pause": {
-      "name": "Pause Optimization",
-      "description": "Pause active optimization and stop writing setpoints to the thermostat."
+      "name": "Pause",
+      "description": "Stops setting the thermostat until resumed."
     },
     "resume": {
-      "name": "Resume Optimization",
-      "description": "Resume optimization after a manual pause."
+      "name": "Resume",
+      "description": "Resumes after a pause."
     },
     "set_occupancy": {
-      "name": "Set Occupancy Mode",
-      "description": "Override the occupancy detection with a specific mode.",
+      "name": "Set occupancy",
+      "description": "Overrides presence detection.",
       "fields": {
         "mode": {
           "name": "Mode",
-          "description": "The occupancy mode to set (home, away, vacation, or auto)."
+          "description": "home, away, vacation, or auto to return to detection."
         }
       }
     },
     "demand_response": {
-      "name": "Demand Response",
-      "description": "Activate or deactivate demand response mode to reduce HVAC load.",
+      "name": "Demand response",
+      "description": "Reduces HVAC load for a time, or ends the reduction.",
       "fields": {
         "mode": {
           "name": "Mode",
-          "description": "Whether to reduce load or restore normal operation."
+          "description": "Reduce load or return to normal."
         },
         "duration_minutes": {
           "name": "Duration (minutes)",
-          "description": "How long to maintain demand response mode before auto-restoring."
+          "description": "Normal operation returns after this long."
         }
       }
     },
     "export_model": {
-      "name": "Export Learned Model",
-      "description": "Export the current learned thermal model parameters as JSON."
+      "name": "Export model",
+      "description": "Returns the learned model as JSON."
     },
     "import_model": {
-      "name": "Import Learned Model",
-      "description": "Import previously exported thermal model parameters.",
+      "name": "Import model",
+      "description": "Loads a model returned by export_model.",
       "fields": {
         "model_data": {
-          "name": "Model Data",
-          "description": "The model data dictionary previously returned by export_model."
+          "name": "Model data",
+          "description": "The data returned by export_model."
         }
       }
     },
     "set_constraint": {
-      "name": "Set Constraint",
-      "description": "Apply a temporary constraint from an external energy manager or automation.",
+      "name": "Set constraint",
+      "description": "Applies a temporary limit from an energy manager or automation.",
       "fields": {
         "type": {
           "name": "Constraint type",
-          "description": "The type of constraint: max_temp, min_temp, max_power, or pause_until."
+          "description": "max_temp, min_temp, max_power or pause_until."
         },
         "value": {
           "name": "Value",
-          "description": "The constraint value (temperature in °F, power in watts, or ignored for pause_until)."
+          "description": "Temperature in °F or power in watts. Not used by pause_until."
         },
         "duration_minutes": {
           "name": "Duration (minutes)",
-          "description": "How long the constraint remains active before auto-expiring."
+          "description": "The constraint ends after this long."
         },
         "source": {
           "name": "Source",
-          "description": "Identifier for the integration or automation that set this constraint."
+          "description": "A name for whatever set the constraint."
         }
       }
     },
     "start_ab_trial": {
-      "name": "Start A/B Validation Trial",
-      "description": "Alternate the optimizer on and off in fixed blocks and compare the two populations of metered kWh per degree-day. Both arms are measured, so this is the only test that can confirm or refute the savings. During off blocks the optimizer stops writing setpoints and your thermostat follows its own schedule.",
+      "name": "Start A/B trial",
+      "description": "Alternates control on and off in blocks of days and compares metered kWh per degree-day between them. During off blocks the thermostat follows its own schedule.",
       "fields": {
         "period_days": {
           "name": "Block length",
-          "description": "How many days the optimizer stays on, then off, before switching."
+          "description": "Days in each on or off block."
         },
         "total_days": {
           "name": "Trial length",
-          "description": "Total length of the trial. It ends automatically after this many days."
+          "description": "The trial ends after this many days."
         }
       }
     },
     "stop_ab_trial": {
-      "name": "Stop A/B Validation Trial",
-      "description": "End the running A/B trial early and resume normal optimization. Days already collected are kept."
+      "name": "Stop A/B trial",
+      "description": "Ends the trial. Days already collected are kept."
     },
     "ab_trial_result": {
-      "name": "A/B Trial Result",
-      "description": "Return the current standing of the A/B trial: mean kWh per degree-day with the optimizer on and off, the difference, whether it clears the noise, and the per-day detail behind it."
+      "name": "A/B trial result",
+      "description": "Returns mean kWh per degree-day with control on and off, the difference and its uncertainty, and the daily figures."
     },
     "import_thermostat_history": {
-      "name": "Import Thermostat History",
-      "description": "Import a Beestat 5-minute export (CSV). Days with room sensor columns rebuild the house temperature and give the twin last season to compare against; older days with only the thermostat's reading feed the runtime views. Days already recorded are kept.",
+      "name": "Import thermostat history",
+      "description": "Imports a Beestat 5-minute export (CSV). Days with room sensor columns go to the twin; older days go to the runtime charts only. Days already recorded are kept.",
       "fields": {
         "path": {
           "name": "Path",
@@ -556,19 +525,19 @@
   "issues": {
     "forecast_unavailable": {
       "title": "Weather forecast unavailable",
-      "description": "All configured weather entities have been unavailable for an extended period. The optimizer has entered safe mode and is holding your thermostat at a comfortable midpoint.\n\nCheck that your weather integration is working in **Settings → Devices & Services**."
+      "description": "No configured weather entity has given a forecast for some time. The thermostat is being held at the middle of the comfort range.\n\nCheck the weather integration under **Settings → Devices & services**."
     },
     "thermostat_unavailable": {
       "title": "Thermostat unavailable",
-      "description": "Your thermostat ({entity_id}) has been unreachable for {minutes} minutes. The optimizer cannot control your HVAC until the connection is restored.\n\nCheck your thermostat's connectivity and its integration in **Settings → Devices & Services**."
+      "description": "{entity_id} has been unavailable for {minutes} minutes, so the integration cannot read or set it.\n\nCheck the thermostat and its integration under **Settings → Devices & services**."
     },
     "model_not_progressing": {
-      "title": "Thermal model not learning",
-      "description": "The thermal model has been learning for {days} days but confidence is only {confidence}%. This usually means the HVAC system hasn't run enough heating/cooling cycles.\n\nThis can happen during mild weather when neither heating nor cooling is needed. The model will resume learning when your HVAC system becomes active again."
+      "title": "The model is not learning",
+      "description": "After {days} days the model's confidence is {confidence}%. The system has probably not run enough, which is normal in mild weather. Learning continues when heating or cooling resumes."
     },
     "outdoor_temp_stale": {
-      "title": "Outdoor temperature sensor stale",
-      "description": "Your outdoor temperature sensor hasn't reported a fresh reading recently. The optimizer is using forecast data as a fallback.\n\nCheck the sensor's battery or connectivity in **Settings → Devices & Services**."
+      "title": "Outdoor temperature sensor is stale",
+      "description": "The outdoor temperature sensor has not reported recently, so the forecast temperature is used.\n\nCheck the sensor under **Settings → Devices & services**."
     }
   },
   "entity": {

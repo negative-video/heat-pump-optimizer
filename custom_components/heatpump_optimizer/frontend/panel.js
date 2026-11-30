@@ -9,7 +9,7 @@
  */
 
 const DOCS = "https://github.com/negative-video/heat-pump-optimizer/blob/main/docs/how-it-works.md";
-const SETTINGS = "Settings → Devices & services → Heat Pump Optimizer → Configure → Energy, price & carbon";
+const SETTINGS = "Configure → Energy, price & carbon";
 const HOUR = 3600e3;
 const NONE = "–";
 const TABS = [
@@ -264,19 +264,19 @@ function hasCo2(d) {
   return num((d.now || {}).co2_intensity) != null || num((d.twin || {}).co2) != null;
 }
 function twinReason(tw) {
-  if (!tw) return "The twin has no data yet.";
+  if (!tw) return "No twin data yet.";
   const fitNeed = num(tw.model && tw.model.days_needed) || 0;
-  if (fitNeed > 0 && !tw.days) return `It is still learning your house: about ${plural(fitNeed, "day", "days")} to go.`;
-  if (tw.grade === "warming_up") return `It grades itself first: ${fmt(tw.days || 0, 0)} of ${fmt(tw.days_needed || 7, 0)} days.`;
-  if (tw.grade === "idle") return "Too little heating or cooling lately to check itself against.";
+  if (fitNeed > 0 && !tw.days) return `The twin needs about ${plural(fitNeed, "more day", "more days")} of data.`;
+  if (tw.grade === "warming_up") return `Checking the twin against your meter: ${fmt(tw.days || 0, 0)} of ${fmt(tw.days_needed || 7, 0)} days.`;
+  if (tw.grade === "idle") return "Too little heating or cooling lately to check the twin.";
   if (tw.grade === "poor") {
     const off = (v) => (num(v) == null ? 0 : Math.abs(v - 1));
     const [g, c, a] = [tw.gain, tw.comp_gain, tw.aux_gain];
-    const how = (v, what) => `Its ${what} runs ${fmt(off(v) * 100, 0)}% ${v > 1 ? "long" : "short"}, so its figures are hidden.`;
+    const how = (v, what) => `The twin's ${what} is ${fmt(off(v) * 100, 0)}% ${v > 1 ? "high" : "low"}. Figures hidden.`;
     if (off(c) > off(g) && off(c) >= off(a)) return how(c, "compressor");
     if (off(a) > off(g)) return how(a, "backup heat");
     if (num(g) != null) return how(g, "energy");
-    return "It does not track your house well enough yet, so its figures are hidden.";
+    return "The twin is too far from your meter. Figures hidden.";
   }
   return "";
 }
@@ -590,22 +590,22 @@ function stackedBars(o) {
 // ── Home ─────────────────────────────────────────────────────────────
 
 const STATUS = {
-  watching: { word: "Watching", tone: "note", line: "It learns how your house heats and cools and forecasts each day. It never changes your thermostat." },
-  learning: { word: "Getting ready", tone: "note", line: "Control is on. It starts setting your thermostat once it knows your house well enough." },
-  controlling: { word: "Controlling", tone: "ok", line: "It sets your thermostat, keeping within your comfort range." },
-  paused: { word: "Paused", tone: "warn", line: "Control is paused. Your thermostat runs its own schedule." },
-  overridden: { word: "Standing back", tone: "warn", line: "The thermostat was changed by hand, so it is leaving it alone for now." },
+  watching: { word: "Watching", tone: "note", line: "Monitoring only. The thermostat is not changed." },
+  learning: { word: "Learning", tone: "note", line: "Control is on. Setpoints start when the model has enough data." },
+  controlling: { word: "Controlling", tone: "ok", line: "Setting the thermostat within your comfort range." },
+  paused: { word: "Paused", tone: "warn", line: "The thermostat is following its own schedule." },
+  overridden: { word: "Overridden", tone: "warn", line: "The thermostat was changed by hand. Control resumes after the grace period." },
 };
 const BASIS = {
-  thermostat: "The forecast follows your thermostat's own schedule.",
-  plan: "The forecast follows its plan.",
-  passive: "The forecast shows the house with the system off while it learns.",
+  thermostat: "Forecast based on the thermostat's schedule.",
+  plan: "Forecast based on the plan.",
+  passive: "Forecast with the system off.",
 };
 const ACTION = { heating: "heating", preheating: "preheating", defrosting: "defrosting", cooling: "cooling", idle: "idle", fan: "fan only", off: "off", drying: "drying" };
 
 function statusCard(d, ctl) {
   const N = d.now || {};
-  const st = STATUS[N.status] || { word: N.status || "Starting", tone: "note", line: "Waiting for the first update." };
+  const st = STATUS[N.status] || { word: N.status || "Starting", tone: "note", line: "Waiting for data." };
   const lines = [st.line];
   if (N.status === "controlling") {
     const nx = nextChange(d);
@@ -624,7 +624,7 @@ function statusCard(d, ctl) {
     const busy = ctl.state !== "on" && ctl.state !== "off";
     action = `<div class="status-action">
       <button class="btn${on ? "" : " primary"}" type="button" data-control="${on ? "off" : "on"}"${busy ? " disabled" : ""}>${on ? "Turn off control" : "Turn on control"}</button>
-      <div class="hint">${on ? "Back to watching: it keeps learning and leaves your thermostat alone." : "It will set your thermostat within your comfort range."}</div>
+      <div class="hint">${on ? "Returns to monitoring only." : "Sets the thermostat within your comfort range."}</div>
     </div>`;
   }
   return `<section class="card status tone-${st.tone}">
@@ -642,9 +642,9 @@ function alerts(d) {
   const N = d.now || {};
   const I = d.inputs || {};
   const out = [];
-  if (N.phase === "safe_mode") out.push(["bad", "Safe mode: a reading is missing, so it is holding conservative settings."]);
+  if (N.phase === "safe_mode") out.push(["bad", "Safe mode. A reading is missing."]);
   if (I.indoor && I.indoor.stale) out.push(["warn", "The indoor temperature reading is stale."]);
-  if (I.outdoor && I.outdoor.stale) out.push(["warn", "The outdoor temperature reading is stale; the forecast stands in."]);
+  if (I.outdoor && I.outdoor.stale) out.push(["warn", "The outdoor temperature reading is stale. Using the forecast."]);
   return out.map(([tone, text]) => `<div class="alert tone-${tone}" role="status"><span class="dot" aria-hidden="true"></span>${esc(text)}</div>`).join("");
 }
 
@@ -660,15 +660,15 @@ function todaySoFar(d) {
   const source = { measured: "metered", mixed: "partly metered", estimated: "estimated from runtime" }[N.energy_source] || "";
   const rate = num(N.rate);
   const intensity = num(N.co2_intensity);
-  const runSub = aux > 0.05 ? `including ${fmt(aux, 1)} h of backup heat` : heat + cool < 0.05 ? "not yet today" : cool > heat ? "cooling" : "heating";
+  const runSub = aux > 0.05 ? `${fmt(aux, 1)} h backup heat` : heat + cool < 0.05 ? "not yet today" : cool > heat ? "cooling" : "heating";
   const list = [
     tile("Ran", fmt(heat + cool, 1), { unit: "h", sub: esc(runSub) }),
     tile("Energy", fmt(energy, energy != null && energy < 10 ? 1 : 0), { unit: "kWh", sub: esc(source) }),
     rate != null ? tile("Cost", money(N.cost_today), { sub: `at ${money(rate, 3)} per kWh` }) : "",
     intensity != null && energy != null ? tile("CO₂", co2(energy * intensity).replace(" CO₂", ""), { sub: `at ${fmt(intensity, 0)} g per kWh` }) : "",
   ];
-  const missing = [rate == null ? "an electricity rate" : "", intensity == null ? "a carbon intensity (a sensor or a fixed figure)" : ""].filter(Boolean);
-  const hint = missing.length ? note(`Add ${missing.join(" and ")} under ${esc(SETTINGS)} to see ${rate == null && intensity == null ? "cost and CO₂" : rate == null ? "cost" : "CO₂"}.`) : "";
+  const missing = [rate == null ? "an electricity rate" : "", intensity == null ? "a carbon intensity" : ""].filter(Boolean);
+  const hint = missing.length ? note(`For ${rate == null && intensity == null ? "cost and CO₂" : rate == null ? "cost" : "CO₂"}, add ${missing.join(" and ")} under ${esc(SETTINGS)}.`) : "";
   return card("Today so far", `<div class="tile-grid">${list.join("")}</div>${hint}`);
 }
 
@@ -699,10 +699,10 @@ function twinFigures(d) {
   // (a) what the optimizer saved
   const eff = tw.effect;
   let a;
-  const effName = eff && eff.key === "plan" ? "What control would have saved" : "What the optimizer saved";
+  const effName = eff && eff.key === "plan" ? "Plan would have saved" : "Saved by control";
   if (!eff) {
     const usual = (Lr.usual_schedule || []).length;
-    a = figure(effName, NONE, "", usual ? "No days to compare yet." : "It first learns your usual schedule, from about a week of days it does not control.");
+    a = figure(effName, NONE, "", usual ? "No days to compare yet." : "Needs about a week of days without control.");
   } else if (!trusted || num(eff.kwh) == null) {
     a = figure(effName, NONE, "", reason);
   } else {
@@ -710,15 +710,15 @@ function twinFigures(d) {
     const minus = eff.kwh < 0 ? "−" : "";
     const days = plural(eff.days || 0, "day", "days");
     const text = eff.key === "plan"
-      ? `It has only been watching. Following its plan over the last ${days} would have ${eff.kwh < 0 ? "used this much more" : "saved this"}, against your own settings.`
-      : `Against your usual schedule, over the last ${days} it ran.${eff.kwh < 0 ? " It used more." : ""}`;
+      ? `Plan against your own settings, last ${days}.${eff.kwh < 0 ? " The plan used more." : ""}`
+      : `Against your usual schedule, last ${days} of control.${eff.kwh < 0 ? " Control used more." : ""}`;
     a = figure(effName, minus + big, rest, text);
   }
 
   // (b) against holding the reference temperature
   const ref = tw.reference || {};
   const refT = cooling ? ref.cool_f : ref.heat_f;
-  const refName = `Compared with holding ${setpoint(refT)}`;
+  const refName = `Against holding ${setpoint(refT)}`;
   let b;
   if (!trusted || num(ref.saved_kwh) == null) {
     b = figure(refName, NONE, "", reason);
@@ -729,7 +729,7 @@ function twinFigures(d) {
       refName,
       (ref.saved_kwh < 0 ? "−" : "") + big,
       [share, rest].filter(Boolean).join(" · "),
-      `Your settings against keeping ${setpoint(refT)} all day, over the last ${plural(ref.days || 0, "day", "days")}.`
+      `Your settings against ${setpoint(refT)} all day, last ${plural(ref.days || 0, "day", "days")}.`
     );
   }
 
@@ -745,18 +745,18 @@ function twinFigures(d) {
   const src = (deg.up && deg.up.source) || deg.source;
   const c = `<div class="fig"><div class="fig-label">One degree</div>${
     pairs || `<div class="fig-value">${NONE}</div>`
-  }<p class="fig-note">${pairs ? (src === "twin" ? "For today's weather, from the twin's runs a degree apart." : "Estimated from your energy use until the twin is ready.") : "Needs about 10 days of heating or cooling this season."}</p></div>`;
+  }<p class="fig-note">${pairs ? (src === "twin" ? "Today's weather, from the twin." : "Estimated from metered energy.") : "Needs about 10 days of heating or cooling this season."}</p></div>`;
   return `<div class="figs">${a}${b}${c}</div>`;
 }
 
 function savingsHome(d) {
   const tw = d.twin;
-  if (!tw) return card("Savings", empty("The twin has no data yet."));
+  if (!tw) return card("Savings", empty("No twin data yet."));
   const band = num((tw.effect || {}).band ?? (tw.reference || {}).band);
   const meta = TRUSTED.includes(tw.grade) && band != null ? `modeled, about ±${fmt(band * 100, 0)}%` : "modeled";
   return card("Savings", twinFigures(d), {
     meta,
-    help: "The twin is a model fitted to your house. It replays each day with your real settings and grades itself on how close it lands to your actual energy. Once it is trusted, its runs with other settings give these figures: like for like, same weather, same house.",
+    help: "From the twin, a model of the house fitted to your metered energy. It simulates each day with your settings and with the alternatives, in the same weather.",
     docs: true,
   });
 }
@@ -784,40 +784,40 @@ function learningCard(d) {
   const other = season === "heat" ? "Cooling" : "Heating";
 
   let twinItem;
-  if (TRUSTED.includes(tw.grade)) twinItem = item(true, `The twin reports savings (graded ${esc(tw.grade)}).`);
-  else if (tw.grade === "idle") twinItem = item(false, "The twin needs more heating or cooling to check itself against.", "waits for the weather");
-  else if (tw.grade === "poor") twinItem = item(false, "The twin does not match your house well enough yet, so its figures are hidden.", "keeps learning");
+  if (TRUSTED.includes(tw.grade)) twinItem = item(true, `Twin graded ${esc(tw.grade)}.`);
+  else if (tw.grade === "idle") twinItem = item(false, "Twin: too little heating or cooling to grade.", "");
+  else if (tw.grade === "poor") twinItem = item(false, "Twin graded poor. Figures hidden.", "");
   else {
     const left = fitNeed + Math.max(0, gradeNeed - graded);
-    twinItem = item(false, `The twin: ${fmt(graded, 0)} of ${fmt(gradeNeed, 0)} graded days.`, `about ${plural(left, "day", "days")} to go`);
+    twinItem = item(false, `Twin: ${fmt(graded, 0)} of ${fmt(gradeNeed, 0)} graded days.`, `about ${plural(left, "day", "days")} to go`);
   }
 
   const stages = [
     ["First hours", [
       Lr.history_replayed
-        ? item(true, "Replayed your thermostat's recent history.")
-        : item(false, "Replaying up to 10 days of thermostat history.", "within the first hours"),
+        ? item(true, "Thermostat history replayed.")
+        : item(false, "Replaying up to 10 days of thermostat history.", ""),
       sched >= schedNeed
-        ? item(true, "Knows your thermostat's schedule, so the forecast can follow it.")
-        : item(false, `Learning your thermostat's schedule: ${fmt(sched, 0)} of ${fmt(schedNeed, 0)} days.`, `about ${plural(schedNeed - sched, "day", "days")} to go`),
+        ? item(true, "Thermostat schedule learned.")
+        : item(false, `Thermostat schedule: ${fmt(sched, 0)} of ${fmt(schedNeed, 0)} days.`, `about ${plural(schedNeed - sched, "day", "days")} to go`),
     ]],
     ["First two weeks", [
-      item(cover >= 70, `Model coverage ${pct(cover)}.`, cover >= 70 ? "" : "fills in as the weather varies", cover),
+      item(cover >= 70, `Model coverage ${pct(cover)}.`, cover >= 70 ? "" : "needs more varied weather", cover),
       arch >= archNeed
-        ? item(true, "Energy trend lines are ready.")
+        ? item(true, "Energy trend lines ready.")
         : item(false, `Energy trend lines: ${fmt(arch, 0)} of ${fmt(archNeed, 0)} days.`, `about ${plural(archNeed - arch, "day", "days")} to go`),
     ]],
     ["About a month", [
       twinItem,
       usual.length
-        ? item(true, `Knows your usual ${usual.map((s) => (s === "cool" ? "cooling" : "heating")).join(" and ")} schedule.`)
-        : item(false, "Learning your usual schedule from days it does not control.", "about a week"),
+        ? item(true, `Usual ${usual.map((s) => (s === "cool" ? "cooling" : "heating")).join(" and ")} schedule learned.`)
+        : item(false, "Usual schedule: needs days without control.", "about a week"),
       meterDays == null ? null : meterDays <= 0
-        ? item(true, "The meter check has its baseline.")
-        : item(false, "The meter check is building its baseline.", `about ${plural(meterDays, "day", "days")} to go`),
+        ? item(true, "Meter check baseline ready.")
+        : item(false, "Meter check baseline.", `about ${plural(meterDays, "day", "days")} to go`),
     ]],
     ["A new season", [
-      item(heat >= 70 && coolC >= 70, `Heating ${pct(heat)}, cooling ${pct(coolC)} covered.`, (season === "heat" ? coolC : heat) >= 70 ? "" : `${other.toLowerCase()} fills in when ${season === "heat" ? "warm" : "cold"} weather arrives`, null, heat + coolC > 0),
+      item(heat >= 70 && coolC >= 70, `Heating ${pct(heat)}, cooling ${pct(coolC)} covered.`, (season === "heat" ? coolC : heat) >= 70 ? "" : `${other.toLowerCase()} needs ${season === "heat" ? "warm" : "cold"} weather`, null, heat + coolC > 0),
     ]],
   ];
   const html = stages
@@ -832,7 +832,7 @@ function learningCard(d) {
     })
     .join("");
   return card("Learning", `<ol class="stages">${html}</ol>`, {
-    help: "What it has learned so far and what comes next. Coverage is how much of the weather you get it has measured; the twin needs about a month before it reports savings.",
+    help: "Coverage is the share of your outdoor temperature range with enough measurements. The twin needs about a month before it reports savings.",
     docs: true,
   });
 }
@@ -902,7 +902,7 @@ function todayChart(d, W) {
   const plan = entries(d)
     .filter((e) => e.v != null && e.e > now && e.s < t1)
     .map((e) => ({ s: Math.max(e.s, now), e: Math.min(e.e, t1), v: tA(e.v) }));
-  if (inPts.length < 2 && fcIn.length < 2) return { html: empty("Waiting for the first hours of history and a forecast."), legend: "" };
+  if (inPts.length < 2 && fcIn.length < 2) return { html: empty("Needs a few hours of history and a forecast."), legend: "" };
 
   const ys = inPts.concat(fcIn).map((p) => p[1]);
   for (const p of fc) if (p.t + HOUR > now) [p.lo, p.hi].forEach((v) => v != null && ys.push(v));
@@ -1062,7 +1062,7 @@ function todayChart(d, W) {
     inPts.length > 1 && ["k-indoor", "Indoor"],
     fcIn.length > 1 && ["k-indoor k-dash", "Forecast"],
     sp.length && ["k-sp", "Setpoint"],
-    plan.length && ["k-sp k-dash" + (planned ? "" : " k-faint"), planned ? "Planned setpoint" : "Its plan, not applied"],
+    plan.length && ["k-sp k-dash" + (planned ? "" : " k-faint"), planned ? "Planned setpoint" : "Plan, not applied"],
     fc.some((q) => q.lo != null) && ["k-band", "Comfort range"],
     p90 && fcIn.length > 1 && ["k-fan", "Forecast spread, 9 in 10"],
     outPts.length > 1 && ["k-out", "Outdoor"],
@@ -1132,8 +1132,8 @@ function renderToday(d, L) {
   const basis = (d.schedule || {}).basis;
   return `${todayTiles(d)}
     ${card("Last 24 hours and next 24", tl.legend + tl.html, {
-      meta: basis === "thermostat" ? "forecast follows your thermostat's schedule" : basis === "passive" ? "forecast with the system off" : "",
-      help: "Indoor is the temperature your thermostat compares with its setpoint. The dashed lines are the forecast; with control off it follows your thermostat's own schedule. The shaded band is the comfort range the plan keeps to, and the fan shows how far 9 in 10 past forecasts were off. Hover, tap or use the arrow keys on the chart to read values.",
+      meta: basis === "thermostat" ? "forecast uses the thermostat's schedule" : basis === "passive" ? "forecast with the system off" : "",
+      help: "Indoor is the temperature the thermostat compares with its setpoint. Dashed lines are forecasts. The grey band is the comfort range and the blue band covers 9 in 10 past forecast errors.",
     })}
     ${card("Details", details("today-plan", "Plan, hour by hour", planTable(d)) + details("today-inputs", "Inputs", inputsTable(d)), { cls: "details-card" })}`;
 }
@@ -1233,7 +1233,7 @@ function responseChart(d, W) {
 
 function leadChart(ver, W, h = 170) {
   const leads = (ver && ver.leads) || [];
-  if (!leads.length) return empty(`Scoring starts with the next plan. ${plural((ver && ver.samples) || 0, "sample", "samples")} so far.`);
+  if (!leads.length) return empty(`${plural((ver && ver.samples) || 0, "sample", "samples")} so far.`);
   const xMax = Math.max(...leads.map((l) => l.lead));
   const yMax = Math.max(tD(0.5), ...leads.map((l) => tD(Math.max(l.mae, l.no_change_mae)))) * 1.15;
   const line = (sx, sy, k, cls) =>
@@ -1308,24 +1308,24 @@ function renderHouse(d, L) {
   const lLast = leads[leads.length - 1];
   return `${tiles([
     tile("Model coverage", fmt(M.confidence, 0), { unit: "%", sub: num(M.observations) != null ? `${fmt(M.observations, 0)} measurements` : "" }),
-    tile("Forecast, 1 h ahead", l1 ? `±${tempDiff(l1.mae, 1)}` : NONE, { sub: l1 ? "typical miss" : "scoring starts with the next plan" }),
+    tile("Forecast, 1 h ahead", l1 ? `±${tempDiff(l1.mae, 1)}` : NONE, { sub: l1 ? "typical miss" : "no scores yet" }),
     tile(`Forecast, ${lLast ? lLast.lead : 24} h ahead`, lLast && lLast !== l1 ? `±${tempDiff(lLast.mae, 1)}` : NONE, { sub: lLast && lLast !== l1 ? `assuming no change: ±${tempDiff(lLast.no_change_mae, 1)}` : "" }),
-    tile("Time constant", fmt(M.time_constant_h, 0), { unit: "h", sub: "how slowly it drifts to the outdoors" }),
+    tile("Time constant", fmt(M.time_constant_h, 0), { unit: "h", sub: "drift toward outdoors" }),
     M.aux_threshold_learned ? tile("Backup heat below", fmt(tA(M.aux_threshold), 0), { unit: unitName(), sub: "learned" }) : "",
   ])}
   <div class="row r64">
     ${card("Response to outdoor temperature", responseChart(d, L.wide64), {
       meta: num(M.observations) != null ? `${fmt(M.observations, 0)} measurements` : "",
-      help: "Each dot is the measured change in indoor temperature per hour at one outdoor temperature. Drift is how fast the house warms or cools with the system off; heating and cooling are the rates while it runs. Coverage, in the strip below, is how many measurements back each degree: it fills in as the weather varies, and heating and cooling are learned separately.",
+      help: "Each dot is the measured indoor change per hour at one outdoor temperature. Drift is with the system off. The strip below shows how many measurements each degree has.",
     })}
     ${card("Forecast error by how far ahead", leadChart(ver, L.side, L.two ? 360 : 170), {
       meta: ver.samples ? `${fmt(ver.samples, 0)} samples, ${fmt(ver.span_days, 0)} days` : "",
-      help: "How far the indoor forecast was off, by how far ahead it looked, against simply assuming the temperature would not change. Lower is better.",
+      help: "Indoor forecast error by lead time, against assuming no change.",
     })}
   </div>
   <div class="row r2">
-    ${card("Bias by hour of day", biasChart(ver.by_hour || [], "bias-hour", L.half, (r) => String(r.hour).padStart(2, "0"), 3), { help: "Actual minus forecast, one hour ahead, averaged by hour of day. Bars below the line: the house ended up colder than forecast." })}
-    ${card("Bias by outdoor temperature", biasChart(ver.by_outdoor || [], "bias-out", L.half, (r) => temp(r.bin, 0), 1), { help: "Actual minus forecast, one hour ahead, averaged by outdoor temperature." })}
+    ${card("Bias by hour of day", biasChart(ver.by_hour || [], "bias-hour", L.half, (r) => String(r.hour).padStart(2, "0"), 3), { help: "Actual minus forecast, one hour ahead, by hour of day. Below the line, the house was colder than forecast." })}
+    ${card("Bias by outdoor temperature", biasChart(ver.by_outdoor || [], "bias-out", L.half, (r) => temp(r.bin, 0), 1), { help: "Actual minus forecast, one hour ahead, by outdoor temperature." })}
   </div>
   ${card("Details", details("house-params", "Parameters", paramsTable(d)) + details("house-leads", "Accuracy by lead time", leadTable(ver)), { cls: "details-card" })}`;
 }
@@ -1464,7 +1464,7 @@ function energyScatter(d, W) {
   const pts = (E.days || []).filter((x) => x.out != null && x.kwh != null);
   if (pts.length < 3) {
     const need = (E.baseline_days || 0) + (E.days_until_fit || 0);
-    return empty(`${plural(pts.length, "metered day", "metered days")} so far. The baseline has ${fmt(E.baseline_days || 0, 0)} of the ${fmt(need, 0)} days it needs.`);
+    return empty(`${plural(pts.length, "metered day", "metered days")}. Baseline: ${fmt(E.baseline_days || 0, 0)} of ${fmt(need, 0)} days.`);
   }
   const xs = pts.map((p) => tA(p.out));
   const step = U.celsius ? 5 : 10;
@@ -1489,20 +1489,20 @@ function energyScatter(d, W) {
 function meterCheck(d) {
   const m = d.meter_check;
   const E = d.energy || {};
-  if (!m) return empty("The meter check is not available yet.");
+  if (!m) return empty("No meter check yet.");
   let verdict;
-  if (m.agrees === true) verdict = ["ok", "✓", "The meter agrees with the twin."];
-  else if (m.agrees === false) verdict = ["warn", "!", "The meter and the twin disagree."];
-  else verdict = ["note", "…", "Not enough to compare yet."];
+  if (m.agrees === true) verdict = ["ok", "✓", "Meter and twin agree."];
+  else if (m.agrees === false) verdict = ["warn", "!", "Meter and twin disagree."];
+  else verdict = ["note", "…", "Not enough data to compare."];
   const lines = [];
-  const arm = m.twin_arm === "plan" ? "would have saved by following its plan" : "saved";
+  const arm = m.twin_arm === "plan" ? "plan would have saved" : "saved";
   lines.push(["Twin, modeled", num(m.twin_kwh) == null ? "no figure yet" : `${kwh(m.twin_kwh)} ${arm}, over ${plural(m.twin_days || 0, "day", "days")}`]);
   if (num(m.measured_kwh) != null) {
     const unc = num(m.measured_uncertainty_kwh) != null ? ` ± ${fmt(m.measured_uncertainty_kwh, 0)}` : "";
     lines.push(["Meter, measured", `${fmt(m.measured_kwh, m.measured_kwh < 10 ? 1 : 0)}${unc} kWh saved${num(m.measured_pct) != null ? ` (${pct(m.measured_pct)})` : ""}, over ${plural(m.measured_days || 0, "day", "days")}`]);
   } else {
     const need = num(E.days_until_fit);
-    lines.push(["Meter, measured", need ? `needs about ${plural(need, "more day", "more days")} of your own settings for its baseline, then days the optimizer runs` : "needs days the optimizer runs to compare with its baseline"]);
+    lines.push(["Meter, measured", need ? `needs about ${plural(need, "more day", "more days")} without control, then days with control` : "needs days with control"]);
   }
   const t = m.ab_trial;
   if (t && (t.active || t.completed || t.optimizer_on_days || t.optimizer_off_days)) {
@@ -1511,7 +1511,7 @@ function meterCheck(d) {
   } else {
     lines.push(["A/B trial", "none run. The <span class=\"mono\">heatpump_optimizer.start_ab_trial</span> action alternates control on and off by day, the strongest check there is."]);
   }
-  const why = m.agrees === false ? note("One of the two is off. Treat the twin's savings with care until they agree; more days usually settle it.") : "";
+  const why = m.agrees === false ? note("The savings figure is not confirmed by the meter.") : "";
   return `<div class="verdict tone-${verdict[0]}"><span class="mark" aria-hidden="true">${verdict[1]}</span>${esc(verdict[2])}</div><dl class="kv">${lines.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>${why}`;
 }
 
@@ -1538,18 +1538,18 @@ function renderEnergy(d, L) {
   <div class="row r64">
     ${card(`${cooling ? "Cooling" : "Heating"} hours against outdoor temperature`, runtimeScatter(d, cooling, L.wide64), {
       meta: `${plural(days.length, "day", "days")}${cooling ? "" : `, ${fmt(auxDays, 0)} with backup heat`}`,
-      help: "Each dot is a day. Colder days need more heating; the line is the fitted trend and the band covers most days. Ringed dots are days the backup heat ran.",
+      help: "Each dot is a day. The line is the fitted trend. Ringed dots are days backup heat ran.",
     })}
     ${card("Running hours by month", monthsChart(d, L.side))}
   </div>
   <div class="row r2">
-    ${card(`${cooling ? "Cooling" : "Heating"} minutes by hour`, heatmap(d, cooling, L.half), { help: "Minutes the system ran in each hour over the last three weeks, with each day's total and mean outdoor temperature." })}
-    ${card("Morning warm-ups", recoveriesTable(d, L.narrow), { help: "Each morning climb from the night setting to the day setting: when it started, how long it took and whether the house was warm by the deadline." })}
+    ${card(`${cooling ? "Cooling" : "Heating"} minutes by hour`, heatmap(d, cooling, L.half), { help: "Minutes run in each hour, last three weeks, with each day's total and mean outdoor temperature." })}
+    ${card("Morning warm-ups", recoveriesTable(d, L.narrow), { help: "Each morning warm-up: start, duration, and whether the house was warm by the set time." })}
   </div>
   <div class="row r2">
-    ${card("Metered energy against outdoor temperature", energyScatter(d, L.half), { help: "Each dot is a day of metered HVAC energy. Days on your own settings form the baseline the meter check compares with." })}
+    ${card("Metered energy against outdoor temperature", energyScatter(d, L.half), { help: "Each dot is a day of metered HVAC energy. Days without control form the baseline." })}
     ${card("Meter check", meterCheck(d), {
-      help: "The twin estimates what the optimizer saved by simulation. The meter check compares your measured energy with a weather-adjusted baseline from days it did not control. When the two agree within their uncertainties, the twin's figure is backed by your meter. An A/B trial, if you run one, is the strongest check.",
+      help: "Compares metered energy on days with control against a weather-adjusted baseline from days without it, and checks the result against the twin. An A/B trial is a stronger check.",
       docs: true,
     })}
   </div>`;
@@ -1570,11 +1570,11 @@ function savingsTiles(d) {
   const eff = tw.effect;
   const ref = tw.reference || {};
   const out = [];
-  const effName = eff && eff.key === "plan" ? "Its plan would have saved" : "Optimizer saved";
+  const effName = eff && eff.key === "plan" ? "Plan would have saved" : "Optimizer saved";
   if (eff && trusted && num(eff.kwh) != null) {
     const [v, rest] = fig(eff.kwh, eff.cost, eff.co2_g);
     out.push(tile(effName, v, { sub: [rest, `${plural(eff.days || 0, "day", "days")}, ${eff.key === "plan" ? "watching" : "vs your usual schedule"}`].filter(Boolean).join(" · ") }));
-  } else out.push(tile(effName, NONE, { sub: eff ? reason : "needs your usual schedule first" }));
+  } else out.push(tile(effName, NONE, { sub: eff ? reason : "needs your usual schedule" }));
   if (trusted && num(ref.saved_kwh) != null) {
     const [v, rest] = fig(ref.saved_kwh, ref.saved_cost, ref.saved_co2_g);
     out.push(tile(`vs holding ${setpoint(cooling ? ref.cool_f : ref.heat_f)}`, v, { sub: [num(ref.pct) != null ? `${fmt(Math.abs(ref.pct) * 100, 0)}% ${ref.saved_kwh < 0 ? "more" : "less"}` : "", rest].filter(Boolean).join(" · ") }));
@@ -1590,7 +1590,7 @@ function savingsTiles(d) {
   const life = tw.lifetime;
   if (life && num(life.kwh) != null && life.days) {
     const [v, rest] = fig(life.kwh, life.cost, life.co2_g);
-    out.push(tile("Saved since it started", v, { sub: [rest, life.since ? `since ${dateLabel(life.since)}` : ""].filter(Boolean).join(" · ") }));
+    out.push(tile("Saved, all time", v, { sub: [rest, life.since ? `since ${dateLabel(life.since)}` : ""].filter(Boolean).join(" · ") }));
   }
   return tiles(out);
 }
@@ -1731,27 +1731,27 @@ function armsTable(tw) {
 
 function renderSavings(d, L) {
   const tw = d.twin;
-  if (!tw) return card("Savings", empty("The twin has no data yet."));
+  if (!tw) return card("Savings", empty("No twin data yet."));
   const trusted = TRUSTED.includes(tw.grade);
   const acc = num(tw.gain) == null ? "" : `${signed((tw.gain - 1) * 100, 0)}%, daily ±${fmt((tw.daily_error || 0) * 100, 0)}%, ${esc(String(tw.grade).replace("_", " "))}`;
   return `${savingsTiles(d)}
   <div class="row r64">
     ${card("Actual against the twin, daily", twinDaily(tw, L.wide64), {
       meta: plural((tw.daily || []).length, "day", "days"),
-      help: "The twin is a model fitted to your house. Each day it replays your real settings; when it lands close to your actual energy, its runs with other settings can be trusted. Until it is graded good or fair, the savings figures stay hidden.",
+      help: "The twin simulates each day with your real settings and is graded on how close it comes to your metered energy. Savings figures show only when the grade is good or fair.",
       docs: true,
     })}
-    ${card("Cost of a degree", degreeChart(tw, L.side), { meta: "modeled", help: "From the twin's runs a degree apart, by outdoor temperature: the extra energy one more degree of comfort takes in a day. The line is the same from a fit of your actual energy use." })}
+    ${card("Cost of a degree", degreeChart(tw, L.side), { meta: "modeled", help: "Extra energy per day for one more degree of comfort, by outdoor temperature. Dots are from the twin and the line is fitted to metered energy." })}
   </div>
   <div class="row r2">
     ${card("Twin error by outdoor temperature", twinErrors(tw, L.half), {
       meta: acc,
-      help: "How far the twin's daily energy lands from your actual energy, by outdoor temperature. The meta line gives the overall gap, the typical daily gap and the grade; within about 10% overall is good.",
+      help: "Twin minus actual daily energy, by outdoor temperature. Within about 10% overall is graded good.",
     })}
-    ${card("Backup heat", auxDays(tw, L.half), { meta: "last 30 days", help: "Hours the backup (strip) heat ran each day, by cause: warming up after a setback, cold weather, or other." })}
+    ${card("Backup heat", auxDays(tw, L.half), { meta: "last 30 days", help: "Hours of backup (strip) heat each day, by cause." })}
   </div>
   <div class="row r2">
-    ${card("Same weather, last year", yoyTable(tw.yoy), { meta: "running time", help: "This year's running time against last year's in the same weather, split into what changed in the house and what changed in your settings." })}
+    ${card("Same weather, last year", yoyTable(tw.yoy), { meta: "running time", help: "Running time this year against last year in the same weather, split into house and settings." })}
     ${card("Details", details("savings-arms", trusted ? "The twin's runs, last 30 days (modeled)" : "The twin's runs, last 30 days", armsTable(tw)), { cls: "details-card" })}
   </div>`;
 }
@@ -1982,7 +1982,7 @@ class HeatPumpOptimizerPanel extends HTMLElement {
         html = render(d, L, this._control());
       } catch (e) {
         console.warn("HPO: render failed", e);
-        html = card("Heat Pump Optimizer", empty("This view could not be drawn from the data received."));
+        html = card("Heat Pump Optimizer", empty("This view could not be drawn."));
       }
     }
     this._main.innerHTML = html;

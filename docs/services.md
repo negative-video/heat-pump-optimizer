@@ -6,7 +6,7 @@
 
 ### `heatpump_optimizer.force_reoptimize`
 
-Re-run the schedule optimizer with the latest forecast.
+Rebuilds the plan from the latest forecast.
 
 ```yaml
 service: heatpump_optimizer.force_reoptimize
@@ -14,7 +14,7 @@ service: heatpump_optimizer.force_reoptimize
 
 ### `heatpump_optimizer.pause` / `resume`
 
-Pause control (the thermostat holds its current setpoint) or resume it and re-plan. While paused, the **Status** entity reads **Paused**.
+`pause` stops setpoint writes, and the thermostat holds its current setpoint. `resume` restarts control and rebuilds the plan. While paused, the **Status** entity reads **Paused**.
 
 ```yaml
 service: heatpump_optimizer.pause
@@ -24,11 +24,11 @@ service: heatpump_optimizer.pause
 service: heatpump_optimizer.resume
 ```
 
-These are for automations: "pause while the windows are open", for example. To turn control on or off for good, use the **Control** switch instead. With control off, `pause` and `resume` do nothing, and turning control on clears a pause.
+These services are meant for automations, such as pausing while the windows are open. To turn control on or off permanently, use the **Control** switch. With control off, `pause` and `resume` do nothing, and turning control on clears a pause.
 
 ### `heatpump_optimizer.set_occupancy`
 
-Override occupancy detection.
+Overrides occupancy detection. `auto` returns to detection.
 
 ```yaml
 service: heatpump_optimizer.set_occupancy
@@ -38,7 +38,7 @@ data:
 
 ### `heatpump_optimizer.demand_response`
 
-Temporarily widen the comfort range by 3°F on each side to reduce HVAC load. Restores itself after the duration (15 to 480 minutes, 60 by default). Ignored while control is off.
+`reduce` widens the comfort range by 3°F on each side to reduce HVAC load. The range is restored after the duration (15 to 480 minutes, 60 by default) or by `restore`. Ignored while control is off.
 
 ```yaml
 service: heatpump_optimizer.demand_response
@@ -49,7 +49,7 @@ data:
 
 ### `heatpump_optimizer.export_model` / `import_model`
 
-Export the learned thermal model as JSON for backup or transfer, or import a previously exported one. `export_model` returns the model as its response.
+`export_model` returns the learned thermal model as JSON in its response, for backup or transfer. `import_model` loads an exported model and overwrites the current one.
 
 ```yaml
 service: heatpump_optimizer.export_model
@@ -63,9 +63,9 @@ data:
 
 ### `heatpump_optimizer.reset_model`
 
-Reset the learned model and profiler to a fresh start, then replay recorder history straight away. Use this after changes that make old learning wrong, such as major insulation work or new equipment.
+Resets the learned model and the profiler, then replays recorder history. Use it after a change that makes old learning wrong, such as major insulation work or new equipment.
 
-The meter check's record of metered energy is kept: it is measured history, not a learned model. The twin is not cleared either.
+The meter check's record of metered energy, the twin and the thermostat offset are kept.
 
 ```yaml
 service: heatpump_optimizer.reset_model
@@ -73,7 +73,7 @@ service: heatpump_optimizer.reset_model
 
 ### `heatpump_optimizer.rebootstrap`
 
-Re-run the history replay: up to 10 days of recorder history through the model. Does not clear existing learning; it just feeds more data. Useful if the first replay failed, for example because the recorder was not ready at startup.
+Re-runs the history replay, which feeds up to 10 days of recorder history through the model. Existing learning is kept. Use it if the first replay failed, for example because the recorder was not ready at startup.
 
 ```yaml
 service: heatpump_optimizer.rebootstrap
@@ -81,7 +81,7 @@ service: heatpump_optimizer.rebootstrap
 
 ### `heatpump_optimizer.start_ab_trial` / `stop_ab_trial` / `ab_trial_result`
 
-A controlled experiment: the optimizer is held on for a block of days, then off for a block, alternating, while metered energy per degree-day accumulates separately for each. `ab_trial_result` reports the standing; the **A/B trial** diagnostic shows it too.
+An A/B trial holds control on for a block of days, then off for a block, and repeats. Metered energy per degree-day is collected separately for each arm. `stop_ab_trial` ends the trial early and keeps the days collected. `ab_trial_result` returns the standing, which the **A/B trial** diagnostic also shows.
 
 ```yaml
 service: heatpump_optimizer.start_ab_trial
@@ -90,11 +90,13 @@ data:
   total_days: 28   # trial length, 2 to 180
 ```
 
-Both arms are metered and neither depends on a model, so this is the strongest check there is on whether the integration helps in your house. It can return a loss or "no measurable difference": a verdict needs at least four days in each arm and a t-statistic of 2 or better. The trial needs the **Control** switch on. During off blocks the integration is paused (Status reads **Paused**) and your thermostat follows its own schedule. Pausing it yourself always takes precedence over a running trial. A finished trial is part of the [meter check](how-it-works.md#the-meter-check).
+Both arms are metered and neither depends on a model. The result can be a saving, a loss or "no measurable difference". A verdict needs at least four days in each arm and a t-statistic of 2 or better.
+
+The trial needs the **Control** switch on. During off blocks the integration is paused (Status reads **Paused**) and the thermostat follows its own schedule. A pause you set yourself takes precedence over a running trial. A finished trial is part of the [meter check](how-it-works.md#the-meter-check).
 
 ### `heatpump_optimizer.set_constraint`
 
-Apply a temporary constraint from an external energy manager or automation. It expires after the duration.
+Applies a temporary constraint from an external energy manager or automation. The constraint expires after the duration.
 
 ```yaml
 service: heatpump_optimizer.set_constraint
@@ -105,9 +107,16 @@ data:
   source: my_automation
 ```
 
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `type` | required | `max_temp`, `min_temp`, `max_power` or `pause_until` |
+| `value` | 0 | °F for `max_temp` and `min_temp`, watts for `max_power`. Ignored for `pause_until` |
+| `duration_minutes` | 60 | How long the constraint lasts |
+| `source` | `service_call` | A name for whatever set the constraint |
+
 ### `heatpump_optimizer.import_thermostat_history`
 
-Imports a [Beestat](https://beestat.io/) 5-minute CSV export, so the twin and the Energy tab have earlier seasons to work from. Days already recorded are kept; an import never replaces a day the integration recorded itself. The file's folder must be listed under `allowlist_external_dirs` in `configuration.yaml`.
+Imports a [Beestat](https://beestat.io/) 5-minute CSV export, which gives the twin and the Energy tab earlier seasons. An import does not replace a day that is already recorded. The file's folder must be listed under `allowlist_external_dirs` in `configuration.yaml`.
 
 ```yaml
 service: heatpump_optimizer.import_thermostat_history
@@ -117,13 +126,13 @@ data:
 
 How the export is read:
 
-- **The house is rebuilt from the room sensor columns.** Each `<name> - Temperature` column is a room, and the house temperature (H) is built from them with the same code the live cycle uses. Ecobee's own `Indoor Temperature` column, what it compared with its setpoints, becomes the thermostat offset (b).
-- **Days without sensor data feed the runtime views only.** Beestat keeps about three months of sensor data against about a year of thermostat data. A day counts as a house day when at least 80% of its rows carry room readings; the others go to the Energy tab's runtime views and stay out of the twin. The response counts them as `runtime_only`.
-- **Runtime is complete.** Stage 1 and stage 2 are added together, for the compressor and for the strips (Beestat stores stage 1 as the time only stage 1 ran). Emergency heat (`auxiliary_heat`) counts as heating on strips.
-- **Celsius exports are converted.**
+- Each `<name> - Temperature` column is a room. The house temperature (H) is built from the room columns with the same code the live cycle uses. Ecobee's own `Indoor Temperature` column, which it compared with its setpoints, becomes the thermostat offset (b).
+- Beestat keeps about three months of sensor data and about a year of thermostat data. A day counts as a house day when at least 80% of its rows carry room readings. The other days go to the Energy tab's runtime views and stay out of the twin. The response counts them as `runtime_only`.
+- Stage 1 and stage 2 runtime are added together, for the compressor and for the strips (Beestat stores stage 1 as the time only stage 1 ran). Emergency heat (`auxiliary_heat`) counts as heating on strips.
+- Celsius exports are converted.
 - Only days with at least 20 hours of rows are kept.
 
-The response lists what happened:
+The response has these keys:
 
 | Key | Meaning |
 |-----|---------|
@@ -134,11 +143,11 @@ The response lists what happened:
 | `runtime_only` | Days without room sensor data: runtime views only |
 | `archive_days` | Days merged into the Energy tab's history |
 
-Imported days help the twin fit your house. Its 30-day figures and its grade use only the days it recorded itself.
+Imported days are used to fit the twin to your house. The twin's 30-day figures and its grade use only the days the integration recorded itself.
 
 ## Events
 
-The integration fires these events for use in automations:
+The integration fires these events:
 
 | Event | When | Data |
 |-------|------|------|
@@ -149,17 +158,17 @@ The integration fires these events for use in automations:
 | `heatpump_optimizer_safe_mode_entered` | The forecast is stale (over 6 hours old) | `reason` |
 | `heatpump_optimizer_disturbed` | The house strayed far from the plan (a window open, a party) | `error`, `actual_temp`, `predicted_temp` |
 | `heatpump_optimizer_confidence_reached` | Model confidence first reached 50% | `confidence`, `observations` |
-| `heatpump_optimizer_baseline_complete` | The twin first knows the household's usual schedule, which the optimizer's effect is measured against | `seasons` |
+| `heatpump_optimizer_baseline_complete` | The twin first has the household's usual schedule, which the effect of control is measured against | `seasons` |
 | `heatpump_optimizer_preconditioning_start` | Pre-arrival conditioning started | `arrival_time`, `estimated_runtime_minutes`, `temperature_gap`, `arrival_source` |
 | `heatpump_optimizer_calendar_override` | Presence overrode the calendar (someone came home early) | `reason`, `calendar_mode`, `effective_mode` |
 | `heatpump_optimizer_profile_changed` | Thermostat profile control set a new profile | `old_profile`, `new_profile`, `effective_mode` |
 | `heatpump_optimizer_demand_response` | Demand response started, was restored, or expired | `mode` (`reduce`, `restore` or `auto_restored`) |
 
-The usual schedule needs at least five weekdays and two weekend days from the last 60 on which the optimizer did not control the thermostat; days replayed from the recorder count. The savings accuracy tier and its `accuracy_tier_changed` event were removed with the old comparison house.
+The usual schedule needs at least five weekdays and two weekend days from the last 60 on which the integration did not control the thermostat. Days replayed from the recorder count.
 
 ## Automation examples
 
-### Notify when the twin can measure the optimizer
+### Notify when the usual schedule is known
 
 ```yaml
 automation:

@@ -1,42 +1,37 @@
 reset_model:
-  name: Reset Learned Model
+  name: Reset model
   description: >-
-    Reset the learned house model and the profiler to a fresh start, then replay
-    recorder history so it begins relearning at once. The metered energy history,
-    the twin and the thermostat offsets are kept. Use this after a big change to
-    the house or the equipment.
+    Clears the learned model and replays recorder history to start it again. Metered energy history, the twin and the thermostat offsets are kept.
 
 rebootstrap:
-  name: Re-bootstrap from History
+  name: Replay history
   description: >-
-    Re-run the history bootstrap process, replaying up to 10 days of recorder
-    history through the thermal model. Useful if the initial bootstrap failed
-    (e.g., recorder wasn't ready at startup) or if you want to refresh the
-    model with recent historical data.
+    Replays up to 10 days of recorder history into the model. Use it if the replay at startup failed.
 
 force_reoptimize:
-  name: Force Re-optimization
-  description: Immediately re-run the schedule optimizer with the latest forecast.
+  name: Replan now
+  description: >-
+    Rebuilds the plan from the latest forecast.
 
 pause:
-  name: Pause Optimization
+  name: Pause
   description: >-
-    Pause active optimization and stop writing setpoints to the thermostat.
-    The thermostat will hold its current setpoint.
+    Stops setting the thermostat until resumed.
 
 resume:
-  name: Resume Optimization
+  name: Resume
   description: >-
-    Resume optimization after a manual pause. Triggers an immediate
-    re-optimization with current conditions.
+    Resumes after a pause.
 
 set_occupancy:
-  name: Set Occupancy Mode
-  description: Override the occupancy detection with a specific mode.
+  name: Set occupancy
+  description: >-
+    Overrides presence detection.
   fields:
     mode:
       name: Mode
-      description: The occupancy mode to set.
+      description: >-
+        home, away, vacation, or auto to return to detection.
       required: true
       selector:
         select:
@@ -47,15 +42,14 @@ set_occupancy:
             - "auto"
 
 demand_response:
-  name: Demand Response
+  name: Demand response
   description: >-
-    Activate or deactivate demand response mode. When active, comfort bounds are
-    temporarily widened to reduce HVAC load. Automatically restores after the
-    specified duration.
+    Reduces HVAC load for a time, or ends the reduction.
   fields:
     mode:
       name: Mode
-      description: Whether to reduce load or restore normal operation.
+      description: >-
+        Reduce load or return to normal.
       required: true
       selector:
         select:
@@ -64,7 +58,8 @@ demand_response:
             - "restore"
     duration_minutes:
       name: Duration (minutes)
-      description: How long to maintain demand response mode before auto-restoring.
+      description: >-
+        Normal operation returns after this long.
       default: 60
       selector:
         number:
@@ -74,50 +69,46 @@ demand_response:
           unit_of_measurement: minutes
 
 export_model:
-  name: Export Learned Model
+  name: Export model
   description: >-
-    Export the current learned thermal model parameters as JSON.
-    Useful for transferring to a similar installation or for backup.
+    Returns the learned model as JSON.
 
 import_model:
-  name: Import Learned Model
+  name: Import model
   description: >-
-    Import previously exported thermal model parameters. Overwrites the
-    current learned model state.
+    Loads a model returned by export_model.
   fields:
     model_data:
-      name: Model Data
-      description: The model data dictionary previously returned by export_model.
+      name: Model data
+      description: >-
+        The data returned by export_model.
       required: true
       selector:
         object:
 
 import_thermostat_history:
-  name: Import Thermostat History
+  name: Import thermostat history
   description: >-
-    Import a Beestat 5-minute export (CSV). Days with room sensor columns
-    rebuild the house temperature and give the twin last season to compare
-    against; older days with only the thermostat's reading feed the runtime
-    views. Days already recorded are kept.
+    Imports a Beestat 5-minute export (CSV). Days with room sensor columns go to the twin; older days go to the runtime charts only. Days already recorded are kept.
   fields:
     path:
       name: Path
-      description: Full path to the CSV file. The folder must be in allowlist_external_dirs.
+      description: >-
+        Full path to the CSV file. The folder must be in allowlist_external_dirs.
       required: true
       example: /config/beestat_export.csv
       selector:
         text:
 
 set_constraint:
-  name: Set Constraint
+  name: Set constraint
   description: >-
-    Apply a temporary constraint from an external energy manager or automation.
-    Useful for coordinating with other integrations that manage energy usage.
-    Constraints auto-expire after the specified duration.
+    Applies a temporary limit from an energy manager or automation.
   fields:
     type:
-      name: Constraint Type
-      description: The type of constraint to apply.
+      name: Constraint type
+      description: >-
+        max_temp, min_temp, max_power or pause_until.
       required: true
       selector:
         select:
@@ -129,8 +120,7 @@ set_constraint:
     value:
       name: Value
       description: >-
-        The constraint value. For max_temp/min_temp this is a temperature in °F.
-        For max_power this is watts. Ignored for pause_until.
+        Temperature in °F or power in watts. Not used by pause_until.
       default: 0
       selector:
         number:
@@ -139,7 +129,8 @@ set_constraint:
           step: 1
     duration_minutes:
       name: Duration (minutes)
-      description: How long the constraint remains active before auto-expiring.
+      description: >-
+        The constraint ends after this long.
       default: 60
       selector:
         number:
@@ -149,24 +140,21 @@ set_constraint:
           unit_of_measurement: minutes
     source:
       name: Source
-      description: Identifier for the integration or automation that set this constraint.
+      description: >-
+        A name for whatever set the constraint.
       default: "service_call"
       selector:
         text:
 
 start_ab_trial:
-  name: Start A/B Validation Trial
+  name: Start A/B trial
   description: >-
-    Begin an A/B trial that alternates the optimizer on and off in fixed blocks
-    and compares the two populations of metered kWh per degree-day. This is the
-    only measurement that can confirm or refute the optimizer's savings claim,
-    because both arms are measured and neither depends on the thermal model.
-    During off blocks the optimizer stops writing setpoints and your thermostat
-    follows its own schedule.
+    Alternates control on and off in blocks of days and compares metered kWh per degree-day between them. During off blocks the thermostat follows its own schedule.
   fields:
     period_days:
       name: Block length
-      description: How many days the optimizer stays on, then off, before switching.
+      description: >-
+        Days in each on or off block.
       default: 3
       selector:
         number:
@@ -176,7 +164,8 @@ start_ab_trial:
           unit_of_measurement: days
     total_days:
       name: Trial length
-      description: Total length of the trial. It ends automatically after this many days.
+      description: >-
+        The trial ends after this many days.
       default: 28
       selector:
         number:
@@ -186,14 +175,12 @@ start_ab_trial:
           unit_of_measurement: days
 
 stop_ab_trial:
-  name: Stop A/B Validation Trial
+  name: Stop A/B trial
   description: >-
-    End the running A/B trial early and resume normal optimization. Days already
-    collected are kept, so the result stays available.
+    Ends the trial. Days already collected are kept.
 
 ab_trial_result:
-  name: A/B Trial Result
+  name: A/B trial result
   description: >-
-    Return the current standing of the A/B trial: mean kWh per degree-day for the
-    optimizer-on and optimizer-off populations, the difference, whether it clears
-    the noise, and the per-day detail behind it.
+    Returns mean kWh per degree-day with control on and off, the difference and its uncertainty, and the daily figures.
+

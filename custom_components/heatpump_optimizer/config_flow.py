@@ -512,7 +512,7 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
                             options=[
                                 selector.SelectOptionDict(
                                     value=INIT_MODE_LEARNING,
-                                    label="Learn automatically (recommended)",
+                                    label="Learn automatically",
                                 ),
                                 selector.SelectOptionDict(
                                     value=INIT_MODE_IMPORT,
@@ -1060,7 +1060,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                                 ),
                                 selector.SelectOptionDict(
                                     value=AGGRESSIVENESS_BALANCED,
-                                    label="Balanced (recommended)",
+                                    label="Balanced",
                                 ),
                                 selector.SelectOptionDict(
                                     value=AGGRESSIVENESS_AGGRESSIVE,
@@ -1248,15 +1248,15 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             options=[
                                 selector.SelectOptionDict(
                                     value=MORNING_RECOVERY_WARM_BY,
-                                    label="Warm by a set time (comfort first)",
+                                    label="Warm by a set time",
                                 ),
                                 selector.SelectOptionDict(
                                     value=MORNING_RECOVERY_WAIT_FOR_WARMTH,
-                                    label="Hold a modest temperature, finish when it warms up outside (energy first)",
+                                    label="Hold and wait",
                                 ),
                                 selector.SelectOptionDict(
                                     value=MORNING_RECOVERY_AT_SLEEP_END,
-                                    label="Step up when the sleep window ends",
+                                    label="Step up when sleep ends",
                                 ),
                             ],
                             mode=selector.SelectSelectorMode.DROPDOWN,
@@ -1400,7 +1400,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             options=[
                                 selector.SelectOptionDict(
                                     value=PROFILE_TYPE_SELECT,
-                                    label="Select entity (select.*)",
+                                    label="Select entity",
                                 ),
                                 selector.SelectOptionDict(
                                     value=PROFILE_TYPE_PRESET,
@@ -1819,7 +1819,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
 
         # Build action list: Add first, then edit/remove per appliance, Done last
         options = [
-            selector.SelectOptionDict(value="add", label="Add new appliance"),
+            selector.SelectOptionDict(value="add", label="Add an appliance"),
         ]
         for i, app in enumerate(appliances):
             name = app.get("name", f"Appliance {i + 1}")
@@ -1855,23 +1855,23 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
         preset_options = [
             selector.SelectOptionDict(
                 value="hpwh",
-                label="Heat pump water heater (350W, cools your home, -9.14 BTU/W)",
+                label="Heat pump water heater (350 W, cools)",
             ),
             selector.SelectOptionDict(
                 value="electric_dryer",
-                label="Electric dryer, vented (5,000W, partial heating)",
+                label="Electric dryer, vented (5,000 W)",
             ),
             selector.SelectOptionDict(
                 value="space_heater",
-                label="Space heater (1,500W, heats your home)",
+                label="Space heater (1,500 W)",
             ),
             selector.SelectOptionDict(
                 value="media_center",
-                label="Media center or gaming PC (300W, heats your home)",
+                label="Media center or gaming PC (300 W)",
             ),
             selector.SelectOptionDict(
                 value="custom",
-                label="Custom (enter your own values)",
+                label="Custom",
             ),
         ]
 
@@ -2114,11 +2114,11 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             options=[
                                 selector.SelectOptionDict(
                                     value="simple",
-                                    label="Simple (flat sensor list)",
+                                    label="Simple",
                                 ),
                                 selector.SelectOptionDict(
                                     value="room_aware",
-                                    label="Room-Aware (per-room sensors with occupancy weighting)",
+                                    label="Room-aware",
                                 ),
                             ],
                         ),
@@ -2259,15 +2259,15 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             options=[
                                 selector.SelectOptionDict(
                                     value=WEIGHTING_MODE_EQUAL,
-                                    label="Equal (all rooms weighted the same)",
+                                    label="Equal",
                                 ),
                                 selector.SelectOptionDict(
                                     value=WEIGHTING_MODE_OCCUPIED_ONLY,
-                                    label="Occupied rooms only",
+                                    label="Occupied only",
                                 ),
                                 selector.SelectOptionDict(
                                     value=WEIGHTING_MODE_WEIGHTED,
-                                    label="Weighted (occupied rooms count more)",
+                                    label="Weighted",
                                 ),
                             ],
                         ),
