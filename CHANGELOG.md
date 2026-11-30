@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **A rebuilt dashboard with one design.** The tabs are now **Home · Today · House · Energy · Savings**.
+  - **Home** is new and opens first: what the integration is doing, in a sentence, with a button to turn control on or off; today's running time, energy, cost and CO₂; the twin's three figures (what the optimizer saved, against holding the reference, and a degree both ways) in kWh, money and CO₂; and learning progress laid out like the README's "What to expect", with time estimates from the real thresholds. Figures that need a rate or a carbon intensity say where to add one instead of showing empty tiles.
+  - **Today** (was Now), **House** (was Model) and **Savings** (was Twin) share one set of tiles and charts: units on every axis, a crosshair with a readout on every time chart that works with a mouse, touch and the arrow keys, and expert tables folded into Details. **Energy** gains a **Meter check** card.
+  - The old Overview is gone, with its debug line and the "Enabled"/"Active" labels it showed in monitor-only mode.
+  - Temperatures follow your unit everywhere: a °C install no longer draws the past in °C and the forecast in °F on one chart. Numbers, dates, times and money follow your locale and currency.
+  - It looks and behaves like Home Assistant: the sidebar menu button on a phone, theme colours for status, keyboard-navigable tabs, a phone layout with stacked tables, and reduced motion when asked for.
+  - The panel reads everything from the integration's own websocket, not from entity attributes, so renaming or disabling entities cannot break it.
+
 - **Shorter settings.** Configure now opens on Temperature boundaries, Sleep schedule, Presence & away, Energy, price & carbon, HVAC system and Advanced settings. Operating mode is gone (the **Control** switch replaces it); Solar panels is one field under Energy; Thermostat profile control moved under Advanced.
 - **Thermostat and weather source are changed with Reconfigure** (the integration's page, three-dot menu), Home Assistant's own flow for it, and what has been learned is kept.
 - **One entry per thermostat.** Adding the same thermostat twice is refused; existing entries take their thermostat as their unique ID on upgrade.
