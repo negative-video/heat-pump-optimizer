@@ -1393,3 +1393,64 @@ class TestSensorScreenInTheAverage:
         hub.read_indoor_temp(thermostat_temp=64.5)
         hub.read_indoor_temp(thermostat_temp=None, peek=True)
         assert set(hub._reading_screen._previous) == {"sensor.sitting", "sensor.kitchen", "thermostat"}
+
+
+class TestFanOnlyThermostatReading:
+    """While only the fan runs, the average follows the rooms, not the thermostat's dip."""
+
+    def _hub(self, states):
+        hub = _make_hub(_make_hass(states), indoor_temp_entities=list(states))
+        hub._ema_alpha = 1.0
+        hub.set_thermostat_temp_entities({"sensor.t_temp"})
+        return hub
+
+    def _states(self, thermostat, kitchen=62.0, bedroom=63.0):
+        return {
+            "sensor.t_temp": _make_state(thermostat, unit="°F"),
+            "sensor.kitchen": _make_state(kitchen, unit="°F"),
+            "sensor.bedroom": _make_state(bedroom, unit="°F"),
+        }
+
+    def test_fan_dip_stays_out_of_the_average(self):
+        states = self._states(64.5)
+        hub = self._hub(states)
+        still = hub.read_indoor_temp(thermostat_temp=64.0, hvac_action="idle")
+        assert still.raw_value == pytest.approx((64.5 + 62.0 + 63.0) / 3)
+        states["sensor.t_temp"] = _make_state(63.1, unit="°F")  # the fan pulls it down 1.4 F
+        fan = hub.read_indoor_temp(thermostat_temp=63.0, hvac_action="fan")
+        assert fan.raw_value == pytest.approx(still.raw_value)
+        assert hub.fan_hold.held
+        assert hub.get_indoor_temp_info()["thermostat_held"] is True
+        # The thermostat's own reading is still reported as it is.
+        assert hub.thermostat_reading(63.0) == pytest.approx(63.1)
+
+    def test_rooms_cooling_during_the_fan_run_still_shows(self):
+        states = self._states(64.5)
+        hub = self._hub(states)
+        still = hub.read_indoor_temp(thermostat_temp=64.0, hvac_action="idle")
+        states.update(self._states(63.1, kitchen=61.7, bedroom=62.7))
+        fan = hub.read_indoor_temp(thermostat_temp=63.0, hvac_action="fan")
+        assert fan.raw_value == pytest.approx(still.raw_value - 0.3)
+
+    def test_without_an_action_nothing_changes(self):
+        states = self._states(64.5)
+        hub = self._hub(states)
+        hub.read_indoor_temp(thermostat_temp=64.0)
+        states["sensor.t_temp"] = _make_state(63.1, unit="°F")
+        r = hub.read_indoor_temp(thermostat_temp=63.0)
+        assert r.raw_value == pytest.approx((63.1 + 62.0 + 63.0) / 3)
+        assert not hub.fan_hold.held
+
+    def test_a_peek_does_not_touch_the_hold(self):
+        states = self._states(64.5)
+        hub = self._hub(states)
+        hub.read_indoor_temp(thermostat_temp=64.0, hvac_action="idle")
+        hub.read_indoor_temp(thermostat_temp=None, peek=True)
+        assert not hub.fan_hold.active
+
+    def test_thermostat_only_is_flagged_not_held(self):
+        hub = _make_hub(_make_hass({}))
+        hub.read_indoor_temp(thermostat_temp=64.0, hvac_action="idle")
+        r = hub.read_indoor_temp(thermostat_temp=63.0, hvac_action="fan")
+        assert r.raw_value == 63.0
+        assert hub.fan_hold.unsettled

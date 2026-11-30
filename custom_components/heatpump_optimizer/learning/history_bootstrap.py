@@ -26,7 +26,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from ..const import DEFAULT_SENSOR_STALE_MINUTES
-from ..engine.indoor_signal import ReadingScreen
+from ..engine.indoor_signal import FanHold, ReadingScreen
 from .baseline_capture import BaselineCapture
 from .performance_profiler import PerformanceProfiler
 
@@ -67,6 +67,7 @@ class HistoryDataPoint:
     indoor_sources: int = 0  # how many readings the indoor average came from
     thermostat_temp: float | None = None  # °F, the thermostat's own reading
     moved_alone: bool = False  # one indoor sensor jumped this step while the rest did not
+    fan_disturbed: bool = False  # only the fan was running, or had just stopped
 
     @property
     def valid(self) -> bool:
@@ -285,7 +286,12 @@ def _align_to_thermostat(data_points: list[HistoryDataPoint]) -> float | None:
     differences = [
         point.thermostat_temp - point.indoor_temp
         for point in data_points
-        if point.indoor_sources > 1 and point.thermostat_temp is not None and point.indoor_temp is not None
+        if point.indoor_sources > 1
+        and point.thermostat_temp is not None
+        and point.indoor_temp is not None
+        # With the fan pulling the thermostat toward the rooms, the
+        # difference is not the one the scale is built on.
+        and not point.fan_disturbed
     ]
     if not differences:
         return None
@@ -406,6 +412,7 @@ def _build_aligned_timeline(
     # Build aligned data points
     data_points: list[HistoryDataPoint] = []
     screen = ReadingScreen()
+    fan_hold = FanHold()
 
     for grid_time in grid_times:
         # Average all available indoor temp sensors at this grid point,
@@ -421,23 +428,37 @@ def _build_aligned_timeline(
         ]
         climate_temp = _interpolate_numeric(indoor_timeline, grid_time, MAX_TEMP_GAP_MINUTES)
         thermostat_temp = sum(own_values) / len(own_values) if own_values else climate_temp
-        if thermostat_temp is not None:
-            indoor_readings["thermostat"] = thermostat_temp
+        hvac_action = _forward_fill_str(action_timeline, grid_time)
 
+        rooms: dict[str, float] = {}
         for index, sensor_tl in enumerate(indoor_sensor_timelines):
             val = _interpolate_numeric(sensor_tl, grid_time, MAX_TEMP_GAP_MINUTES)
             if val is not None:
-                indoor_readings[f"sensor{index}"] = val
+                rooms[f"sensor{index}"] = val
+
+        # As live: while only the fan runs, the thermostat is taken to sit
+        # where it last sat relative to the rooms in still air.
+        averaged_thermostat = fan_hold.reading(
+            thermostat_temp,
+            sum(rooms.values()) / len(rooms) if rooms else None,
+            hvac_action,
+            grid_time,
+        )
+        if averaged_thermostat is not None:
+            indoor_readings["thermostat"] = averaged_thermostat
+        indoor_readings.update(rooms)
 
         # The same screen the live average goes through: a sensor far from
         # the rest is left out, and one that jumps alone is flagged.
         moved_alone = False
         if indoor_readings:
             indoor_readings, moved_alone = screen.screen(indoor_readings)
+        # Coming back from the stand-in, or a fan run with nothing to stand
+        # in with, is a step in the signal like a sensor moving alone.
+        moved_alone = moved_alone or fan_hold.released or fan_hold.unsettled
         indoor_temp = sum(indoor_readings.values()) / len(indoor_readings) if indoor_readings else None
         outdoor_temp = _interpolate_numeric(outdoor_states, grid_time, MAX_OUTDOOR_GAP_MINUTES)
         hvac_mode = _forward_fill_str(mode_timeline, grid_time) or "off"
-        hvac_action = _forward_fill_str(action_timeline, grid_time)
         setpoint = _forward_fill_numeric(setpoint_timeline, grid_time)
         humidity = _forward_fill_numeric(humidity_states, grid_time)
         wind = _forward_fill_numeric(wind_states, grid_time)
@@ -469,6 +490,7 @@ def _build_aligned_timeline(
                 indoor_sources=len(indoor_readings),
                 thermostat_temp=thermostat_temp,
                 moved_alone=moved_alone,
+                fan_disturbed=fan_hold.active,
             )
         )
 

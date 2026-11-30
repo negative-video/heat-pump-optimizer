@@ -176,3 +176,34 @@ class TestMonitorOnlyStatus:
         panel = (ROOT / "frontend" / "panel.js").read_text()
         assert 'learning?.state?.startsWith("Optimizer active")' in panel
         assert 'startsWith("Monitor only")' not in panel
+
+
+# ── Fan-only running and the accuracy readout ──────────────────────
+
+
+class TestFanAndReadoutWiring:
+    def _cycle(self):
+        return (ROOT / "coordinator.py").read_text()
+
+    def test_the_cycle_tells_the_sensor_hub_what_the_system_is_doing(self):
+        assert "effective_thermo_temp, hvac_action=thermo_state.hvac_action" in self._cycle()
+
+    def test_a_fan_disturbed_reading_is_not_evidence_about_the_offset(self):
+        assert "if effective_thermo_temp is not None and not fan_hold.active else None" in self._cycle()
+
+    def test_fan_steps_are_not_learned_as_rates(self):
+        source = self._cycle()
+        reset = source[source.index("self.indoor_signal.composition_changed") :]
+        reset = reset[: reset.index("thermo_state = self._in_model_terms(thermo_state)")]
+        assert "fan_hold.released" in reset and "fan_hold.unsettled" in reset
+        assert "self.profiler._previous_indoor_temp = None" in reset
+
+    def test_the_reality_check_is_scored_in_the_models_temperature(self):
+        source = self._cycle()
+        # Built after the swap to model terms, from the model's reading.
+        swap = source.index("thermo_state = self._in_model_terms(thermo_state)")
+        built = source.index("self._model_apparent_temp = calculate_apparent_temperature(")
+        assert swap < built
+        assert "thermo_state.indoor_temp, self._current_indoor_humidity" in source[built : built + 200]
+        assert "apparent_temp=self._model_apparent_temp" in source
+        assert "apparent_temp=self._current_apparent_temp" not in source

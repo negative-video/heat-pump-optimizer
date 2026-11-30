@@ -33,12 +33,12 @@
 |--------|-------------|------|
 | Predicted Temperature | Where the active plan expects indoor temperature to be now (diagnostic) | °F |
 | Thermal Time Constant | How long the house holds a temperature offset, from the measured drift slope. Reads `unmeasured` until there is enough passive data | h |
-| Prediction Error | Difference between actual and predicted temperature | °F |
+| Prediction Error | Difference between actual and predicted temperature, both in the model's temperature | °F |
 | Model Accuracy | Rolling mean absolute error of predictions | °F |
 | Tactical Correction | Real-time setpoint correction from Layer 2 | °F |
 | Forecast Deviation | Max divergence between current forecast and last optimization | °F |
 | Outdoor Temp Source | Which entity or forecast is providing outdoor temperature | — |
-| Indoor Temp Source | Which entity or average is providing indoor temperature | — |
+| Indoor Temp Source | Which entity or average is providing indoor temperature. Attributes give the model's temperature, the thermostat's, the offset between them, and `thermostat_held` (true while only the fan is running and the thermostat's reading is stood in for) | — |
 | Net HVAC Power | HVAC power draw after solar offset | W |
 | Source Health | Overall sensor health status | — |
 

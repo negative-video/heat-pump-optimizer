@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.3
+
+### Fixed
+
+- **Fan-only running was read as the house cooling.** With only the blower on, the air at the thermostat is swapped for air from the rest of the house and its reading moves toward the rooms. On the development house the thermostat fell about 1.4°F an hour through fan-only runs while the rooms drifted at their usual 0.15°F an hour, and it came back in the half hour after the fan stopped. The thermostat is one of the sensors in the whole-house average, so each run looked like the house cooling: it was learned as drift and it put a miss in the forecast. While only the fan runs, and for 30 minutes after, the thermostat is now taken to sit where it last sat relative to the rooms in still air. The history replay does the same. With no room sensors there is nothing to stand in with, so those cycles are not learned from.
+  - A ten-day replay of the whole integration scored its own forecasts at 0.75°F against 0.87°F at 24 hours and 0.83°F against 0.88°F at 12 hours, with the bias a day ahead down from 0.38°F to 0.16°F. Shorter lead times were unchanged.
+  - The Indoor Temp Source sensor gains a `thermostat_held` attribute, true while the stand-in is in use.
+  - The twin still records the thermostat's reading as it is, fan dips included.
+- **Prediction Error and Model Accuracy were measured on the wrong scale.** They compared the forecast, which is in the model's temperature, with the plain average of the indoor sensors, so the thermostat offset showed up as a standing error. On the development house that was a 0.6°F bias on a forecast that was within 0.2°F. The same figure drives the corrections the optimizer makes when the house strays more than 1°F from the plan. Both are now measured in the model's temperature. The Apparent Temperature sensor is unchanged.
+
 ## 0.7.2
 
 ### Fixed

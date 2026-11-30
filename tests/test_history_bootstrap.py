@@ -834,3 +834,67 @@ class TestReplayScreensSensors:
         worst = min(acc.mean_delta for acc in resist.values())
         # The house held steady all evening: nothing like a cooling rate was recorded.
         assert worst > -0.6
+
+
+class TestFanRunsInReplay:
+    """A fan-only run moves the thermostat's reading, not the house, and is not learned as drift."""
+
+    def _history(self, rooms=True):
+        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        steps = 12 * 8
+        climate, thermostat = [], []
+        value = 64.2
+        for i in range(steps + 1):
+            when = start + timedelta(minutes=5 * i)
+            fan = i % 24 in range(12, 18)  # half an hour of fan every two hours
+            if fan:
+                value -= 0.25  # 1.5 F down over the run
+            else:
+                value = min(64.2, value + 0.5)  # and back within a quarter hour
+            climate.append(
+                MockState(
+                    state="heat",
+                    attributes={"current_temperature": round(value), "temperature": 60.0, "hvac_action": "fan" if fan else "idle"},
+                    last_changed=when,
+                )
+            )
+            thermostat.append((when, value))
+        end = start + timedelta(minutes=5 * steps)
+        room = [(start + timedelta(minutes=5 * i), 63.0) for i in range(steps + 1)]
+        return _build_aligned_timeline(
+            climate_states=climate,
+            outdoor_states=[(start, 55.0), (end, 55.0)],
+            indoor_sensor_timelines=[room, list(room)] if rooms else [],
+            humidity_states=[],
+            wind_states=[],
+            start_time=start,
+            end_time=end,
+            thermostat_sensor_timelines=[thermostat],
+        )
+
+    def test_the_dip_is_not_in_the_signal(self):
+        points = self._history()
+        offset = hb_mod._align_to_thermostat(points)
+        # Thermostat 1.2 F above two rooms in still air: 0.8 F above the average of all three.
+        assert offset == pytest.approx(0.8, abs=0.05)
+        values = [p.indoor_temp for p in points[12:]]
+        assert max(values) - min(values) < 0.1
+        assert any(p.fan_disturbed for p in points)
+
+    def test_no_cooling_is_learned_from_fan_runs(self):
+        points = self._history()
+        hb_mod._align_to_thermostat(points)
+        profiler = PerformanceProfiler()
+        _bootstrap_profiler(profiler, points)
+        resist = profiler._bins["resist"]
+        assert resist, "the still hours should be learned"
+        assert all(abs(acc.mean_delta) < 0.1 for acc in resist.values())
+
+    def test_thermostat_alone_skips_the_fan_runs(self):
+        points = self._history(rooms=False)
+        assert hb_mod._align_to_thermostat(points) is None
+        profiler = PerformanceProfiler()
+        _bootstrap_profiler(profiler, points)
+        # Each run is a 1.5 F fall and a 1.5 F rise. Learned, they would be
+        # rates of 3 F an hour either way; the still hours between are flat.
+        assert all(abs(acc.mean_delta) < 0.1 for acc in profiler._bins["resist"].values())

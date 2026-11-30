@@ -161,3 +161,84 @@ class TestReadingScreen:
                 # The only readings that may slip through are within the outlier band and slow.
                 clean = clean and abs(kitchen - 63.5) <= OUTLIER_F
         assert clean
+
+
+FanHold = mod.FanHold
+FAN_SETTLE_MINUTES = mod.FAN_SETTLE_MINUTES
+
+
+def _at(minutes):
+    from datetime import UTC, datetime, timedelta
+
+    return datetime(2026, 11, 29, 21, 0, tzinfo=UTC) + timedelta(minutes=minutes)
+
+
+class TestFanHold:
+    """With only the fan running the thermostat's reading moves toward the rooms."""
+
+    def _settled(self):
+        hold = FanHold()
+        for minute in (0, 5, 10, 15):
+            assert hold.reading(64.2, 63.0, "idle", _at(minute)) == 64.2
+        return hold  # still-air gap: thermostat 1.2 F above the rooms
+
+    def test_still_air_reading_passes_through(self):
+        hold = self._settled()
+        assert not hold.active and not hold.held and not hold.released
+
+    def test_fan_run_follows_the_rooms_not_the_thermostat(self):
+        hold = self._settled()
+        # The thermostat falls 1.4 F while the rooms drift down 0.1 F.
+        assert hold.reading(63.5, 62.95, "fan", _at(20)) == pytest.approx(64.15)
+        assert hold.reading(62.8, 62.9, "fan", _at(25)) == pytest.approx(64.1)
+        assert hold.active and hold.held
+
+    def test_hold_lasts_through_the_settle_time(self):
+        hold = self._settled()
+        hold.reading(62.8, 62.9, "fan", _at(20))
+        assert hold.reading(63.2, 62.9, "idle", _at(20 + FAN_SETTLE_MINUTES - 5)) == pytest.approx(64.1)
+        assert hold.held and not hold.released
+        # Settled: the real reading again, and the cycle is flagged as a step.
+        assert hold.reading(63.9, 62.9, "idle", _at(20 + FAN_SETTLE_MINUTES)) == 63.9
+        assert not hold.active and not hold.held and hold.released
+        hold.reading(63.9, 62.9, "idle", _at(25 + FAN_SETTLE_MINUTES))
+        assert not hold.released
+
+    def test_the_dip_does_not_become_the_remembered_gap(self):
+        hold = self._settled()
+        hold.reading(62.8, 62.9, "fan", _at(20))
+        hold.reading(62.9, 62.9, "idle", _at(25))  # settling, still depressed
+        hold.reading(64.2, 63.0, "idle", _at(60))
+        # A second fan run stands in with the still-air gap, not the dip.
+        assert hold.reading(63.0, 63.0, "fan", _at(65)) == pytest.approx(64.2)
+
+    def test_heating_ends_the_hold_at_once(self):
+        hold = self._settled()
+        hold.reading(62.8, 62.9, "fan", _at(20))
+        assert hold.reading(62.8, 62.9, "heating", _at(25)) == 62.8
+        assert not hold.active and hold.released
+
+    def test_heating_does_not_set_the_gap(self):
+        hold = self._settled()
+        hold.reading(66.0, 63.0, "heating", _at(20))  # warm air at the thermostat
+        assert hold.reading(65.0, 63.2, "fan", _at(25)) == pytest.approx(64.4)  # rooms + 1.2
+
+    def test_without_rooms_the_reading_passes_and_is_flagged(self):
+        hold = FanHold()
+        hold.reading(64.2, None, "idle", _at(0))
+        assert hold.reading(63.0, None, "fan", _at(5)) == 63.0
+        assert hold.active and not hold.held and hold.unsettled
+        hold.reading(63.5, None, "idle", _at(10))
+        assert hold.unsettled  # still settling
+        hold.reading(64.0, None, "idle", _at(5 + FAN_SETTLE_MINUTES))
+        assert not hold.unsettled and not hold.released
+
+    def test_fan_before_any_still_air_reading_has_nothing_to_stand_in_with(self):
+        hold = FanHold()
+        assert hold.reading(63.0, 62.5, "fan", _at(0)) == 63.0
+        assert hold.unsettled
+
+    def test_a_thermostat_left_out_stays_out(self):
+        hold = self._settled()
+        assert hold.reading(None, 62.9, "fan", _at(20)) is None
+        assert hold.active and not hold.held

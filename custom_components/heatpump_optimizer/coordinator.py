@@ -672,6 +672,7 @@ class HeatPumpOptimizerCoordinator(
         # Apparent temperature (humidity-adjusted comfort)
         self._current_indoor_humidity: float | None = None
         self._current_apparent_temp: float | None = None
+        self._model_apparent_temp: float | None = None
 
         # External constraints (from set_constraint service)
         self._active_constraints: list[dict[str, Any]] = []
@@ -900,7 +901,9 @@ class HeatPumpOptimizerCoordinator(
         )
 
         # Read weighted indoor temp (falls back to thermostat if no area manager)
-        indoor_temp_reading = self.sensor_hub.read_weighted_indoor_temp(effective_thermo_temp)
+        indoor_temp_reading = self.sensor_hub.read_weighted_indoor_temp(
+            effective_thermo_temp, hvac_action=thermo_state.hvac_action
+        )
 
         # For median mode, update the blend flag after SensorHub has run its filter
         if self._blend_mode == BLEND_MODE_MEDIAN:
@@ -941,18 +944,26 @@ class HeatPumpOptimizerCoordinator(
         # so this one substitution moves them together. With no room sensors
         # it is the thermostat's own reading, as before.
         self._thermostat_indoor_temp = self.sensor_hub.thermostat_reading(thermo_state.indoor_temp)
+        fan_hold = self.sensor_hub.fan_hold
         self._model_indoor_temp = self.indoor_signal.update(
             # A thermostat reading that was kept out of the average as
-            # suspect is not evidence about the offset either.
-            self._thermostat_indoor_temp if effective_thermo_temp is not None else None,
+            # suspect is not evidence about the offset either, and nor is
+            # one the fan is pulling toward the rooms.
+            self._thermostat_indoor_temp if effective_thermo_temp is not None and not fan_hold.active else None,
             indoor_temp_reading.raw_value if indoor_temp_reading else None,
             includes_rooms=bool(indoor_temp_reading and indoor_temp_reading.includes_rooms),
             composition=indoor_temp_reading.source if indoor_temp_reading else None,
         )
-        if self.indoor_signal.composition_changed or (indoor_temp_reading and indoor_temp_reading.moved_alone):
-            # A sensor joined or left the average, or jumped on its own: that
-            # step is not the house changing temperature and must not be
-            # learned as a rate.
+        if (
+            self.indoor_signal.composition_changed
+            or (indoor_temp_reading and indoor_temp_reading.moved_alone)
+            or fan_hold.released
+            or fan_hold.unsettled
+        ):
+            # A sensor joined or left the average, or jumped on its own, or
+            # the thermostat's reading is moving with the fan (or has just
+            # come back from a stand-in): that step is not the house
+            # changing temperature and must not be learned as a rate.
             self.profiler._previous_indoor_temp = None
             self.profiler._previous_timestamp = None
         thermo_state = self._in_model_terms(thermo_state)
@@ -964,6 +975,15 @@ class HeatPumpOptimizerCoordinator(
             )
         else:
             self._current_apparent_temp = None
+        # The reality check compares against a forecast made in the model's
+        # temperature, so its humidity-adjusted reading is on that scale too.
+        # (The one above is the rooms' own average, for the feels-like sensor.)
+        if thermo_state.indoor_temp is not None and self._current_indoor_humidity is not None:
+            self._model_apparent_temp = calculate_apparent_temperature(
+                thermo_state.indoor_temp, self._current_indoor_humidity
+            )
+        else:
+            self._model_apparent_temp = None
 
         # ── Sensor health checks (HA issue reporting) ────────────────
 
@@ -1432,7 +1452,7 @@ class HeatPumpOptimizerCoordinator(
                 schedule=schedule,
                 current_entry=current_entry,
                 now=now,
-                apparent_temp=self._current_apparent_temp,
+                apparent_temp=self._model_apparent_temp,
             )
 
             # Track tactical correction for diagnostic sensor

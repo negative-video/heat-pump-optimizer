@@ -39,6 +39,8 @@ Indoor sensors are averaged together with the thermostat's own temperature, and 
 
 If one of the indoor sensors is the thermostat's own (an entity on the same device as the thermostat), it is used in place of the thermostat's reading and counted once. A sensor that stops changing is kept for 3 hours; one that reports unavailable is left out, and learning skips the step that its leaving or returning puts in the average. With three or more readings, one that is more than 6°F from the median is left out until it has been back in line for an hour, and a cycle in which one sensor jumps more than 1°F while the others hold still is not learned from. With no room sensors configured the model uses the thermostat's reading.
 
+With only the fan running (no heating or cooling), the air at the thermostat is swapped for air from the rest of the house and its reading moves toward the rooms, then comes back after the fan stops. That is not the house changing temperature. While the fan runs alone, and for 30 minutes after, the thermostat is taken to sit where it last sat relative to the rooms in still air, and the offset is not updated. The **Indoor Temp Source** sensor's `thermostat_held` attribute is true while this is in effect. With no room sensors those cycles are not learned from.
+
 The history replay builds the same average from whatever history each sensor has. After changing the sensor list, the `reset_model` service gives the model a clean start on the new signal.
 
 ## Comfort and Safety Ranges

@@ -607,6 +607,8 @@ class IndoorTempSourceSensor(OptimizerBaseSensor):
             "thermostat_temperature": info.get("thermostat_temperature"),
             "thermostat_offset": info.get("thermostat_offset"),
             "thermostat_entities": info.get("thermostat_entities", []),
+            # True while only the fan runs: the thermostat's reading is stood in for.
+            "thermostat_held": info.get("thermostat_held", False),
         }
 
 

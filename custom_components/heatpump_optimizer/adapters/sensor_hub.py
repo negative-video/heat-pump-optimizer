@@ -42,7 +42,7 @@ from ..const import (
     DEFAULT_SENSOR_STALE_MINUTES,
 )
 from ..engine.data_types import ForecastPoint
-from ..engine.indoor_signal import ReadingScreen
+from ..engine.indoor_signal import FanHold, ReadingScreen
 
 if TYPE_CHECKING:
     from .area_occupancy import AreaOccupancyManager
@@ -143,6 +143,7 @@ class SensorHub:
         self._thermostat_temp_entities: set[str] = set()
         self._last_indoor_reading: SensorReading | None = None
         self._reading_screen = ReadingScreen()
+        self.fan_hold = FanHold()
 
         # Energy/solar
         self._solar_production_entity = solar_production_entity
@@ -647,8 +648,12 @@ class SensorHub:
         thermostat_temp: float | None = None,
         *,
         peek: bool = False,
+        hvac_action: str | None = None,
     ) -> SensorReading | None:
         """Indoor temp: entity average → thermostat.
+
+        ``hvac_action`` is what the system is doing now. While only the fan
+        runs, the thermostat's reading is stood in for (FanHold).
 
         ``value`` is EMA-smoothed for display; ``raw_value`` is the same
         average unsmoothed, which is what the model learns from. With
@@ -664,6 +669,14 @@ class SensorHub:
         # sensor, which enters through thermostat_temp instead.
         thermostat_temp = self._thermostat_reading(thermostat_temp)
         squelched = self._get_squelched_entities() | self._thermostat_temp_entities
+        if not peek:
+            rooms = self._fresh_indoor_values(exclude_entities=squelched)
+            thermostat_temp = self.fan_hold.reading(
+                thermostat_temp,
+                sum(rooms.values()) / len(rooms) if rooms else None,
+                hvac_action,
+                self._now(),
+            )
 
         # ── Median-filter mode (requires ≥3 sensors for reliable outlier rejection)
         if self._blend_mode == BLEND_MODE_MEDIAN and self._indoor_temp_entities:
@@ -779,6 +792,8 @@ class SensorHub:
     def read_weighted_indoor_temp(
         self,
         thermostat_temp: float | None = None,
+        *,
+        hvac_action: str | None = None,
     ) -> SensorReading | None:
         """Indoor temp using occupancy-weighted area averaging.
 
@@ -786,11 +801,14 @@ class SensorHub:
         if the weighted computation fails.
         """
         if self._area_manager is None:
-            return self.read_indoor_temp(thermostat_temp)
+            return self.read_indoor_temp(thermostat_temp, hvac_action=hvac_action)
 
         value, source = self._area_manager.get_weighted_indoor_temp(thermostat_temp)
         if value is None:
-            return self.read_indoor_temp(thermostat_temp)
+            return self.read_indoor_temp(thermostat_temp, hvac_action=hvac_action)
+        # The area weighting has no stand-in for the thermostat. Keep the
+        # fan state current so the cycle knows not to learn from it.
+        self.fan_hold.reading(None, None, hvac_action, self._now())
 
         reading = SensorReading(
             value=value,
@@ -1286,4 +1304,5 @@ class SensorHub:
             "entity_count": len(self._indoor_temp_entities),
             "entities": self._indoor_temp_entities,
             "thermostat_entities": sorted(self._thermostat_temp_entities),
+            "thermostat_held": self.fan_hold.held,
         }

@@ -19,6 +19,7 @@ No Home Assistant imports: this is pure arithmetic, tested on its own.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 # The offset is a running mean over this many cycles: one day at the
@@ -145,3 +146,84 @@ class ReadingScreen:
 
         self._previous = dict(readings)
         return kept, moved_alone
+
+
+# After the fan stops, the thermostat's reading takes about this long to come
+# back to what it shows in still air.
+FAN_SETTLE_MINUTES = 30
+# How much each still-air cycle moves the remembered gap between the
+# thermostat and the rooms: about the last twenty minutes at five-minute cycles.
+GAP_WEIGHT = 0.25
+# Actions with nothing running. Only these say what the thermostat reads in
+# still air.
+STILL_ACTIONS = (None, "idle", "off")
+
+
+class FanHold:
+    """Stands in for the thermostat's reading while only the fan is running.
+
+    With the blower on and no heating or cooling, the air at the thermostat
+    is swapped for air from the rest of the house and its reading moves
+    toward the rooms. In the house this was written for it fell about 1.4 F
+    an hour through fan-only runs while the rooms drifted as they always do,
+    and came back over the half hour after the fan stopped. None of that is
+    the house changing temperature.
+
+    So while the fan runs alone, and until it has settled afterwards, the
+    thermostat is taken to sit where it last sat relative to the rooms with
+    the air still. With no room sensors there is nothing to stand in with:
+    the reading passes through and ``active`` says not to learn from it.
+    """
+
+    def __init__(self) -> None:
+        self._gap: float | None = None  # thermostat minus rooms, in still air
+        self._settle_until: datetime | None = None
+        self.active = False  # fan-only now, or settling after it
+        self.held = False  # the reading returned this cycle is a stand-in
+        self.released = False  # first cycle back on the real reading
+
+    def track(self, hvac_action: str | None, now: datetime) -> None:
+        """Note what the system is doing this cycle, without a reading to judge."""
+        if hvac_action == "fan":
+            self._settle_until = now + timedelta(minutes=FAN_SETTLE_MINUTES)
+        elif hvac_action not in STILL_ACTIONS:
+            # Heating or cooling: the reading the model has always learned
+            # those from, so the hold ends at once.
+            self._settle_until = None
+        elif self._settle_until is not None and now >= self._settle_until:
+            self._settle_until = None
+        self.active = self._settle_until is not None
+
+    def reading(
+        self,
+        thermostat_temp: float | None,
+        rooms_temp: float | None,
+        hvac_action: str | None,
+        now: datetime,
+    ) -> float | None:
+        """The thermostat's reading to average this cycle.
+
+        ``rooms_temp`` is the mean of the room sensors, None without any.
+        A thermostat reading of None (the caller left it out) stays None.
+        """
+        was_held = self.held
+        self.track(hvac_action, now)
+        self.held = False
+        value = thermostat_temp
+        if thermostat_temp is not None:
+            if self.active:
+                if self._gap is not None and rooms_temp is not None:
+                    self.held = True
+                    value = rooms_temp + self._gap
+            elif rooms_temp is None:
+                self._gap = None
+            elif hvac_action in STILL_ACTIONS:
+                gap = thermostat_temp - rooms_temp
+                self._gap = gap if self._gap is None else self._gap + GAP_WEIGHT * (gap - self._gap)
+        self.released = was_held and not self.held
+        return value
+
+    @property
+    def unsettled(self) -> bool:
+        """The thermostat's reading is disturbed by the fan and nothing stands in for it."""
+        return self.active and not self.held
