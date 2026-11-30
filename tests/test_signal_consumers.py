@@ -161,18 +161,33 @@ class TestTwinBackfillSource:
 
 
 class TestNowTabJoin:
-    def test_recorded_line_is_shifted_onto_the_forecast_scale(self):
-        panel = (ROOT / "frontend" / "panel.js").read_text()
-        assert "function dvIndoorShift(states)" in panel
-        assert "thermostat_offset" in panel
-        timeline = panel[panel.index("function dvTimeline(") : panel.index("function renderNowTab(")]
-        assert ".map((p) => [p[0], p[1] + shift])" in timeline
+    """The Today chart's recorded line and its forecast are both H + b in °F.
 
-    def test_stat_strip_shows_the_value_the_forecast_starts_from(self):
+    The archive's hourly rows, the payload's ``now.indoor`` and the schedule
+    forecast are all on the thermostat's scale, so the panel draws them as
+    they come: no offset to add, and one unit conversion for all three.
+    """
+
+    def _chart(self):
         panel = (ROOT / "frontend" / "panel.js").read_text()
-        strip = panel[panel.index("function dvStatStrip(") : panel.index("function dvP90(")]
-        assert "model_temperature" in strip
-        assert "indoorNow == null ? fmt(indoor) : dvFmt(indoorNow, 1)" in strip
+        return panel[panel.index("function todayChart(") : panel.index("function planTable(")]
+
+    def test_recorded_line_and_forecast_share_one_scale(self):
+        chart = self._chart()
+        assert "thermostat_offset" not in chart
+        assert "const rows = hourRows(d)" in chart
+        assert ".map((r) => [mid(r.t), tA(r.in)])" in chart
+        assert "in: tA(p.indoor)" in chart
+
+    def test_forecast_starts_from_the_reading_now(self):
+        chart = self._chart()
+        assert "const inNow = tA(N.indoor);" in chart
+        assert "const fcIn = joinNow(inNow," in chart
+
+    def test_stat_tile_shows_the_value_the_forecast_starts_from(self):
+        panel = (ROOT / "frontend" / "panel.js").read_text()
+        tiles = panel[panel.index("function todayTiles(") : panel.index("function todayChart(")]
+        assert 'tile("Indoor", fmt(tA(N.indoor), 1)' in tiles
 
 
 class TestMonitorOnlyStatus:
@@ -185,9 +200,18 @@ class TestMonitorOnlyStatus:
         assert "Monitor only (" in body
 
     def test_panel_banner_only_fires_for_an_active_optimizer(self):
+        """The panel's status comes from the coordinator's ``status``, not sensor text.
+
+        Only ``controlling`` says it sets the thermostat; ``watching`` says it never does.
+        """
         panel = (ROOT / "frontend" / "panel.js").read_text()
-        assert 'learning?.state?.startsWith("Optimizer active")' in panel
-        assert 'startsWith("Monitor only")' not in panel
+        assert "learning_progress" not in panel
+        assert "const st = STATUS[N.status]" in panel
+        table = panel[panel.index("const STATUS = {") : panel.index("const BASIS = {")]
+        lines = {line.split(":")[0].strip(): line for line in table.splitlines()[1:-1]}
+        assert "never changes your thermostat" in lines["watching"]
+        assert "It sets your thermostat" in lines["controlling"]
+        assert all("It sets your thermostat" not in text for key, text in lines.items() if key != "controlling")
 
 
 # ── Fan-only running and the accuracy readout ──────────────────────

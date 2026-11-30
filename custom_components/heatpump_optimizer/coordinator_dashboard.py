@@ -81,6 +81,46 @@ def _round(value: float | None, digits: int) -> float | None:
     return None if value is None else round(value, digits)
 
 
+def open_hour(archive: DashboardArchive) -> list[Any] | None:
+    """The archive's hour in progress, shaped like its hourly rows (minutes so far)."""
+    bucket = getattr(archive, "_bucket", None)
+    if not bucket or bucket.get("min", 0) <= 0:
+        return None
+    return [
+        bucket["key"],
+        _round(bucket["in"] / bucket["n_in"], 1) if bucket["n_in"] else None,
+        _round(bucket["out"] / bucket["n_out"], 1) if bucket["n_out"] else None,
+        round(bucket["heat"], 1),
+        round(bucket["cool"], 1),
+        round(bucket["aux"], 1),
+        _round(bucket["sp"], 1),
+        round(min(1.0, bucket["ctl"] / bucket["min"]), 2),
+    ]
+
+
+def recent_setpoints(ledger: Any, since: datetime) -> list[list[Any]]:
+    """The thermostat's setpoints since ``since``, from the twin's day rows.
+
+    ``[ISO time, mode, heat setpoint, cool setpoint]`` (°F) at each change;
+    the row in force at ``since`` comes first, stamped ``since``.
+    """
+    days = [ledger.inputs[key] for key in sorted(ledger.inputs)[-2:]]
+    sources = [(day.start, day.setpoints) for day in days]
+    live = getattr(ledger, "_open", None)
+    if live is not None:
+        sources.append((live.start, live.setpoints))
+    before = None
+    out: list[list[Any]] = []
+    for start, rows in sources:
+        for minute, mode, heat, cool in rows:
+            when = start + timedelta(minutes=minute)
+            if when <= since:
+                before = [since.isoformat(), mode, heat, cool]
+            else:
+                out.append([when.isoformat(), mode, heat, cool])
+    return ([before] if before else []) + out
+
+
 def meter_check(effect: dict | None, measured: dict | None, trial: dict | None) -> dict[str, Any]:
     """Whether the meter agrees with the twin about what the optimizer saved.
 
@@ -334,6 +374,12 @@ class DashboardMixin:
                 "outdoor": d.get("outdoor_temp_info"),
                 "power_entity": getattr(self, "_power_entity_id", None),
                 "rate": rate,
+            },
+            # The Today chart's last hours: the archive's hourly rows stop at
+            # the last whole hour, and keep only the heating setpoint.
+            "recent": {
+                "hour": open_hour(self.dashboard_archive),
+                "setpoints": recent_setpoints(self.twin_ledger, datetime.now(UTC) - timedelta(hours=25)),
             },
             "unit": "F",
         }

@@ -1,0 +1,135 @@
+"""Render the sidebar panel in headless Chromium and check what it shows.
+
+The harness (tests/panel_render/) mounts the panel with a fake hass and a fake
+dashboard payload, light and dark, at desktop and phone widths, in °F and °C,
+and clicks through every tab. It needs node with the playwright module and a
+browser; CI installs only Python, so there the test is skipped.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from tests.conftest import CC
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HARNESS = os.path.join(HERE, "panel_render", "render.js")
+PANEL = os.path.join(CC, "frontend", "panel.js")
+TABS = ("home", "today", "house", "energy", "savings")
+
+
+@pytest.fixture(scope="module")
+def report() -> dict:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not available")
+    probe = subprocess.run([node, "-e", "require('playwright')"], capture_output=True, text=True, timeout=60)
+    if probe.returncode != 0:
+        pytest.skip("the playwright module is not installed for node")
+    run = subprocess.run([node, HARNESS, PANEL], capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stderr[-2000:]
+    out = json.loads(run.stdout.strip().splitlines()[-1])
+    if "skip" in out:
+        pytest.skip(out["skip"])
+    return {r["name"]: r for r in out["runs"]}
+
+
+def test_every_tab_renders_without_errors(report):
+    for name, run in report.items():
+        assert run["errors"] == [], (name, run["errors"])
+        assert set(run["tabs"]) == set(TABS)
+        for tab, info in run["tabs"].items():
+            assert info["overflow"] <= 0, f"{name}/{tab} scrolls sideways by {info['overflow']}px"
+            assert info["smallest"] >= 11, f"{name}/{tab} has {info['smallest']}px text"
+            assert "bucketed" not in info["text"]
+
+
+def test_home_is_the_default_and_the_frame_is_home_assistants(report):
+    for name, run in report.items():
+        assert run["defaultTab"] == "home", name
+        assert run["title"] == "Heat Pump"
+        assert run["ws"] == {"type": "heatpump_optimizer/dashboard"}
+        narrow = "390" in name
+        assert run["menu"] == f"true:{str(narrow).lower()}", name
+
+
+def test_key_text_on_each_tab(report):
+    run = report["light-1280"]["tabs"]
+    home = run["home"]["text"]
+    for text in (
+        "Controlling",
+        "Turn off control",
+        "Today so far",
+        "$1.35",
+        "What the optimizer saved",
+        "$5.47",
+        "Compared with holding 68°",
+        "1° warmer costs",
+        "1° cooler saves",
+        "Learning",
+        "First hours",
+        "A new season",
+    ):
+        assert text in home, text
+    assert "Last 24 hours and next 24" in run["today"]["text"]
+    assert "Indoor °F" in run["today"]["text"]
+    assert "Running, % of the hour" in run["today"]["text"]
+    assert "Heating ran" in run["today"]["text"] and "Expected to run" in run["today"]["text"]
+    for text in (
+        "Response to outdoor temperature",
+        "Forecast error by how far ahead",
+        "Bias by hour of day",
+        "Model coverage",
+    ):
+        assert text in run["house"]["text"], text
+    for text in ("Meter check", "The meter agrees with the twin.", "Morning warm-ups", "Running hours by month"):
+        assert text in run["energy"]["text"], text
+    for text in ("Actual against the twin, daily", "Cost of a degree", "Backup heat", "Twin accuracy"):
+        assert text in run["savings"]["text"], text
+
+
+def test_time_charts_have_a_crosshair(report):
+    tabs = report["light-1280"]["tabs"]
+    assert tabs["today"]["crosshairs"] == 1
+    assert tabs["energy"]["crosshairs"] == 1  # runtime by month
+    assert tabs["savings"]["crosshairs"] == 2  # actual against the twin, backup heat
+
+
+def test_celsius_install_shows_one_unit(report):
+    run = report["celsius-1280"]["tabs"]
+    for tab, info in run.items():
+        assert "°F" not in info["text"], tab
+    assert "Indoor °C" in run["today"]["text"]
+    assert re.search(r"5,47\s€", run["home"]["text"])  # the locale's decimal comma and currency
+    assert "Compared with holding 20,0°" in run["home"]["text"]
+
+
+def test_a_new_install_says_what_is_missing(report):
+    home = report["fresh-1280"]["tabs"]["home"]["text"]
+    for text in (
+        "Watching",
+        "never changes your thermostat",
+        "Turn on control",
+        "Add an electricity rate",
+        "about 1 day to go",
+        "about 21 days to go",
+    ):
+        assert text in home, text
+    assert "Cost" not in home.split("Savings")[0]  # no cost tile without a rate
+    assert "Not enough to compare yet." in report["fresh-1280"]["tabs"]["energy"]["text"]
+
+
+def test_keyboard_touch_and_control(report):
+    run = report["light-1280"]
+    assert run["arrowTab"] == "house" and run["arrowFocus"] == "house"
+    assert run["readoutMoved"] is True
+    assert run["crossShown"] == "visible"
+    assert run["focusKept"] == "today"
+    assert run["service"] == ["switch", "turn_off", "switch.heat_pump_optimizer_control"]
+    assert run["stored"] == "home"
