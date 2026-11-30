@@ -48,8 +48,27 @@ def test_migration_is_wired_to_the_flow_minor_version():
     """The pin only runs if the flow declares the minor version it targets."""
     flow = _read("config_flow.py")
     declared = re.search(r"^\s+MINOR_VERSION\s*=\s*(\d+)", flow, re.MULTILINE)
-    assert declared and int(declared.group(1)) == 2
+    assert declared and int(declared.group(1)) == 3
 
     init = _read("__init__.py")
     assert "pin_changed_defaults(" in init
-    assert "minor_version=target_minor" in init
+    assert "drop_retired_options(" in init
+    assert '"minor_version": target_minor' in init
+
+
+def test_retired_options_are_dropped():
+    from custom_components.heatpump_optimizer.entry_migration import RETIRED_OPTIONS, drop_retired_options
+
+    kept = drop_retired_options({"tou_schedule": "[]", "carbon_weight": 0.5, "comfort_heat_min": 64})
+    assert kept == {"comfort_heat_min": 64}
+    for key in ("blend_mitigation_mode", "door_window_entities", "solar_panel_area", "thermostat_deadband"):
+        assert key in RETIRED_OPTIONS
+
+
+def test_reconfigure_and_single_entry_per_thermostat():
+    flow = _read("config_flow.py")
+    assert "async def async_step_reconfigure(" in flow
+    assert "await self.async_set_unique_id(user_input[CONF_CLIMATE_ENTITY])" in flow
+    assert "self._abort_if_unique_id_configured()" in flow
+    init = _read("__init__.py")
+    assert 'updates["unique_id"] = climate' in init

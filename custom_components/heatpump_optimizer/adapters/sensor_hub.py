@@ -18,19 +18,16 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import (
-    UnitOfPressure,
     UnitOfSpeed,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.util.unit_conversion import (
-    PressureConverter,
     SpeedConverter,
     TemperatureConverter,
 )
 
 from ..const import (
-    DEFAULT_DOOR_WINDOW_DEBOUNCE_SECONDS,
     DEFAULT_EMA_ALPHA,
     DEFAULT_FAN_ONLY_WATTS,
     DEFAULT_HUMIDITY_SQUELCH_OFF,
@@ -120,17 +117,11 @@ class SensorHub:
         indoor_humidity_entities: list[str] | None = None,
         wind_speed_entity: str | None = None,
         solar_irradiance_entity: str | None = None,
-        uv_index_entity: str | None = None,
-        barometric_pressure_entity: str | None = None,
         sun_entity: str = "sun.sun",
         solar_production_entity: str | None = None,
-        grid_import_entity: str | None = None,
-        solar_export_rate_entity: str | None = None,
         # Door/window contact sensors (optional)
-        door_window_entities: list[str] | None = None,
         # Buffer zone temperature sensors (optional)
         attic_temp_entity: str | None = None,
-        crawlspace_temp_entity: str | None = None,
         # Duct-based aux heat detection (optional)
         duct_temp_entity: str | None = None,
         # Existing sensor config (migrated from coordinator)
@@ -155,8 +146,6 @@ class SensorHub:
         self._outdoor_humidity_entities = outdoor_humidity_entities or []
         self._wind_speed_entity = wind_speed_entity
         self._solar_irradiance_entity = solar_irradiance_entity
-        self._uv_index_entity = uv_index_entity
-        self._barometric_pressure_entity = barometric_pressure_entity
         self._sun_entity = sun_entity
 
         # Indoor
@@ -169,18 +158,12 @@ class SensorHub:
 
         # Energy/solar
         self._solar_production_entity = solar_production_entity
-        self._grid_import_entity = grid_import_entity
-        self._solar_export_rate_entity = solar_export_rate_entity
 
         # Room-aware area occupancy manager (optional)
         self._area_manager: AreaOccupancyManager | None = None
 
-        # Door/window contact sensors (optional)
-        self._door_window_entities: list[str] = door_window_entities or []
-
         # Buffer zone temperature sensors (optional)
         self._attic_temp_entity = attic_temp_entity
-        self._crawlspace_temp_entity = crawlspace_temp_entity
 
         # Duct-based aux heat detection (optional)
         self._duct_temp_entity = duct_temp_entity
@@ -207,9 +190,6 @@ class SensorHub:
         self._ema_alpha: float = DEFAULT_EMA_ALPHA
 
         # Door/window debounce state (per-entity)
-        self._dw_debounce_seconds: int = DEFAULT_DOOR_WINDOW_DEBOUNCE_SECONDS
-        self._dw_last_raw: dict[str, tuple[bool, datetime]] = {}
-        self._dw_debounced: dict[str, bool] = {}
 
         # Humidity-gated sensor squelching (wet rooms)
         self._humidity_squelch_pairs: list[dict] = humidity_squelch_pairs or []
@@ -784,60 +764,7 @@ class SensorHub:
 
     # ── UV index ────────────────────────────────────────────────────────
 
-    def read_uv_index(self) -> SensorReading | None:
-        """UV index from weather integration (e.g. OpenWeatherMap). No fallback."""
-        if not self._uv_index_entity:
-            return None
-        value = self._read_entity(self._uv_index_entity, 0.0, 15.0, "UV index")
-        if value is None:
-            return None
-        state = self.hass.states.get(self._uv_index_entity)
-        return SensorReading(
-            value=value,
-            source=f"entity:{self._uv_index_entity}",
-            timestamp=self._now(),
-            stale=self._is_stale(state),
-        )
-
     # ── Barometric pressure ───────────────────────────────────────────
-
-    def read_barometric_pressure(self) -> SensorReading | None:
-        """Barometric pressure in hPa. Auto-converts inHg/mbar/psi."""
-        if not self._barometric_pressure_entity:
-            return None
-        state = self.hass.states.get(self._barometric_pressure_entity)
-        if not state or state.state in ("unknown", "unavailable"):
-            return None
-        try:
-            value = float(state.state)
-        except (ValueError, TypeError):
-            return None
-        unit = state.attributes.get("unit_of_measurement")
-
-        # Convert to hPa before validation
-        if unit in (UnitOfPressure.INHG, "inHg"):
-            value = PressureConverter.convert(value, UnitOfPressure.INHG, UnitOfPressure.HPA)
-        elif unit in (UnitOfPressure.MBAR, "mbar"):
-            pass  # mbar == hPa
-        elif unit in (UnitOfPressure.PSI, "psi"):
-            value = PressureConverter.convert(value, UnitOfPressure.PSI, UnitOfPressure.HPA)
-        # else assume hPa
-
-        # Validate after conversion to hPa
-        if value < 500.0 or value > 1200.0:
-            _LOGGER.warning(
-                "Barometric pressure sensor %s value %.2f hPa outside valid range [500.0, 1200.0] — ignoring",
-                self._barometric_pressure_entity,
-                value,
-            )
-            return None
-
-        return SensorReading(
-            value=value,
-            source=f"entity:{self._barometric_pressure_entity}",
-            timestamp=self._now(),
-            stale=self._is_stale(state),
-        )
 
     # ── Sun position ──────────────────────────────────────────────────
 
@@ -863,64 +790,6 @@ class SensorHub:
 
     # ── Door/window contact sensors ─────────────────────────────────────
 
-    def read_door_window_open_count(self) -> tuple[int, int]:
-        """Count open doors/windows with debouncing.
-
-        A door/window must remain in its new state for at least
-        ``_dw_debounce_seconds`` before the change is accepted. This
-        prevents brief events (letting the dog out, passing through)
-        from triggering infiltration penalties or pausing EKF learning.
-
-        Returns:
-            Tuple of (debounced_open_count, total_configured).
-            If no entities configured, returns (0, 0).
-        """
-        if not self._door_window_entities:
-            return 0, 0
-
-        now = self._now()
-        open_count = 0
-        total = 0
-
-        for eid in self._door_window_entities:
-            state = self.hass.states.get(eid)
-            if not state or state.state in ("unknown", "unavailable"):
-                continue
-
-            total += 1
-            raw_open = state.state == "on"  # binary_sensor: on = open
-
-            # Initialize debounced state on first encounter
-            if eid not in self._dw_debounced:
-                self._dw_debounced[eid] = raw_open
-
-            if raw_open != self._dw_debounced[eid]:
-                # State differs from debounced — track when it first changed
-                if eid not in self._dw_last_raw or self._dw_last_raw[eid][0] != raw_open:
-                    # First time seeing this new state — start debounce timer
-                    self._dw_last_raw[eid] = (raw_open, now)
-                else:
-                    # Still in the new state — check if debounce period elapsed
-                    _, change_time = self._dw_last_raw[eid]
-                    elapsed = (now - change_time).total_seconds()
-                    if elapsed >= self._dw_debounce_seconds:
-                        _LOGGER.debug(
-                            "Door/window %s confirmed %s after %ds debounce",
-                            eid,
-                            "open" if raw_open else "closed",
-                            int(elapsed),
-                        )
-                        self._dw_debounced[eid] = raw_open
-                        del self._dw_last_raw[eid]
-            else:
-                # Raw matches debounced — clear any pending timer
-                self._dw_last_raw.pop(eid, None)
-
-            if self._dw_debounced[eid]:
-                open_count += 1
-
-        return open_count, total
-
     # ── Buffer zone temperatures ──────────────────────────────────────
 
     def read_attic_temp(self) -> SensorReading | None:
@@ -928,13 +797,6 @@ class SensorHub:
         if not self._attic_temp_entity:
             return None
         reading = self._read_multi_temp([self._attic_temp_entity], "Attic temp")
-        return reading
-
-    def read_crawlspace_temp(self) -> SensorReading | None:
-        """Crawlspace temperature in °F. Returns None if not configured or unavailable."""
-        if not self._crawlspace_temp_entity:
-            return None
-        reading = self._read_multi_temp([self._crawlspace_temp_entity], "Crawlspace temp")
         return reading
 
     def read_duct_temp(self) -> SensorReading | None:
@@ -959,27 +821,6 @@ class SensorHub:
             timestamp=self._now(),
             stale=self._is_stale(state),
         )
-
-    def read_grid_import(self) -> SensorReading | None:
-        """Net grid import in watts (negative = exporting)."""
-        if not self._grid_import_entity:
-            return None
-        value = self._read_entity(self._grid_import_entity, -100000.0, 100000.0, "Grid import")
-        if value is None:
-            return None
-        state = self.hass.states.get(self._grid_import_entity)
-        return SensorReading(
-            value=value,
-            source=f"entity:{self._grid_import_entity}",
-            timestamp=self._now(),
-            stale=self._is_stale(state),
-        )
-
-    def read_solar_export_rate(self) -> float | None:
-        """Solar export/feed-in tariff rate in $/kWh."""
-        if not self._solar_export_rate_entity:
-            return None
-        return self._read_entity(self._solar_export_rate_entity, 0.0, 10.0, "Solar export rate")
 
     def derive_solar_irradiance_from_panels(
         self,

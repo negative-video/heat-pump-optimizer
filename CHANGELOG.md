@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **Shorter settings.** Configure now opens on Temperature boundaries, Sleep schedule, Presence & away, Energy, price & carbon, HVAC system and Advanced settings. Operating mode is gone (the **Control** switch replaces it); Solar panels is one field under Energy; Thermostat profile control moved under Advanced.
+- **Thermostat and weather source are changed with Reconfigure** (the integration's page, three-dot menu), Home Assistant's own flow for it, and what has been learned is kept.
+- **One entry per thermostat.** Adding the same thermostat twice is refused; existing entries take their thermostat as their unique ID on upgrade.
+
 - **Fewer, clearer entities.** An everyday set sits on the device page: **Control** (switch), **Status**, **Target setpoint**, **Next change**, **Indoor temperature**, **Feels-like temperature** (with a humidity source), **HVAC energy**, **Optimizer savings (30 days)**, **Cost of one degree today** (with a rate; otherwise **One degree, energy today**), **Learning progress**, **Controlling thermostat**, **Manual override** and **Aux heat running** (with strip heat). Everything else is a diagnostic, and the noisy ones (Forecast error now, Plan, Profiler status) are disabled by default. Entities for features you have not set up (rooms, calendars, appliances, a power sensor, strip heat) are no longer created.
   - **Control** replaces the monitor-only option, the Optimizer Enabled switch's meaning, and the need to reconfigure: on, the integration runs the thermostat; off, it only watches. It is always present and applies at once. (The pause and resume services remain for automations; Status shows **Paused** while they, or an A/B trial block, hold it.)
   - **Status** is one ENUM sensor: watching, learning, controlling, paused or overridden. It replaces Current Phase (now an attribute) and the free-text Learning Progress; **Learning progress** is now a percentage.
@@ -36,6 +40,8 @@
 - **New Thermostat Offset diagnostic sensor** (with room sensors only): b at this time of day, this cycle's reading, and the hourly profile.
 
 ### Removed
+
+- **Options that did nothing:** UV index, barometric pressure and crawlspace temperature sensors (read nowhere), door and window sensors (they only raised a repair issue about themselves), solar panel area, count and efficiency, solar export rate and grid import (stored, never used), the demand-response trigger entity (the `demand_response` service needs none), and the thermostat deadband (only the removed comparison house used it). They are dropped from existing entries on upgrade.
 
 - **The simulated comparison house ("counterfactual") and its sensors.** It held a midpoint thermostat in a copy of the house and booked the difference as savings, using a power curve whose capacity and COP fell by the same factor (so its "Modeled COP Effect" was really the gap between rated and metered watts). The twin replaces it. Removed: Modeled Savings Today, Cost Saved Today, CO2 Avoided Today, Baseline Energy Today, Worst Case Energy Today, Runtime Savings Today, Modeled COP Effect, Rate Arbitrage Savings Today, Carbon Shift Savings Today, Baseline/Optimized Average COP, COP Improvement, Comfort Hours Gained, Baseline Comfort Violations, Baseline Avg Indoor Temp, Baseline Confidence, Savings Accuracy, Avoided Aux Heat kWh Today.
 - **Energy Saved Total, Cost Saved Total and CO2 Avoided Total.** They banked the weather regression's figure priced at a 24-hour average. **Optimizer Savings Total** replaces them: the twin's effect over every day the optimizer ran, with money and CO₂ as attributes and the regression's own total alongside for comparison.

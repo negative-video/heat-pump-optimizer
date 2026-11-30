@@ -73,12 +73,10 @@ CONF_OPTIMIZATION_AGGRESSIVENESS = "optimization_aggressiveness"
 CONF_REOPTIMIZE_INTERVAL_HOURS = "reoptimize_interval_hours"
 CONF_AWAY_COMFORT_DELTA = "away_comfort_delta"
 CONF_MAX_SETPOINT_CHANGE_PER_HOUR = "max_setpoint_change_per_hour"
-CONF_THERMOSTAT_DEADBAND = "thermostat_deadband"
 CONF_DWELL_TIME_MINUTES = "dwell_time_minutes"
 
 DEFAULT_AWAY_COMFORT_DELTA = 4.0
 DEFAULT_MAX_SETPOINT_CHANGE_PER_HOUR = 4.0
-DEFAULT_THERMOSTAT_DEADBAND = 0.5  # °F
 DEFAULT_DWELL_TIME_MINUTES = 15  # minutes between setpoint writes
 
 # Aggressiveness presets
@@ -132,7 +130,6 @@ EVENT_CONFIDENCE_REACHED = f"{DOMAIN}_confidence_reached"
 EVENT_BASELINE_COMPLETE = f"{DOMAIN}_baseline_complete"
 
 # Demand response
-CONF_DEMAND_RESPONSE_ENTITY = "demand_response_entity"
 DEFAULT_DEMAND_RESPONSE_DELTA_F = 3.0
 
 # Time-of-use rate schedule
@@ -143,8 +140,6 @@ CONF_OUTDOOR_TEMP_ENTITIES = "outdoor_temp_entities"
 CONF_OUTDOOR_HUMIDITY_ENTITIES = "outdoor_humidity_entities"
 CONF_WIND_SPEED_ENTITY = "wind_speed_entity"
 CONF_SOLAR_IRRADIANCE_ENTITY = "solar_irradiance_entity"
-CONF_UV_INDEX_ENTITY = "uv_index_entity"
-CONF_BAROMETRIC_PRESSURE_ENTITY = "barometric_pressure_entity"
 CONF_SUN_ENTITY = "sun_entity"
 
 # Indoor sensors (all optional)
@@ -152,11 +147,9 @@ CONF_INDOOR_TEMP_ENTITIES = "indoor_temp_entities"
 CONF_INDOOR_HUMIDITY_ENTITIES = "indoor_humidity_entities"
 
 # Door/window contact sensors (optional — for infiltration modeling)
-CONF_DOOR_WINDOW_ENTITIES = "door_window_entities"
 
 # Buffer zone temperature sensors (optional — for boundary heat transfer)
 CONF_ATTIC_TEMP_ENTITY = "attic_temp_entity"
-CONF_CRAWLSPACE_TEMP_ENTITY = "crawlspace_temp_entity"
 
 # Aux heat override (optional — for thermostats that don't report aux heat)
 CONF_AUX_HEAT_OVERRIDE_ENTITY = "aux_heat_override_entity"
@@ -173,15 +166,8 @@ CONF_OCCUPANCY_DEBOUNCE_MINUTES = "occupancy_debounce_minutes"
 
 # Energy/solar (all optional)
 CONF_SOLAR_PRODUCTION_ENTITY = "solar_production_entity"
-CONF_GRID_IMPORT_ENTITY = "grid_import_entity"
-CONF_SOLAR_EXPORT_RATE_ENTITY = "solar_export_rate_entity"
 
 # Solar panel specifications (all optional — for deriving irradiance from production)
-CONF_SOLAR_PANEL_AREA = "solar_panel_area"  # total panel area (stored in m²)
-CONF_SOLAR_PANEL_COUNT = "solar_panel_count"  # number of panels
-CONF_SOLAR_PANEL_AREA_EACH = "solar_panel_area_each"  # per-panel area (stored in m²)
-CONF_SOLAR_PANEL_EFFICIENCY = "solar_panel_efficiency"  # 0.05–0.35
-DEFAULT_SOLAR_PANEL_EFFICIENCY = 0.20
 
 # Sensor slot defaults
 DEFAULT_SUN_ENTITY = "sun.sun"
@@ -258,7 +244,6 @@ BOOTSTRAP_RETRY_DELAY_SECONDS = 86400  # 24 hours
 DEFAULT_EMA_ALPHA = 0.2  # weight for new reading (lower = more smoothing)
 
 # Door/window debounce
-DEFAULT_DOOR_WINDOW_DEBOUNCE_SECONDS = 120  # 2 minutes
 
 # Sleep schedule (optional — tighter comfort bounds during sleeping hours)
 CONF_SLEEP_SCHEDULE_ENABLED = "sleep_schedule_enabled"

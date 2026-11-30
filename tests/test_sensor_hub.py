@@ -619,60 +619,6 @@ class TestReadSolarIrradiance:
         assert r is None
 
 
-class TestReadBarometricPressure:
-    """read_barometric_pressure: hPa direct, inHg converted, psi converted."""
-
-    def test_hpa_direct(self):
-        hass = _make_hass({"sensor.bp": _make_state(1013.25, unit="hPa")})
-        hub = _make_hub(hass, barometric_pressure_entity="sensor.bp")
-        r = hub.read_barometric_pressure()
-        assert r is not None
-        assert r.value == pytest.approx(1013.25)
-
-    def test_inhg_converted(self):
-        """29.92 inHg is ~1013.25 hPa — converts before validation."""
-        hass = _make_hass({"sensor.bp": _make_state(29.92, unit="inHg")})
-        hub = _make_hub(hass, barometric_pressure_entity="sensor.bp")
-        r = hub.read_barometric_pressure()
-        assert r is not None
-        assert r.value == pytest.approx(1013.25, abs=1.0)
-
-    def test_psi_converted(self):
-        """14.696 psi is ~1013.25 hPa — converts before validation."""
-        hass = _make_hass({"sensor.bp": _make_state(14.696, unit="psi")})
-        hub = _make_hub(hass, barometric_pressure_entity="sensor.bp")
-        r = hub.read_barometric_pressure()
-        assert r is not None
-        assert r.value == pytest.approx(1013.25, abs=1.0)
-
-    def test_nonsensical_inhg_rejected_after_conversion(self):
-        """1000 inHg converts to ~33864 hPa — out of range, rejected."""
-        hass = _make_hass({"sensor.bp": _make_state(1000, unit="inHg")})
-        hub = _make_hub(hass, barometric_pressure_entity="sensor.bp")
-        r = hub.read_barometric_pressure()
-        assert r is None
-
-    def test_mbar_pass_through(self):
-        hass = _make_hass({"sensor.bp": _make_state(1013.25, unit="mbar")})
-        hub = _make_hub(hass, barometric_pressure_entity="sensor.bp")
-        r = hub.read_barometric_pressure()
-        assert r is not None
-        assert r.value == pytest.approx(1013.25)
-
-    def test_no_entity(self):
-        hass = _make_hass({})
-        hub = _make_hub(hass)
-        r = hub.read_barometric_pressure()
-        assert r is None
-
-    def test_out_of_range(self):
-        """Pressure below 500 or above 1200 should be rejected."""
-        hass = _make_hass({"sensor.bp": _make_state(400, unit="hPa")})
-        hub = _make_hub(hass, barometric_pressure_entity="sensor.bp")
-        r = hub.read_barometric_pressure()
-        assert r is None
-
-
 class TestReadSunElevation:
     """read_sun_elevation: returns elevation attribute, missing entity."""
 
@@ -985,40 +931,6 @@ class TestDiagnosticInfo:
         info = hub.get_indoor_temp_info(thermostat_temp=71.0)
         assert info["value"] == 71.0
         assert info["source"] == "thermostat"
-
-
-class TestGridImportAndExportRate:
-    """read_grid_import, read_solar_export_rate."""
-
-    def test_grid_import_valid(self):
-        hass = _make_hass({"sensor.gi": _make_state(1500)})
-        hub = _make_hub(hass, grid_import_entity="sensor.gi")
-        r = hub.read_grid_import()
-        assert r is not None
-        assert r.value == pytest.approx(1500.0)
-
-    def test_grid_import_negative(self):
-        """Negative = exporting to grid."""
-        hass = _make_hass({"sensor.gi": _make_state(-500)})
-        hub = _make_hub(hass, grid_import_entity="sensor.gi")
-        r = hub.read_grid_import()
-        assert r is not None
-        assert r.value == pytest.approx(-500.0)
-
-    def test_grid_import_no_entity(self):
-        hass = _make_hass({})
-        hub = _make_hub(hass)
-        assert hub.read_grid_import() is None
-
-    def test_solar_export_rate_valid(self):
-        hass = _make_hass({"sensor.ser": _make_state(0.05)})
-        hub = _make_hub(hass, solar_export_rate_entity="sensor.ser")
-        assert hub.read_solar_export_rate() == pytest.approx(0.05)
-
-    def test_solar_export_rate_no_entity(self):
-        hass = _make_hass({})
-        hub = _make_hub(hass)
-        assert hub.read_solar_export_rate() is None
 
 
 class TestReadIndoorHumidity:

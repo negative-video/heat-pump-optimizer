@@ -54,7 +54,6 @@ from .const import (
     CONF_AUX_HEAT_OVERRIDE_ENTITY,
     CONF_AUX_HEAT_TYPE,
     CONF_AUXILIARY_APPLIANCES,
-    CONF_BAROMETRIC_PRESSURE_ENTITY,
     CONF_CALENDAR_AWAY_KEYWORDS,
     CONF_CALENDAR_DEFAULT_MODE,
     CONF_CALENDAR_ENTITIES,
@@ -63,16 +62,13 @@ from .const import (
     CONF_CO2_ENTITY,
     CONF_CO2_FIXED_INTENSITY,
     CONF_COOLING_WATTS,
-    CONF_CRAWLSPACE_TEMP_ENTITY,
     CONF_DEPARTURE_PROFILES,
     CONF_DEPARTURE_TRIGGER_WINDOW_MINUTES,
     CONF_DEPARTURE_ZONE,
     CONF_DEPARTURE_ZONES,
-    CONF_DOOR_WINDOW_ENTITIES,
     CONF_DUCT_TEMP_ENTITY,
     CONF_ELECTRICITY_FLAT_RATE,
     CONF_ELECTRICITY_RATE_ENTITY,
-    CONF_GRID_IMPORT_ENTITY,
     CONF_HEATING_WATTS,
     CONF_HOME_SQFT,
     CONF_HOME_ZONE_STATES,
@@ -98,13 +94,11 @@ from .const import (
     CONF_ROOM_OCCUPANCY_DEBOUNCE_MINUTES,
     CONF_SLEEP_AWAY_DELAY_MINUTES,
     CONF_SLEEP_AWAY_OVERRIDE,
-    CONF_SOLAR_EXPORT_RATE_ENTITY,
     CONF_SOLAR_IRRADIANCE_ENTITY,
     CONF_SOLAR_PRODUCTION_ENTITY,
     CONF_SUN_ENTITY,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
-    CONF_UV_INDEX_ENTITY,
     CONF_WIND_SPEED_ENTITY,
     DEFAULT_ARRIVAL_SLEEP_CUTOFF,
     DEFAULT_CALENDAR_AWAY_KEYWORDS,
@@ -277,7 +271,6 @@ class HeatPumpOptimizerCoordinator(
         self._reoptimize_interval_hours: int = behavior.get("reoptimize_interval_hours", 4)
         self._max_setpoint_change_per_hour: float = behavior.get("max_setpoint_change_per_hour", 4.0)
         self._away_comfort_delta: float = behavior.get("away_comfort_delta", 4.0)
-        self._thermostat_deadband: float = behavior.get("thermostat_deadband", 0.5)
         self._dwell_time_minutes: int = behavior.get("dwell_time_minutes", 15)
 
         # Savings tracking config (from options flow)
@@ -332,15 +325,9 @@ class HeatPumpOptimizerCoordinator(
             indoor_humidity_entities=opts.get(CONF_INDOOR_HUMIDITY_ENTITIES) or [],
             wind_speed_entity=opts.get(CONF_WIND_SPEED_ENTITY),
             solar_irradiance_entity=opts.get(CONF_SOLAR_IRRADIANCE_ENTITY),
-            uv_index_entity=opts.get(CONF_UV_INDEX_ENTITY),
-            barometric_pressure_entity=opts.get(CONF_BAROMETRIC_PRESSURE_ENTITY),
             sun_entity=opts.get(CONF_SUN_ENTITY, DEFAULT_SUN_ENTITY),
             solar_production_entity=opts.get(CONF_SOLAR_PRODUCTION_ENTITY),
-            grid_import_entity=opts.get(CONF_GRID_IMPORT_ENTITY),
-            solar_export_rate_entity=opts.get(CONF_SOLAR_EXPORT_RATE_ENTITY),
-            door_window_entities=opts.get(CONF_DOOR_WINDOW_ENTITIES) or [],
             attic_temp_entity=opts.get(CONF_ATTIC_TEMP_ENTITY),
-            crawlspace_temp_entity=opts.get(CONF_CRAWLSPACE_TEMP_ENTITY),
             duct_temp_entity=opts.get(CONF_DUCT_TEMP_ENTITY),
             power_entity=self._power_entity_id,
             power_default_watts=self._power_default_watts,
@@ -890,28 +877,8 @@ class HeatPumpOptimizerCoordinator(
         # screens a stray sensor itself. Clear any left from before.
         ir.async_delete_issue(self.hass, DOMAIN, "indoor_sensors_diverging")
 
-        # Door/window sensor unavailability
-        dw_entities = self.sensor_hub._door_window_entities
-        if dw_entities:
-            unavailable_dw = [
-                eid
-                for eid in dw_entities
-                if (s := self.hass.states.get(eid)) is None or s.state in ("unknown", "unavailable")
-            ]
-            if unavailable_dw:
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    "door_window_sensor_unavailable",
-                    is_fixable=False,
-                    severity=ir.IssueSeverity.WARNING,
-                    translation_key="door_window_sensor_unavailable",
-                    translation_placeholders={
-                        "entities": ", ".join(unavailable_dw),
-                    },
-                )
-            else:
-                ir.async_delete_issue(self.hass, DOMAIN, "door_window_sensor_unavailable")
+        # Door and window sensors are no longer an option; clear the old issue.
+        ir.async_delete_issue(self.hass, DOMAIN, "door_window_sensor_unavailable")
 
         # ── A/B validation trial scheduling ─────────────────────────
         # Runs before the pause check so the trial can drive pause/resume,

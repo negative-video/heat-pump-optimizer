@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 from homeassistant.components.frontend import async_register_built_in_panel, async_remove_panel
 from homeassistant.components.http import StaticPathConfig
@@ -60,7 +61,6 @@ from .const import (
     CONF_SLEEP_SCHEDULE_ENABLED,
     CONF_SLEEP_SCHEDULE_END,
     CONF_SLEEP_SCHEDULE_START,
-    CONF_THERMOSTAT_DEADBAND,
     CONF_WEATHER_ENTITIES,
     CONF_WEATHER_ENTITY,
     DEFAULT_AGGRESSIVENESS,
@@ -86,7 +86,6 @@ from .const import (
     DEFAULT_SLEEP_SCHEDULE_ENABLED,
     DEFAULT_SLEEP_SCHEDULE_END,
     DEFAULT_SLEEP_SCHEDULE_START,
-    DEFAULT_THERMOSTAT_DEADBAND,
     DOMAIN,
     INIT_MODE_LEARNING,
     PLATFORMS,
@@ -134,14 +133,21 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
     target_minor = HeatPumpOptimizerConfigFlow.MINOR_VERSION
     if minor < target_minor:
         # A changed default must not change how an existing install behaves:
-        # write down the value this entry was really running on.
-        from .entry_migration import pin_changed_defaults
+        # write down the value this entry was really running on. Options this
+        # version no longer has are dropped, and the entry takes its
+        # thermostat as its unique id, so it cannot be added twice.
+        from .entry_migration import drop_retired_options, pin_changed_defaults
 
-        hass.config_entries.async_update_entry(
-            config_entry,
-            options=pin_changed_defaults(dict(config_entry.options), minor),
-            minor_version=target_minor,
-        )
+        updates: dict[str, Any] = {
+            "data": drop_retired_options(dict(config_entry.data)),
+            "options": drop_retired_options(pin_changed_defaults(dict(config_entry.options), minor)),
+            "minor_version": target_minor,
+        }
+        climate = config_entry.options.get(CONF_CLIMATE_ENTITY, config_entry.data.get(CONF_CLIMATE_ENTITY))
+        taken = {e.unique_id for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != config_entry.entry_id}
+        if config_entry.unique_id is None and climate and climate not in taken:
+            updates["unique_id"] = climate
+        hass.config_entries.async_update_entry(config_entry, **updates)
         _LOGGER.info(
             "Migrated entry %s to v%s.%s: kept defaults that have since changed",
             config_entry.entry_id,
@@ -232,7 +238,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             CONF_MAX_SETPOINT_CHANGE_PER_HOUR, DEFAULT_MAX_SETPOINT_CHANGE_PER_HOUR
         ),
         "away_comfort_delta": opts.get(CONF_AWAY_COMFORT_DELTA, DEFAULT_AWAY_COMFORT_DELTA),
-        "thermostat_deadband": opts.get(CONF_THERMOSTAT_DEADBAND, DEFAULT_THERMOSTAT_DEADBAND),
         "dwell_time_minutes": opts.get(CONF_DWELL_TIME_MINUTES, DEFAULT_DWELL_TIME_MINUTES),
     }
 

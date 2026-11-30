@@ -306,7 +306,6 @@ class DataBuilderMixin:
                 r.value if (r := self.sensor_hub.read_wind_speed(self.strategic.forecast_snapshot)) else None
             ),
             "solar_irradiance": (r.value if (r := self.sensor_hub.read_solar_irradiance()) else None),
-            "grid_import_watts": (r.value if (r := self.sensor_hub.read_grid_import()) else None),
             # Weather forecast for panel (enables chart during learning)
             "weather_forecast": self._build_weather_forecast(),
             # Auxiliary appliances

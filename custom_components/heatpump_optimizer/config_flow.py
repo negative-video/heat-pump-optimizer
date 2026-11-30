@@ -26,7 +26,6 @@ from .const import (
     CONF_AUX_HEAT_TYPE,
     CONF_AUXILIARY_APPLIANCES,
     CONF_AWAY_COMFORT_DELTA,
-    CONF_BAROMETRIC_PRESSURE_ENTITY,
     CONF_CALENDAR_AWAY_KEYWORDS,
     CONF_CALENDAR_DEFAULT_MODE,
     CONF_CALENDAR_ENTITIES,
@@ -40,17 +39,13 @@ from .const import (
     CONF_COMFORT_HEAT_MAX,
     CONF_COMFORT_HEAT_MIN,
     CONF_COOLING_WATTS,
-    CONF_CRAWLSPACE_TEMP_ENTITY,
-    CONF_DEMAND_RESPONSE_ENTITY,
     CONF_DEPARTURE_PROFILES,
     CONF_DEPARTURE_TRIGGER_WINDOW_MINUTES,
     CONF_DEPARTURE_ZONE,
     CONF_DEPARTURE_ZONES,
-    CONF_DOOR_WINDOW_ENTITIES,
     CONF_DUCT_TEMP_ENTITY,
     CONF_ELECTRICITY_FLAT_RATE,
     CONF_ELECTRICITY_RATE_ENTITY,
-    CONF_GRID_IMPORT_ENTITY,
     CONF_HEATING_WATTS,
     CONF_HOME_SQFT,
     CONF_HOME_ZONE_STATES,
@@ -98,19 +93,13 @@ from .const import (
     CONF_SLEEP_SCHEDULE_ENABLED,
     CONF_SLEEP_SCHEDULE_END,
     CONF_SLEEP_SCHEDULE_START,
-    CONF_SOLAR_EXPORT_RATE_ENTITY,
     CONF_SOLAR_IRRADIANCE_ENTITY,
-    CONF_SOLAR_PANEL_AREA,
-    CONF_SOLAR_PANEL_AREA_EACH,
-    CONF_SOLAR_PANEL_COUNT,
-    CONF_SOLAR_PANEL_EFFICIENCY,
     CONF_SOLAR_PRODUCTION_ENTITY,
     CONF_SUN_ENTITY,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
     CONF_TWIN_REFERENCE_COOL_F,
     CONF_TWIN_REFERENCE_HEAT_F,
-    CONF_UV_INDEX_ENTITY,
     CONF_WEATHER_ENTITIES,
     CONF_WEATHER_ENTITY,
     CONF_WIND_SPEED_ENTITY,
@@ -154,7 +143,6 @@ from .const import (
     DEFAULT_SLEEP_SCHEDULE_ENABLED,
     DEFAULT_SLEEP_SCHEDULE_END,
     DEFAULT_SLEEP_SCHEDULE_START,
-    DEFAULT_SOLAR_PANEL_EFFICIENCY,
     DEFAULT_SUN_ENTITY,
     DEFAULT_TWIN_REFERENCE_F,
     DOMAIN,
@@ -177,7 +165,6 @@ from .config_flow_helpers import (  # noqa: E402
     _comfort_selector,
     _convert_comfort_input_to_f,
     _f_to_display,
-    _is_metric,
     _validate_comfort_ranges,
     _validate_model_import,
 )
@@ -193,7 +180,7 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 2
     # Minor versions pin a changed default onto existing entries; see
     # async_migrate_entry. A minor bump never blocks a downgrade.
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     def __init__(self) -> None:
         """Initialize the config flow."""
@@ -210,6 +197,9 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Step 1: Select thermostat and weather source(s)."""
         if user_input is not None:
+            # One entry per thermostat.
+            await self.async_set_unique_id(user_input[CONF_CLIMATE_ENTITY])
+            self._abort_if_unique_id_configured()
             # Store weather entities as list; keep singular for backward compat
             weather_entities = user_input.get(CONF_WEATHER_ENTITIES, [])
             if weather_entities:
@@ -262,6 +252,43 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(schema),
+        )
+
+    # ── Reconfigure: thermostat and weather ──────────────────────────
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Change the thermostat or weather source, keeping what has been learned."""
+        entry = self._get_reconfigure_entry()
+        current = {**entry.data, **entry.options}
+        if user_input is not None:
+            climate = user_input[CONF_CLIMATE_ENTITY]
+            for other in self._async_current_entries(include_ignore=False):
+                if other.entry_id != entry.entry_id and other.unique_id == climate:
+                    return self.async_abort(reason="already_configured")
+            weather = user_input.get(CONF_WEATHER_ENTITIES) or []
+            updates = {CONF_CLIMATE_ENTITY: climate, CONF_WEATHER_ENTITIES: weather}
+            if weather:
+                updates[CONF_WEATHER_ENTITY] = weather[0]
+            # Options take precedence at setup, so keep them in step.
+            options = {**entry.options, **updates} if entry.options else entry.options
+            return self.async_update_reload_and_abort(entry, unique_id=climate, data_updates=updates, options=options)
+        weather_default = current.get(CONF_WEATHER_ENTITIES) or [current.get(CONF_WEATHER_ENTITY, "")]
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_CLIMATE_ENTITY, default=current.get(CONF_CLIMATE_ENTITY)
+                    ): selector.EntitySelector(
+                        selector.EntitySelectorConfig(domain="climate"),
+                    ),
+                    vol.Required(
+                        CONF_WEATHER_ENTITIES, default=[w for w in weather_default if w]
+                    ): selector.EntitySelector(
+                        selector.EntitySelectorConfig(domain="weather", multiple=True),
+                    ),
+                }
+            ),
         )
 
     # ── Step 2: HVAC System Specs ────────────────────────────────────
@@ -612,35 +639,13 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
         return self.async_show_menu(
             step_id="init",
             menu_options=[
-                "mode",
                 "comfort",
                 "sleep_schedule",
                 "presence",
-                "profile_control",
                 "energy",
-                "solar_panels",
                 "equipment",
                 "advanced",
             ],
-        )
-
-    async def async_step_mode(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Toggle monitor-only mode."""
-        if user_input is not None:
-            self._options[CONF_MONITOR_ONLY] = user_input.get(CONF_MONITOR_ONLY, False)
-            return self.async_create_entry(data=self._options)
-
-        current = self._options.get(
-            CONF_MONITOR_ONLY,
-            self.config_entry.data.get(CONF_MONITOR_ONLY, False),
-        )
-        return self.async_show_form(
-            step_id="mode",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(CONF_MONITOR_ONLY, default=current): selector.BooleanSelector(),
-                }
-            ),
         )
 
     async def async_step_advanced(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -654,6 +659,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                 "outdoor_sensors",
                 "humidity_squelch",
                 "appliances",
+                "profile_control",
             ],
         )
 
@@ -677,7 +683,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
     # ── Equipment ──────────────────────────────────────────────────
 
     async def async_step_equipment(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Change thermostat, weather source, or system specs without losing learned data."""
+        """System specs, aux heat detection and the twin's reference. (Thermostat and weather: Reconfigure.)"""
         if user_input is not None:
             user_input = self._strip_empty_strings(user_input)
             # Convert tonnage string back to float (SelectSelector returns str)
@@ -695,11 +701,6 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
         # below without being defined, so opening this step raised NameError.
         exclude = self._get_own_entity_ids()
 
-        current_climate = self._options.get(CONF_CLIMATE_ENTITY, data.get(CONF_CLIMATE_ENTITY))
-        current_weather = self._options.get(
-            CONF_WEATHER_ENTITIES,
-            data.get(CONF_WEATHER_ENTITIES, [data.get(CONF_WEATHER_ENTITY, "")]),
-        )
         current_sqft = self._options.get(CONF_HOME_SQFT, data.get(CONF_HOME_SQFT))
         current_tonnage = self._options.get(CONF_HVAC_TONNAGE, data.get(CONF_HVAC_TONNAGE))
         current_aux_type = self._options.get(CONF_AUX_HEAT_TYPE, data.get(CONF_AUX_HEAT_TYPE, DEFAULT_AUX_HEAT_TYPE))
@@ -711,18 +712,6 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
             step_id="equipment",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_CLIMATE_ENTITY,
-                        default=current_climate,
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="climate"),
-                    ),
-                    vol.Required(
-                        CONF_WEATHER_ENTITIES,
-                        default=current_weather,
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="weather", multiple=True),
-                    ),
                     vol.Optional(
                         CONF_AUX_HEAT_OVERRIDE_ENTITY,
                         description={"suggested_value": self._options.get(CONF_AUX_HEAT_OVERRIDE_ENTITY)},
@@ -886,53 +875,14 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                         ),
                     ),
                     vol.Optional(
-                        CONF_UV_INDEX_ENTITY,
-                        description={"suggested_value": self._options.get(CONF_UV_INDEX_ENTITY)},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain="sensor",
-                            exclude_entities=exclude,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_BAROMETRIC_PRESSURE_ENTITY,
-                        description={"suggested_value": self._options.get(CONF_BAROMETRIC_PRESSURE_ENTITY)},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain="sensor",
-                            device_class="atmospheric_pressure",
-                            exclude_entities=exclude,
-                        ),
-                    ),
-                    vol.Optional(
                         CONF_SUN_ENTITY,
                         default=self._options.get(CONF_SUN_ENTITY, DEFAULT_SUN_ENTITY),
                     ): selector.EntitySelector(
                         selector.EntitySelectorConfig(domain="sun"),
                     ),
                     vol.Optional(
-                        CONF_DOOR_WINDOW_ENTITIES,
-                        default=self._options.get(CONF_DOOR_WINDOW_ENTITIES, []),
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain="binary_sensor",
-                            device_class=["door", "window", "opening", "garage_door"],
-                            multiple=True,
-                        ),
-                    ),
-                    vol.Optional(
                         CONF_ATTIC_TEMP_ENTITY,
                         description={"suggested_value": self._options.get(CONF_ATTIC_TEMP_ENTITY)},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain="sensor",
-                            device_class="temperature",
-                            exclude_entities=exclude,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_CRAWLSPACE_TEMP_ENTITY,
-                        description={"suggested_value": self._options.get(CONF_CRAWLSPACE_TEMP_ENTITY)},
                     ): selector.EntitySelector(
                         selector.EntitySelectorConfig(
                             domain="sensor",
@@ -974,6 +924,12 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
             step_id="energy",
             data_schema=vol.Schema(
                 {
+                    vol.Optional(
+                        CONF_SOLAR_PRODUCTION_ENTITY,
+                        description={"suggested_value": self._options.get(CONF_SOLAR_PRODUCTION_ENTITY)},
+                    ): selector.EntitySelector(
+                        selector.EntitySelectorConfig(domain="sensor", exclude_entities=exclude),
+                    ),
                     vol.Optional(
                         CONF_HVAC_POWER_ENTITY,
                         description={"suggested_value": power_default},
@@ -1073,146 +1029,12 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         ),
                     ),
-                    vol.Optional(
-                        CONF_DEMAND_RESPONSE_ENTITY,
-                        description={"suggested_value": self._options.get(CONF_DEMAND_RESPONSE_ENTITY)},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain=["input_boolean", "binary_sensor"],
-                            exclude_entities=exclude,
-                        ),
-                    ),
                 }
             ),
             errors=errors,
         )
 
     # ── Solar Panels ────────────────────────────────────────────────
-
-    async def async_step_solar_panels(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Solar panel configuration: entities, panel specs, efficiency."""
-        if user_input is not None:
-            user_input = self._strip_empty_strings(user_input)
-            # If per-panel area and count are both provided, compute total area
-            area_each = user_input.get(CONF_SOLAR_PANEL_AREA_EACH)
-            count = user_input.get(CONF_SOLAR_PANEL_COUNT)
-            if area_each and count and count > 0:
-                # Per-panel × count takes precedence over total area
-                computed_total = area_each * count
-                # Convert from display units to m² if needed
-                if not _is_metric(self.hass):
-                    computed_total = computed_total / 10.764
-                user_input[CONF_SOLAR_PANEL_AREA] = round(computed_total, 2)
-            elif user_input.get(CONF_SOLAR_PANEL_AREA):
-                # Convert total area from display units to m²
-                if not _is_metric(self.hass):
-                    user_input[CONF_SOLAR_PANEL_AREA] = round(user_input[CONF_SOLAR_PANEL_AREA] / 10.764, 2)
-            self._options.update(user_input)
-            return self.async_create_entry(title="", data=self._options)
-
-        discovery = EntityDiscovery(self.hass)
-        exclude = self._get_own_entity_ids()
-        solar_default = None
-        suggestions = discovery.discover_solar_sensors()
-        existing = self._options.get(CONF_SOLAR_PRODUCTION_ENTITY)
-        if existing:
-            solar_default = existing
-        elif suggestions:
-            solar_default = suggestions[0].entity_id
-
-        # Display area in user's unit system
-        is_metric = _is_metric(self.hass)
-        area_unit = "m²" if is_metric else "ft²"
-        area_conv = 1.0 if is_metric else 10.764  # m² → ft²
-        stored_area = self._options.get(CONF_SOLAR_PANEL_AREA)
-        display_area = round(stored_area * area_conv, 1) if stored_area else None
-        stored_each = self._options.get(CONF_SOLAR_PANEL_AREA_EACH)
-        display_each = round(stored_each * area_conv, 2) if stored_each else None
-
-        return self.async_show_form(
-            step_id="solar_panels",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(
-                        CONF_SOLAR_PRODUCTION_ENTITY,
-                        description={"suggested_value": solar_default},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain="sensor",
-                            device_class="power",
-                            exclude_entities=exclude,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_GRID_IMPORT_ENTITY,
-                        description={"suggested_value": self._options.get(CONF_GRID_IMPORT_ENTITY)},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain="sensor",
-                            device_class="power",
-                            exclude_entities=exclude,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_SOLAR_EXPORT_RATE_ENTITY,
-                        description={"suggested_value": self._options.get(CONF_SOLAR_EXPORT_RATE_ENTITY)},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain="sensor",
-                            exclude_entities=exclude,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_SOLAR_PANEL_AREA,
-                        description={"suggested_value": display_area},
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=10000 if not is_metric else 1000,
-                            step=0.1,
-                            unit_of_measurement=area_unit,
-                            mode=selector.NumberSelectorMode.BOX,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_SOLAR_PANEL_COUNT,
-                        description={"suggested_value": self._options.get(CONF_SOLAR_PANEL_COUNT)},
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=1,
-                            max=200,
-                            step=1,
-                            mode=selector.NumberSelectorMode.BOX,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_SOLAR_PANEL_AREA_EACH,
-                        description={"suggested_value": display_each},
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=100 if not is_metric else 10,
-                            step=0.01,
-                            unit_of_measurement=area_unit,
-                            mode=selector.NumberSelectorMode.BOX,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_SOLAR_PANEL_EFFICIENCY,
-                        default=self._options.get(CONF_SOLAR_PANEL_EFFICIENCY, DEFAULT_SOLAR_PANEL_EFFICIENCY),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0.05,
-                            max=0.35,
-                            step=0.01,
-                            mode=selector.NumberSelectorMode.BOX,
-                        ),
-                    ),
-                }
-            ),
-        )
-
-    # ── Behavior ─────────────────────────────────────────────────────
 
     async def async_step_behavior(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Aggressiveness, override grace, reopt interval, model toggles."""
