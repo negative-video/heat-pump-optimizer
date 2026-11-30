@@ -97,8 +97,10 @@ import_model:
 import_thermostat_history:
   name: Import Thermostat History
   description: >-
-    Import a Beestat 5-minute export (CSV) so the twin has last season to
-    compare against. Days already recorded are kept.
+    Import a Beestat 5-minute export (CSV). Days with room sensor columns
+    rebuild the house temperature and give the twin last season to compare
+    against; older days with only the thermostat's reading feed the runtime
+    views. Days already recorded are kept.
   fields:
     path:
       name: Path
