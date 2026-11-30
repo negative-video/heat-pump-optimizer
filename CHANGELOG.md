@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Entering a time-of-use schedule stopped planning.** The schedule was stored as raw JSON text and then read as a list inside the planning step, which raised an error on every plan. The time-of-use field is removed: rates come from a rate entity or the flat rate. A fixed time-of-use tariff can be expressed as a template sensor (see the configuration guide).
+- **Temperature differences were converted like temperatures on °C installs.** Prediction Error, Model Accuracy and Cross-Sensor Spread were tagged as temperatures, so Home Assistant converted a 0.5°F error to about −17.5°C. They now carry no temperature device class and are published in your unit (1°F = 5/9°C).
+- **Optimizer Active was on in monitor-only mode.** It now means the integration is writing setpoints right now.
+- **The Optimizer Enabled switch turned itself off during a manual override.** It now shows whether you have paused control, and an override or a stale forecast leaves it alone.
+- **CI failed on every push.** hassfest rejected the `homeassistant` key in `manifest.json` (it belongs in `hacs.json`) and the entity `description` keys in `strings.json`; the tests needed numpy, which only the unused calibrator imported. The HACS check now finds brand icons in `custom_components/heatpump_optimizer/brand/`.
+
+### Removed
+
+- **Carbon and cost weights.** They only reordered a diagnostic ranking of hours; the planner has not derived setpoints from it for several releases.
+- **The coefficient calibrator.** It was the slow outer loop of the EKF removed earlier and had not run since.
+
 ## 0.7.4
 
 ### Fixed

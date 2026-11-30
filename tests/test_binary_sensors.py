@@ -52,12 +52,18 @@ def _entry(entry_id="test_entry"):
 
 class TestOptimizerActive:
     def test_is_on_true(self, mock_coordinator):
-        mock_coordinator.data = {"active": True}
+        mock_coordinator.data = {"controlling": True}
         sensor = OptimizerActiveSensor(mock_coordinator, _entry())
         assert sensor.is_on is True
 
     def test_is_on_false(self, mock_coordinator):
-        mock_coordinator.data = {"active": False}
+        mock_coordinator.data = {"controlling": False}
+        sensor = OptimizerActiveSensor(mock_coordinator, _entry())
+        assert sensor.is_on is False
+
+    def test_monitor_only_is_not_controlling(self, mock_coordinator):
+        # "active" stays true in monitor-only mode; it must not light this up.
+        mock_coordinator.data = {"active": True, "monitor_only": True, "controlling": False}
         sensor = OptimizerActiveSensor(mock_coordinator, _entry())
         assert sensor.is_on is False
 

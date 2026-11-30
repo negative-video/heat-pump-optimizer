@@ -10,6 +10,7 @@ from datetime import datetime
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTemperature
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
@@ -66,6 +67,33 @@ class _LearningNullMixin:
         """Whether current savings values are projected (early estimates)."""
         tier = (self.coordinator.data or {}).get("savings_accuracy_tier", "learning")
         return tier == "projected"
+
+
+class _TemperatureDeltaMixin:
+    """A temperature *difference*, published in the user's unit.
+
+    Home Assistant converts TEMPERATURE sensors as absolute readings, so a
+    0.5°F error would show as about -17.5°C. A difference carries no device
+    class and is scaled here instead (1°F = 5/9°C). Values arrive in °F.
+    """
+
+    _attr_device_class = None
+
+    def _metric(self) -> bool:
+        hass = getattr(self, "hass", None)
+        try:
+            return hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
+        except AttributeError:
+            return False
+
+    @property
+    def native_unit_of_measurement(self) -> str:
+        return UnitOfTemperature.CELSIUS if self._metric() else UnitOfTemperature.FAHRENHEIT
+
+    def _delta(self, value_f: float | None) -> float | None:
+        if value_f is None:
+            return None
+        return value_f * 5.0 / 9.0 if self._metric() else value_f
 
 
 class _DailyResetMixin:

@@ -54,7 +54,9 @@ class OptimizerEnabledSwitch(CoordinatorEntity, SwitchEntity):
     def is_on(self) -> bool | None:
         if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("active", False)
+        # The switch is the user's intent: on unless paused. An override or a
+        # stale forecast does not flip it.
+        return not self.coordinator.data.get("paused", False)
 
     async def async_turn_on(self, **kwargs) -> None:
         """Resume optimization."""

@@ -175,6 +175,10 @@ class DataBuilderMixin:
             "phase": self._phase,
             "active": self._active and not self._paused and not self.watchdog.is_override_active,
             "monitor_only": self._monitor_only,
+            # Whether setpoints are actually being written right now, and
+            # whether the user has paused control (the switch's state).
+            "controlling": self.optimizer_is_controlling,
+            "paused": self._paused,
             "override_detected": self.watchdog.is_override_active,
             "baseline_only_mode": not self._baseline_ready_for_control,
             "activation_tier": self._activation_tier,

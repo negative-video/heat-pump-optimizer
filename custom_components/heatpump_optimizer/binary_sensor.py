@@ -63,7 +63,7 @@ class OptimizerActiveSensor(CoordinatorEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("active", False)
+        return self.coordinator.data.get("controlling", False)
 
 
 class OverrideDetectedSensor(CoordinatorEntity, BinarySensorEntity):

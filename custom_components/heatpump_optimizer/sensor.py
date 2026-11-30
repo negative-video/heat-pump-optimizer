@@ -20,6 +20,7 @@ from .sensor_base import (
     OptimizerBaseSensor,
     _DailyResetMixin,
     _LearningNullMixin,
+    _TemperatureDeltaMixin,
     _ThermalLoadMixin,
 )
 
@@ -243,15 +244,13 @@ class PredictedTempSensor(OptimizerBaseSensor):
         return self.coordinator.data.get("predicted_indoor_temp")
 
 
-class PredictionErrorSensor(OptimizerBaseSensor):
+class PredictionErrorSensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
     """Difference between actual and predicted indoor temp."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator, entry):
         super().__init__(coordinator, entry, "prediction_error", "Prediction Error")
-        self._attr_device_class = SensorDeviceClass.TEMPERATURE
-        self._attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_suggested_display_precision = 2
         self._attr_icon = "mdi:chart-line-variant"
@@ -260,18 +259,16 @@ class PredictionErrorSensor(OptimizerBaseSensor):
     def native_value(self) -> float | None:
         if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("prediction_error")
+        return self._delta(self.coordinator.data.get("prediction_error"))
 
 
-class ModelAccuracySensor(OptimizerBaseSensor):
+class ModelAccuracySensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
     """Rolling mean absolute error of model predictions."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator, entry):
         super().__init__(coordinator, entry, "model_accuracy", "Model Accuracy (MAE)")
-        self._attr_device_class = SensorDeviceClass.TEMPERATURE
-        self._attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_suggested_display_precision = 2
         self._attr_icon = "mdi:bullseye-arrow"
@@ -280,7 +277,7 @@ class ModelAccuracySensor(OptimizerBaseSensor):
     def native_value(self) -> float | None:
         if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("model_accuracy_mae")
+        return self._delta(self.coordinator.data.get("model_accuracy_mae"))
 
     @property
     def extra_state_attributes(self) -> dict:
@@ -289,7 +286,7 @@ class ModelAccuracySensor(OptimizerBaseSensor):
         attrs = {}
         bias = self.coordinator.data.get("model_bias")
         if bias is not None:
-            attrs["model_bias"] = bias
+            attrs["model_bias"] = round(self._delta(bias), 2)
         age = self.coordinator.data.get("forecast_age_minutes")
         if age is not None:
             attrs["forecast_age_minutes"] = age
@@ -1754,7 +1751,7 @@ class AvoidedAuxHeatKwhSensor(_DailyResetMixin, OptimizerBaseSensor):
         return self.coordinator.data.get("avoided_aux_heat_kwh_today", 0.0)
 
 
-class CrossSensorSpreadSensor(OptimizerBaseSensor):
+class CrossSensorSpreadSensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
     """Temperature spread between the thermostat and additional indoor sensors.
 
     Reports the absolute difference between the primary thermostat reading and
@@ -1771,8 +1768,6 @@ class CrossSensorSpreadSensor(OptimizerBaseSensor):
 
     def __init__(self, coordinator, entry):
         super().__init__(coordinator, entry, "cross_sensor_spread", "Cross-Sensor Temp Spread")
-        self._attr_device_class = SensorDeviceClass.TEMPERATURE
-        self._attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_suggested_display_precision = 1
         self._attr_icon = "mdi:thermometer-lines"
@@ -1783,7 +1778,7 @@ class CrossSensorSpreadSensor(OptimizerBaseSensor):
             return None
         spread = self.coordinator.data.get("cross_sensor_spread_f", 0.0)
         # Only expose when indoor entities are configured (spread is meaningful)
-        return round(spread, 1) if spread is not None else None
+        return round(self._delta(spread), 1) if spread is not None else None
 
     @property
     def extra_state_attributes(self) -> dict:

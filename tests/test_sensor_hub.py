@@ -63,7 +63,15 @@ ha_const.UnitOfPressure = type("UnitOfPressure", (), {
     "MBAR": "mbar",
     "PSI": "psi",
 })
-sys.modules["homeassistant.const"] = ha_const
+# Extend the shared stub rather than replace it: later test modules import
+# names (EntityCategory and friends) that only the conftest stub defines.
+_shared_const = sys.modules.get("homeassistant.const")
+if _shared_const is None:
+    sys.modules["homeassistant.const"] = ha_const
+else:
+    for _name, _value in vars(ha_const).items():
+        if not _name.startswith("__") and not hasattr(_shared_const, _name):
+            setattr(_shared_const, _name, _value)
 
 # Real conversion helpers
 ha_util = types.ModuleType("homeassistant.util")

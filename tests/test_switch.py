@@ -46,25 +46,31 @@ def _make_switch(coordinator, entry_id="test_entry_123"):
 
 
 class TestIsOn:
-    def test_active_true(self, mock_coordinator):
-        mock_coordinator.data = {"active": True}
+    def test_on_unless_paused(self, mock_coordinator):
+        mock_coordinator.data = {"paused": False}
         sw = _make_switch(mock_coordinator)
         assert sw.is_on is True
 
-    def test_active_false(self, mock_coordinator):
-        mock_coordinator.data = {"active": False}
+    def test_off_when_paused(self, mock_coordinator):
+        mock_coordinator.data = {"paused": True}
         sw = _make_switch(mock_coordinator)
         assert sw.is_on is False
+
+    def test_override_does_not_flip_the_switch(self, mock_coordinator):
+        # An override makes "active" false; the user never turned it off.
+        mock_coordinator.data = {"active": False, "paused": False}
+        sw = _make_switch(mock_coordinator)
+        assert sw.is_on is True
 
     def test_data_none(self, mock_coordinator):
         mock_coordinator.data = None
         sw = _make_switch(mock_coordinator)
         assert sw.is_on is None
 
-    def test_active_key_missing_defaults_false(self, mock_coordinator):
+    def test_paused_key_missing_defaults_on(self, mock_coordinator):
         mock_coordinator.data = {}
         sw = _make_switch(mock_coordinator)
-        assert sw.is_on is False
+        assert sw.is_on is True
 
 
 class TestTurnOn:
