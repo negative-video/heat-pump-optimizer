@@ -35,7 +35,6 @@ OptimizerActiveSensor = bs_mod.OptimizerActiveSensor
 OverrideDetectedSensor = bs_mod.OverrideDetectedSensor
 StaleSensorDetectedSensor = bs_mod.StaleSensorDetectedSensor
 AuxHeatActiveSensor = bs_mod.AuxHeatActiveSensor
-LearningActiveSensor = bs_mod.LearningActiveSensor
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -104,9 +103,9 @@ class TestOverrideDetected:
         sensor = OverrideDetectedSensor(mock_coordinator, _entry("abc"))
         assert sensor._attr_unique_id == "abc_override_detected"
 
-    def test_device_class(self, mock_coordinator):
+    def test_an_override_is_not_a_problem(self, mock_coordinator):
         sensor = OverrideDetectedSensor(mock_coordinator, _entry())
-        assert sensor._attr_device_class == "problem"
+        assert getattr(sensor, "_attr_device_class", None) is None
 
 
 # ── StaleSensorDetectedSensor ────────────────────────────────────────
@@ -164,65 +163,28 @@ class TestAuxHeatActive:
 # ── LearningActiveSensor ────────────────────────────────────────────
 
 
-class TestLearningActive:
-    def test_is_on_true(self, mock_coordinator):
-        mock_coordinator.data = {"learning_active": True}
-        sensor = LearningActiveSensor(mock_coordinator, _entry())
-        assert sensor.is_on is True
-
-    def test_is_on_false(self, mock_coordinator):
-        mock_coordinator.data = {"learning_active": False}
-        sensor = LearningActiveSensor(mock_coordinator, _entry())
-        assert sensor.is_on is False
-
-    def test_data_none(self, mock_coordinator):
-        mock_coordinator.data = None
-        sensor = LearningActiveSensor(mock_coordinator, _entry())
-        assert sensor.is_on is None
-
-    def test_unique_id(self, mock_coordinator):
-        sensor = LearningActiveSensor(mock_coordinator, _entry("abc"))
-        assert sensor._attr_unique_id == "abc_learning_active"
-
-    def test_extra_state_attributes(self, mock_coordinator):
-        mock_coordinator.data = {
-            "learning_active": True,
-            "profiler_confidence_fraction": 0.42,
-            "thermal_observations": 200,
-            "initialization_mode": "learning",
-        }
-        sensor = LearningActiveSensor(mock_coordinator, _entry())
-        attrs = sensor.extra_state_attributes
-        assert attrs["model_confidence"] == 0.42
-        assert attrs["observations"] == 200
-        assert attrs["initialization_mode"] == "learning"
-
-    def test_extra_state_attributes_data_none(self, mock_coordinator):
-        mock_coordinator.data = None
-        sensor = LearningActiveSensor(mock_coordinator, _entry())
-        assert sensor.extra_state_attributes == {}
-
-
 # ── async_setup_entry ────────────────────────────────────────────────
 
 
 class TestSetupEntry:
-    def test_creates_all_five_sensors(self, mock_hass, mock_coordinator):
-        mock_hass.data[DOMAIN] = {"test_entry": mock_coordinator}
+    def _setup(self, mock_hass, mock_coordinator, aux_type):
+        mock_coordinator._aux_heat_type = aux_type
         entry = _entry("test_entry")
-
+        entry.runtime_data = mock_coordinator
         added = []
-        async_add_entities = lambda entities: added.extend(entities)
+        _loop.run_until_complete(bs_mod.async_setup_entry(mock_hass, entry, added.extend))
+        return {type(e).__name__ for e in added}
 
-        _loop.run_until_complete(
-            bs_mod.async_setup_entry(mock_hass, entry, async_add_entities)
-        )
+    def test_everyday_and_diagnostic_sensors(self, mock_hass, mock_coordinator):
+        found = self._setup(mock_hass, mock_coordinator, "electric_strip")
+        assert found == {"OptimizerActiveSensor", "OverrideDetectedSensor", "StaleSensorDetectedSensor", "AuxHeatActiveSensor"}
 
-        assert len(added) == 5
-        types_found = {type(e).__name__ for e in added}
-        assert "OptimizerActiveSensor" in types_found
-        assert "OverrideDetectedSensor" in types_found
-        assert "StaleSensorDetectedSensor" in types_found
-        assert "AuxHeatActiveSensor" in types_found
-        assert "LearningActiveSensor" in types_found
-        assert "ThermostatBlendSuspectedSensor" not in types_found
+    def test_no_aux_sensor_without_strip_heat(self, mock_hass, mock_coordinator):
+        found = self._setup(mock_hass, mock_coordinator, "gas")
+        assert "AuxHeatActiveSensor" not in found
+
+    def test_names_come_from_translations(self, mock_coordinator):
+        for cls in (OptimizerActiveSensor, OverrideDetectedSensor, StaleSensorDetectedSensor, AuxHeatActiveSensor):
+            sensor = cls(mock_coordinator, _entry())
+            assert sensor._attr_translation_key
+            assert getattr(sensor, "_attr_name", None) is None

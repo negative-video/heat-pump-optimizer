@@ -1,4 +1,4 @@
-"""Tests for the OptimizerEnabledSwitch entity."""
+"""The Control switch: on, the integration controls the thermostat; off, monitor only."""
 
 from __future__ import annotations
 
@@ -7,106 +7,70 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 _loop = asyncio.new_event_loop()
 
 from conftest import CC, load_module
 
-# Load const for DOMAIN
-const_mod = load_module(
-    "custom_components.heatpump_optimizer.const",
-    os.path.join(CC, "const.py"),
-)
-DOMAIN = const_mod.DOMAIN
-
-# Stub the coordinator module
-sys.modules.setdefault(
-    "custom_components.heatpump_optimizer.coordinator", MagicMock()
-)
-
-# Load switch module
-switch_mod = load_module(
-    "custom_components.heatpump_optimizer.switch",
-    os.path.join(CC, "switch.py"),
-)
-OptimizerEnabledSwitch = switch_mod.OptimizerEnabledSwitch
+const_mod = load_module("custom_components.heatpump_optimizer.const", os.path.join(CC, "const.py"))
+sys.modules.setdefault("custom_components.heatpump_optimizer.coordinator", MagicMock())
+switch_mod = load_module("custom_components.heatpump_optimizer.switch", os.path.join(CC, "switch.py"))
+ControlSwitch = switch_mod.ControlSwitch
 
 
-# ── Helpers ──────────────────────────────────────────────────────────
-
-
-def _make_switch(coordinator, entry_id="test_entry_123"):
+def _make(coordinator, entry_id="test_entry_123"):
     entry = MagicMock()
     entry.entry_id = entry_id
-    return OptimizerEnabledSwitch(coordinator, entry)
+    entry.options = {"comfort_heat_min": 64}
+    sw = ControlSwitch(coordinator, entry)
+    sw.hass = MagicMock()
+    sw.async_write_ha_state = MagicMock()
+    return sw, entry
 
 
-# ── Tests ────────────────────────────────────────────────────────────
+class TestState:
+    def test_on_unless_monitor_only(self, mock_coordinator):
+        mock_coordinator.data = {"monitor_only": False}
+        assert _make(mock_coordinator)[0].is_on is True
+        mock_coordinator.data = {"monitor_only": True}
+        assert _make(mock_coordinator)[0].is_on is False
 
+    def test_a_pause_or_override_does_not_flip_it(self, mock_coordinator):
+        mock_coordinator.data = {"monitor_only": False, "paused": True, "override_detected": True}
+        assert _make(mock_coordinator)[0].is_on is True
 
-class TestIsOn:
-    def test_on_unless_paused(self, mock_coordinator):
-        mock_coordinator.data = {"paused": False}
-        sw = _make_switch(mock_coordinator)
-        assert sw.is_on is True
-
-    def test_off_when_paused(self, mock_coordinator):
-        mock_coordinator.data = {"paused": True}
-        sw = _make_switch(mock_coordinator)
-        assert sw.is_on is False
-
-    def test_override_does_not_flip_the_switch(self, mock_coordinator):
-        # An override makes "active" false; the user never turned it off.
-        mock_coordinator.data = {"active": False, "paused": False}
-        sw = _make_switch(mock_coordinator)
-        assert sw.is_on is True
-
-    def test_data_none(self, mock_coordinator):
+    def test_no_data(self, mock_coordinator):
         mock_coordinator.data = None
-        sw = _make_switch(mock_coordinator)
-        assert sw.is_on is None
+        assert _make(mock_coordinator)[0].is_on is None
 
-    def test_paused_key_missing_defaults_on(self, mock_coordinator):
-        mock_coordinator.data = {}
-        sw = _make_switch(mock_coordinator)
-        assert sw.is_on is True
+    def test_unique_id_kept_from_the_old_switch(self, mock_coordinator):
+        sw, _ = _make(mock_coordinator, "abc")
+        assert sw._attr_unique_id == "abc_enabled"
+        assert sw._attr_translation_key == "control"
 
 
-class TestTurnOn:
-    def test_calls_resume(self, mock_coordinator):
-        sw = _make_switch(mock_coordinator)
+class TestToggle:
+    def test_turn_on_controls_and_saves_the_option(self, mock_coordinator):
+        mock_coordinator.async_set_control = AsyncMock()
+        sw, _ = _make(mock_coordinator)
         _loop.run_until_complete(sw.async_turn_on())
-        mock_coordinator.async_resume.assert_called_once()
+        mock_coordinator.async_set_control.assert_awaited_once_with(True)
+        options = sw.hass.config_entries.async_update_entry.call_args.kwargs["options"]
+        assert options == {"comfort_heat_min": 64, "monitor_only": False}
 
-    def test_writes_state(self, mock_coordinator):
-        sw = _make_switch(mock_coordinator)
-        _loop.run_until_complete(sw.async_turn_on())
-        # No assertion needed — just verify it doesn't raise
-
-
-class TestTurnOff:
-    def test_calls_pause(self, mock_coordinator):
-        sw = _make_switch(mock_coordinator)
+    def test_turn_off_is_monitor_only(self, mock_coordinator):
+        mock_coordinator.async_set_control = AsyncMock()
+        sw, _ = _make(mock_coordinator)
         _loop.run_until_complete(sw.async_turn_off())
-        mock_coordinator.pause.assert_called_once()
+        mock_coordinator.async_set_control.assert_awaited_once_with(False)
+        assert sw.hass.config_entries.async_update_entry.call_args.kwargs["options"]["monitor_only"] is True
 
 
-class TestAttributes:
-    def test_unique_id(self, mock_coordinator):
-        sw = _make_switch(mock_coordinator, entry_id="abc123")
-        assert sw._attr_unique_id == "abc123_enabled"
-
-    def test_name(self, mock_coordinator):
-        sw = _make_switch(mock_coordinator)
-        assert sw._attr_name == "Optimizer Enabled"
-
-    def test_icon(self, mock_coordinator):
-        sw = _make_switch(mock_coordinator)
-        assert sw._attr_icon == "mdi:robot"
-
-    def test_device_info(self, mock_coordinator):
-        sw = _make_switch(mock_coordinator, entry_id="xyz")
-        info = sw._attr_device_info
-        assert (DOMAIN, "xyz") in info["identifiers"]
-        assert info["name"] == "Heat Pump Optimizer"
+class TestSetup:
+    def test_always_created(self, mock_hass, mock_coordinator):
+        entry = MagicMock()
+        entry.entry_id = "e"
+        entry.options = {"monitor_only": True}
+        entry.runtime_data = mock_coordinator
+        added = []
+        _loop.run_until_complete(switch_mod.async_setup_entry(mock_hass, entry, added.extend))
+        assert len(added) == 1

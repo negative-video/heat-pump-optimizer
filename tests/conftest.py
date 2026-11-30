@@ -150,6 +150,7 @@ def _register_stubs():
 
     ha_device_reg = types.ModuleType("homeassistant.helpers.device_registry")
     ha_device_reg.DeviceInfo = dict
+    ha_device_reg.DeviceEntryType = type("DeviceEntryType", (), {"SERVICE": "service"})
     ha_device_reg.async_get = MagicMock()
     sys.modules.setdefault("homeassistant.helpers.device_registry", ha_device_reg)
 
@@ -207,6 +208,7 @@ def _register_stubs():
         "POWER": "power",
         "ENERGY": "energy",
         "MONETARY": "monetary",
+        "ENUM": "enum",
     })
     ha_sensor.SensorStateClass = type("SensorStateClass", (), {
         "MEASUREMENT": "measurement",

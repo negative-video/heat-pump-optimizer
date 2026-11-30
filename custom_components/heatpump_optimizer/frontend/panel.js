@@ -182,7 +182,7 @@ function reasonToPhaseKey(reason) {
 /** [A] Alert Banner — conditional warnings. */
 function renderAlerts(states) {
   const alerts = [];
-  const phase = findEntity(states, "current_phase");
+  const phase = null /* removed */;
   const override = findBinary(states, "override_detected");
   const stale = findBinary(states, "sensor_stale");
   const auxHeat = findBinary(states, "aux_heat_active");
@@ -216,7 +216,7 @@ function renderAlerts(states) {
 
 /** [B] Hero Status Strip — phase, temps, setpoint, toggle. */
 function renderHeroStrip(states, hass) {
-  const phase = findEntity(states, "current_phase");
+  const phase = null /* removed */;
   const apparent = findEntity(states, "apparent_temperature");
   const setpoint = findEntity(states, "target_setpoint");
   const tactical = findEntity(states, "tactical_correction");
@@ -312,7 +312,7 @@ function renderHeroStrip(states, hass) {
 
 /** [D2] Decision Engine — explains why the optimizer is doing what it's doing. */
 function renderDecisionCard(states, hass) {
-  const phase = findEntity(states, "current_phase");
+  const phase = null /* removed */;
   const tier = findEntity(states, "savings_accuracy_tier");
   const tacticalCorr = findEntity(states, "tactical_correction");
   const predicted = findEntity(states, "predicted_indoor_temp");
@@ -428,7 +428,7 @@ function renderSavingsCard(states, hass, isProjected = false) {
   const savingsCo2 = findEntity(states, "savings_co2_today");
   const comfortHours = null /* removed */;
   const baselineKwh = findEntity(states, "baseline_kwh_today");
-  const savingsPct = findEntity(states, "estimated_savings");
+  const savingsPct = null /* removed */;
   const runtimeSavings = null /* removed */;
   const copSavings = null /* removed */;
   const rateSavings = findEntity(states, "rate_savings_today");
@@ -535,7 +535,7 @@ function renderSavingsCard(states, hass, isProjected = false) {
 
 /** [F] System Health Card — learning, confidence, diagnostics. */
 function renderHealthCard(states, hass) {
-  const confidence = findEntity(states, "model_confidence");
+  const confidence = null /* removed */;
   const progress = findEntity(states, "learning_progress");
   const baselineConf = null /* removed */;
   const sourceHealth = findEntity(states, "source_health");
@@ -797,10 +797,10 @@ function renderBuildingCard(states, hass) {
   // solar gain; those were states of a thermal estimator that has been
   // removed, and the entities behind them no longer exist.
   const timeConstant = findEntity(states, "thermal_time_constant");
-  const thermalMass = findEntity(states, "thermal_mass");
+  const thermalMass = null /* removed */;
   const coolRate = findEntity(states, "effective_cooling_rate");
   const heatRate = findEntity(states, "effective_heating_rate");
-  const confidence = findEntity(states, "model_confidence");
+  const confidence = null /* removed */;
 
   const hasData = hasValue(timeConstant) || hasValue(coolRate) || hasValue(heatRate);
   if (!hasData) return "";
@@ -882,7 +882,7 @@ function renderBuildingCard(states, hass) {
 
 /** [F2] House Thermal Load — stacked bar breakdown of passive heat flows. */
 function renderThermalLoadCard(states, _hass) {
-  const loadEntity = findEntity(states, "house_thermal_load");
+  const loadEntity = null /* removed */;
   if (!loadEntity || !hasValue(loadEntity)) return "";
 
   const attrs = loadEntity.attributes || {};
@@ -1415,7 +1415,7 @@ function renderUnifiedTimeline(states, _hass, retro) {
 
 /** [G] Learning Progress Cards — three-card grid during learning mode. */
 function renderLearningProgressCards(states) {
-  const modelConf = findEntity(states, "model_confidence");
+  const modelConf = null /* removed */;
   const timeConstant = findEntity(states, "thermal_time_constant");
   const coolRate = findEntity(states, "effective_cooling_rate");
   const heatRate = findEntity(states, "effective_heating_rate");
@@ -1667,7 +1667,7 @@ function renderTemperatureProfile(states) {
 /** [H] Learning Milestones — onboarding progress checklist. */
 function renderLearningMilestones(states) {
   const baselineConf = null /* removed */;
-  const modelConf = findEntity(states, "model_confidence");
+  const modelConf = null /* removed */;
   const tier = findEntity(states, "savings_accuracy_tier");
 
   const sampleDays = baselineConf?.attributes?.sample_days ?? 0;
@@ -1789,7 +1789,7 @@ function renderSnapshotCard(states, hass) {
 
 /** [W] Welcome Card -- shown only on fresh installations before any data arrives. */
 function renderWelcomeCard(states) {
-  const modelConf = findEntity(states, "model_confidence");
+  const modelConf = null /* removed */;
   const baselineConf = null /* removed */;
   const sampleDays = baselineConf?.attributes?.sample_days ?? 0;
   const confPct = hasValue(modelConf) ? Number(modelConf.state) : 0;
@@ -1928,7 +1928,7 @@ function dvStatStrip(states, hass) {
   // the whole-house average on the thermostat's scale.
   const indoorNow = dvNum(findEntity(states, "indoor_temp_source")?.attributes?.model_temperature);
   const outdoor = findEntity(states, "outdoor_temp_source");
-  const phase = findEntity(states, "current_phase");
+  const phase = null /* removed */;
   const mae = findEntity(states, "model_accuracy");
   const profiler = findEntity(states, "profiler_status");
 

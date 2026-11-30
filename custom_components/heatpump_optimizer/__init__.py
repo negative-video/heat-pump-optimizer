@@ -324,6 +324,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.warning("Could not save state on shutdown", exc_info=True)
 
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_ha_stop))
+    coordinator._options_snapshot = dict(entry.options)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     entry.runtime_data = coordinator
@@ -349,7 +350,21 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     Configure did nothing until someone reloaded the integration by hand,
     which is how a sensor list or a comfort range could look changed and
     not be. Learned state is saved on unload and restored on setup.
+
+    The Control switch saves only the monitor-only option; that is applied
+    live, without a reload.
     """
+    coordinator = getattr(entry, "runtime_data", None)
+    previous = getattr(coordinator, "_options_snapshot", None)
+    current = dict(entry.options)
+    if coordinator is not None and previous is not None:
+        unchanged = {k: v for k, v in previous.items() if k != CONF_MONITOR_ONLY} == {
+            k: v for k, v in current.items() if k != CONF_MONITOR_ONLY
+        }
+        if unchanged:
+            coordinator._options_snapshot = current
+            await coordinator.async_set_control(not current.get(CONF_MONITOR_ONLY, False))
+            return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

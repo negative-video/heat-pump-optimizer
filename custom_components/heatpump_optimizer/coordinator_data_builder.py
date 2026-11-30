@@ -169,6 +169,7 @@ class DataBuilderMixin:
         return {
             # Core state
             "phase": self._phase,
+            "status": self.status,
             "active": self._active and not self._paused and not self.watchdog.is_override_active,
             "monitor_only": self._monitor_only,
             # Whether setpoints are actually being written right now, and

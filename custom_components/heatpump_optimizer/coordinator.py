@@ -2061,6 +2061,22 @@ class HeatPumpOptimizerCoordinator(
         self.strategic.should_reoptimize(force=True)
         await self._run_strategic_optimization()
 
+    async def async_set_control(self, on: bool) -> None:
+        """Turn control on (setpoints are written) or off (monitor only), live.
+
+        The Control switch calls this and saves the choice as the
+        monitor-only option, which the update listener applies without a
+        reload.
+        """
+        if self._monitor_only == (not on):
+            return
+        self._monitor_only = not on
+        _LOGGER.info("Control turned %s", "on" if on else "off (monitor only)")
+        if on:
+            self._paused = False
+            await self._run_strategic_optimization()
+        self.async_update_listeners()
+
     def pause(self) -> None:
         """Pause optimization (service call)."""
         if self._monitor_only:

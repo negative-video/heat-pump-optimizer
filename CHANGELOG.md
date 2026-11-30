@@ -4,6 +4,17 @@
 
 ### Changed
 
+- **Fewer, clearer entities.** An everyday set sits on the device page: **Control** (switch), **Status**, **Target setpoint**, **Next change**, **Indoor temperature**, **Feels-like temperature** (with a humidity source), **HVAC energy**, **Optimizer savings (30 days)**, **Cost of one degree today** (with a rate; otherwise **One degree, energy today**), **Learning progress**, **Controlling thermostat**, **Manual override** and **Aux heat running** (with strip heat). Everything else is a diagnostic, and the noisy ones (Forecast error now, Plan, Profiler status) are disabled by default. Entities for features you have not set up (rooms, calendars, appliances, a power sensor, strip heat) are no longer created.
+  - **Control** replaces the monitor-only option, the Optimizer Enabled switch's meaning, and the need to reconfigure: on, the integration runs the thermostat; off, it only watches. It is always present and applies at once. (The pause and resume services remain for automations; Status shows **Paused** while they, or an A/B trial block, hold it.)
+  - **Status** is one ENUM sensor: watching, learning, controlling, paused or overridden. It replaces Current Phase (now an attribute) and the free-text Learning Progress; **Learning progress** is now a percentage.
+  - Names come from translations, so the friendlier names in `strings.json` are finally used. Existing entity IDs are kept by the registry; new installs get IDs from the new names.
+  - **Indoor temperature** is the house on the thermostat's scale (H + b), the temperature the forecast and plan use, with the house, the thermostat and the offset as attributes.
+  - **Meter check (30 days)** replaces Measured Savings 30 Days, which was tagged as an energy total on a rolling window (wrong statistics). Savings figures no longer carry the energy device class, so only consumption shows up in the Energy dashboard.
+  - Cooling and heating rates follow your unit (°C/h on a Celsius install).
+  - Big attributes (the plan's lists, the offset profile, room lists) are kept out of the recorder.
+  - All entities belong to one service device named after the entry.
+- **Removed or folded in:** Current Phase, Projected Schedule Savings (an attribute of Next change), Model Confidence (Learning progress), Thermal Mass (an attribute of Thermal time constant), House Thermal Load, Weighted Indoor Temperature, Measured Savings Today, Learning Active.
+
 - **The meter check.** The weather-normalized regression of your optimizer-off days and the A/B trial now check the twin rather than compete with it: the panel's data says whether the meter agrees with the twin's optimizer effect within their uncertainties.
 - **HVAC Energy Today and HVAC Energy Total count all the time.** Today is live rather than lagging up to an hour, and the total no longer stops while the model learns, so it is a proper Energy-dashboard meter.
 

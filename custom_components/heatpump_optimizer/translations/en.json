@@ -603,207 +603,147 @@
   },
   "entity": {
     "sensor": {
-      "current_phase": {
-        "name": "Current Phase"
+      "status": {
+        "name": "Status",
+        "state": {
+          "watching": "Watching",
+          "learning": "Learning",
+          "controlling": "Controlling",
+          "paused": "Paused",
+          "overridden": "Overridden"
+        }
       },
       "target_setpoint": {
-        "name": "Target Setpoint"
+        "name": "Target setpoint"
       },
       "next_action": {
-        "name": "Next Action"
-      },
-      "predicted_indoor_temp": {
-        "name": "Predicted Indoor Temp"
-      },
-      "prediction_error": {
-        "name": "Prediction Error"
-      },
-      "model_accuracy": {
-        "name": "Prediction Accuracy"
-      },
-      "estimated_savings": {
-        "name": "Projected Schedule Savings"
-      },
-      "model_confidence": {
-        "name": "Model Confidence"
-      },
-      "thermal_time_constant": {
-        "name": "Thermal Time Constant"
-      },
-      "thermal_mass": {
-        "name": "Building Heat Storage"
-      },
-      "effective_cooling_rate": {
-        "name": "Effective Cooling Rate"
-      },
-      "effective_heating_rate": {
-        "name": "Effective Heating Rate"
-      },
-      "schedule": {
-        "name": "Optimization Schedule"
-      },
-      "outdoor_temp_source": {
-        "name": "Outdoor Temperature"
+        "name": "Next change"
       },
       "indoor_temp_source": {
-        "name": "Indoor Temperature"
-      },
-      "net_hvac_power": {
-        "name": "HVAC Power Draw"
-      },
-      "measured_savings_today": {
-        "name": "Measured Savings Today"
-      },
-      "measured_savings_30d": {
-        "name": "Measured Savings 30 Days"
-      },
-      "energy_baseline_status": {
-        "name": "Energy Baseline Status"
-      },
-      "ab_trial": {
-        "name": "A/B Validation Trial"
-      },
-      "savings_kwh_today": {
-        "name": "Modeled Savings Today"
-      },
-      "savings_kwh_cumulative": {
-        "name": "Energy Saved Total"
-      },
-      "savings_cost_today": {
-        "name": "Cost Saved Today"
-      },
-      "savings_cost_cumulative": {
-        "name": "Cost Saved Total"
-      },
-      "savings_co2_today": {
-        "name": "CO2 Avoided Today"
-      },
-      "savings_co2_cumulative": {
-        "name": "CO2 Avoided Total"
-      },
-      "baseline_kwh_today": {
-        "name": "Baseline Energy Today"
-      },
-      "worst_case_kwh_today": {
-        "name": "Worst Case Energy Today"
-      },
-      "hvac_energy_today": {
-        "name": "HVAC Energy Today"
+        "name": "Indoor temperature"
       },
       "hvac_energy_cumulative": {
-        "name": "HVAC Energy Total"
-      },
-      "occupancy_forecast": {
-        "name": "Occupancy Forecast"
-      },
-      "preconditioning_status": {
-        "name": "Pre-conditioning Status"
-      },
-      "apparent_temperature": {
-        "name": "Feels-Like Temperature"
-      },
-      "occupied_rooms": {
-        "name": "Occupied Rooms"
-      },
-      "weighted_indoor_temp": {
-        "name": "Weighted Indoor Temp"
-      },
-      "runtime_savings_today": {
-        "name": "Runtime Savings Today"
-      },
-      "cop_savings_today": {
-        "name": "Modeled COP Effect"
-      },
-      "rate_savings_today": {
-        "name": "Rate Shift Savings Today"
-      },
-      "carbon_shift_savings_today": {
-        "name": "Carbon Shift Savings Today"
-      },
-      "baseline_avg_cop": {
-        "name": "Baseline Efficiency (COP)"
-      },
-      "optimized_avg_cop": {
-        "name": "Optimized Efficiency (COP)"
-      },
-      "cop_improvement_pct": {
-        "name": "Efficiency Improvement"
-      },
-      "comfort_hours_gained": {
-        "name": "Comfort Hours Gained"
-      },
-      "baseline_comfort_violations": {
-        "name": "Baseline Comfort Violations"
-      },
-      "baseline_avg_indoor_temp": {
-        "name": "Baseline Avg Indoor Temp"
-      },
-      "baseline_confidence": {
-        "name": "Baseline Confidence"
-      },
-      "savings_accuracy_tier": {
-        "name": "Savings Accuracy"
-      },
-      "profiler_status": {
-        "name": "Performance Profiler"
-      },
-      "learning_progress": {
-        "name": "Learning Progress"
-      },
-      "appliance_thermal_load": {
-        "name": "Appliance Thermal Load"
-      },
-      "active_appliances": {
-        "name": "Active Appliances"
-      },
-      "aux_heat_threshold": {
-        "name": "Aux Heat Threshold"
-      },
-      "aux_heat_kwh_today": {
-        "name": "Aux Heat Energy Today"
-      },
-      "avoided_aux_heat_kwh_today": {
-        "name": "Avoided Aux Heat Today"
-      },
-      "cross_sensor_spread": {
-        "name": "Thermostat Sensor Spread"
-      },
-      "twin_accuracy": {
-        "name": "Twin Accuracy"
-      },
-      "twin_reference_savings_30d": {
-        "name": "Twin Savings vs Reference 30 Days"
+        "name": "HVAC energy"
       },
       "twin_plan_effect_30d": {
-        "name": "Twin Optimizer Effect 30 Days"
+        "name": "Optimizer savings (30 days)"
       },
       "cost_of_a_degree": {
-        "name": "Cost of a Degree Today"
+        "name": "One degree, energy today"
+      },
+      "learning_progress": {
+        "name": "Learning progress"
+      },
+      "apparent_temperature": {
+        "name": "Feels-like temperature"
+      },
+      "degree_cost": {
+        "name": "Cost of one degree today"
+      },
+      "predicted_indoor_temp": {
+        "name": "Predicted indoor temperature"
+      },
+      "prediction_error": {
+        "name": "Forecast error now"
+      },
+      "model_accuracy": {
+        "name": "Forecast error (average)"
+      },
+      "thermal_time_constant": {
+        "name": "Thermal time constant"
+      },
+      "effective_cooling_rate": {
+        "name": "Cooling rate"
+      },
+      "effective_heating_rate": {
+        "name": "Heating rate"
+      },
+      "schedule": {
+        "name": "Plan"
+      },
+      "outdoor_temp_source": {
+        "name": "Outdoor temperature used"
+      },
+      "meter_check_30d": {
+        "name": "Meter check (30 days)"
+      },
+      "energy_baseline_status": {
+        "name": "Meter check baseline",
+        "state": {
+          "none": "Not enough data",
+          "profile_seed": "Seeded from an import",
+          "measured": "Measured"
+        }
+      },
+      "ab_trial": {
+        "name": "A/B trial",
+        "state": {
+          "idle": "Idle",
+          "running_on": "Running, optimizer on",
+          "running_off": "Running, optimizer off",
+          "completed": "Completed"
+        }
+      },
+      "twin_accuracy": {
+        "name": "Twin bias"
+      },
+      "twin_reference_savings_30d": {
+        "name": "Savings vs reference (30 days)"
+      },
+      "optimizer_savings_total": {
+        "name": "Optimizer savings total"
+      },
+      "hvac_energy_today": {
+        "name": "HVAC energy today"
+      },
+      "profiler_status": {
+        "name": "Profiler status"
+      },
+      "net_hvac_power": {
+        "name": "HVAC power"
+      },
+      "thermostat_offset": {
+        "name": "Thermostat offset"
+      },
+      "occupancy_forecast": {
+        "name": "Occupancy forecast"
+      },
+      "preconditioning_status": {
+        "name": "Pre-conditioning"
+      },
+      "occupied_rooms": {
+        "name": "Occupied rooms"
+      },
+      "appliance_thermal_load": {
+        "name": "Appliance heat"
+      },
+      "active_appliances": {
+        "name": "Active appliances"
+      },
+      "aux_heat_threshold": {
+        "name": "Aux heat threshold"
+      },
+      "aux_heat_kwh_today": {
+        "name": "Strip heat energy today"
       }
     },
     "binary_sensor": {
-      "optimizer_active": {
-        "name": "Optimizer Active"
+      "controlling": {
+        "name": "Controlling thermostat"
       },
       "override_detected": {
-        "name": "Override Detected"
+        "name": "Manual override"
       },
       "sensor_stale": {
-        "name": "Sensor Stale"
+        "name": "Sensor stale"
       },
       "aux_heat_active": {
-        "name": "Aux Heat Active"
-      },
-      "learning_active": {
-        "name": "Learning Active"
-      },
-      "thermostat_blend_suspected": {
-        "name": "Thermostat Blend Suspected"
+        "name": "Aux heat running"
       }
     },
     "switch": {
-      "enabled": {
-        "name": "Optimizer Enabled"
+      "control": {
+        "name": "Control"
       }
     }
   }

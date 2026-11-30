@@ -176,13 +176,12 @@ class TestNowTabJoin:
 
 
 class TestMonitorOnlyStatus:
-    def test_learning_progress_does_not_claim_the_optimizer_is_active(self):
-        sensor = (ROOT / "sensor.py").read_text()
-        body = sensor[sensor.index("class LearningProgressSensor") :]
-        body = body[: body.index("def extra_state_attributes")]
-        monitor = body.index('self.coordinator.data.get("monitor_only")')
-        assert monitor < body.index('"Optimizer active')
-        assert "Monitor only (" in body
+    def test_status_says_watching_in_monitor_only(self):
+        coordinator = (ROOT / "coordinator.py").read_text()
+        body = coordinator[coordinator.index("def status(self) -> str:") :]
+        body = body[: body.index("@property")]
+        assert body.index("if self._monitor_only:") < body.index('return "controlling"')
+        assert 'return "watching"' in body
 
     def test_panel_banner_only_fires_for_an_active_optimizer(self):
         panel = (ROOT / "frontend" / "panel.js").read_text()

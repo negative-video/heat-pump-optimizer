@@ -9,22 +9,12 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DEVICE_MANUFACTURER, DOMAIN, VERSION
+from .const import DOMAIN
 from .coordinator import HeatPumpOptimizerCoordinator
-
-
-def _device_info(entry: ConfigEntry) -> DeviceInfo:
-    return DeviceInfo(
-        identifiers={(DOMAIN, entry.entry_id)},
-        name="Heat Pump Optimizer",
-        manufacturer=DEVICE_MANUFACTURER,
-        model="Heat Pump Optimizer",
-        sw_version=VERSION,
-    )
+from .sensor_base import device_info
 
 
 async def async_setup_entry(
@@ -35,21 +25,22 @@ async def async_setup_entry(
     """Set up binary sensor entities from a config entry."""
     coordinator: HeatPumpOptimizerCoordinator = entry.runtime_data
 
-    entities = [
+    entities: list[BinarySensorEntity] = [
         OptimizerActiveSensor(coordinator, entry),
         OverrideDetectedSensor(coordinator, entry),
         StaleSensorDetectedSensor(coordinator, entry),
-        AuxHeatActiveSensor(coordinator, entry),
-        LearningActiveSensor(coordinator, entry),
     ]
+    if getattr(coordinator, "_aux_heat_type", "unknown") in ("electric_strip", "unknown"):
+        entities.append(AuxHeatActiveSensor(coordinator, entry))
     _remove_obsolete_entities(hass, entry)
     async_add_entities(entities)
 
 
-# Binary sensors this version no longer provides. thermostat_blend_suspected
-# went with the blend modes: the house temperature (H) no longer contains the
-# thermostat's blended reading, and its offset is a sensor of its own.
-OBSOLETE_BINARY_SENSOR_KEYS = ("thermostat_blend_suspected",)
+# Binary sensors this version no longer provides.
+# - thermostat_blend_suspected went with the blend modes: the house
+#   temperature (H) no longer contains the thermostat's blended reading.
+# - learning_active is the Status sensor's "learning", and Learning Progress.
+OBSOLETE_BINARY_SENSOR_KEYS = ("thermostat_blend_suspected", "learning_active")
 
 
 def _remove_obsolete_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -65,113 +56,67 @@ def _remove_obsolete_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
         pass
 
 
-class OptimizerActiveSensor(CoordinatorEntity, BinarySensorEntity):
-    """Whether the optimizer is actively controlling the thermostat."""
+class _OptimizerBinarySensor(CoordinatorEntity, BinarySensorEntity):
+    """Common plumbing: a translated name and the entry's device."""
 
     _attr_has_entity_name = True
+    _data_key = ""
 
-    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry):
+    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry, unique_suffix: str) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_active"
-        self._attr_name = "Optimizer Active"
-        self._attr_icon = "mdi:robot"
-        self._attr_device_class = BinarySensorDeviceClass.RUNNING
-        self._attr_device_info = _device_info(entry)
+        self._attr_unique_id = f"{entry.entry_id}_{unique_suffix}"
+        self._attr_device_info = device_info(entry)
 
     @property
     def is_on(self) -> bool | None:
         if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("controlling", False)
+        return bool(self.coordinator.data.get(self._data_key, False))
 
 
-class OverrideDetectedSensor(CoordinatorEntity, BinarySensorEntity):
-    """Whether a manual override has been detected."""
+class OptimizerActiveSensor(_OptimizerBinarySensor):
+    """On while the integration is writing setpoints to the thermostat."""
 
-    _attr_has_entity_name = True
+    _attr_translation_key = "controlling"
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+    _attr_icon = "mdi:robot"
+    _data_key = "controlling"
 
-    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry):
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_override_detected"
-        self._attr_name = "Override Detected"
-        self._attr_icon = "mdi:hand-back-right"
-        self._attr_device_class = BinarySensorDeviceClass.PROBLEM
-        self._attr_device_info = _device_info(entry)
-
-    @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("override_detected", False)
+    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "active")
 
 
-class StaleSensorDetectedSensor(CoordinatorEntity, BinarySensorEntity):
-    """Whether the thermostat sensor appears stuck/stale (identical readings for 24h+)."""
+class OverrideDetectedSensor(_OptimizerBinarySensor):
+    """On while a manual change to the thermostat is being respected."""
 
-    _attr_has_entity_name = True
+    _attr_translation_key = "override_detected"
+    _attr_icon = "mdi:hand-back-right"
+    _data_key = "override_detected"
+
+    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "override_detected")
+
+
+class StaleSensorDetectedSensor(_OptimizerBinarySensor):
+    """On when a configured sensor has stopped reporting."""
+
+    _attr_translation_key = "sensor_stale"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_icon = "mdi:thermometer-alert"
+    _data_key = "sensor_stale"
 
-    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry):
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_sensor_stale"
-        self._attr_name = "Sensor Stale"
-        self._attr_icon = "mdi:thermometer-alert"
-        self._attr_device_class = BinarySensorDeviceClass.PROBLEM
-        self._attr_device_info = _device_info(entry)
-
-    @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("sensor_stale", False)
+    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "sensor_stale")
 
 
-class AuxHeatActiveSensor(CoordinatorEntity, BinarySensorEntity):
-    """Whether auxiliary/emergency heat is currently running."""
+class AuxHeatActiveSensor(_OptimizerBinarySensor):
+    """On while electric strip (auxiliary or emergency) heat runs."""
 
-    _attr_has_entity_name = True
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "aux_heat_active"
+    _attr_device_class = BinarySensorDeviceClass.HEAT
+    _attr_icon = "mdi:radiator"
+    _data_key = "aux_heat_active"
 
-    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry):
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_aux_heat_active"
-        self._attr_name = "Aux Heat Active"
-        self._attr_icon = "mdi:radiator"
-        self._attr_device_class = BinarySensorDeviceClass.HEAT
-        self._attr_device_info = _device_info(entry)
-
-    @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("aux_heat_active", False)
-
-
-class LearningActiveSensor(CoordinatorEntity, BinarySensorEntity):
-    """Whether the thermal model is still in learning mode (below confidence threshold)."""
-
-    _attr_has_entity_name = True
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry):
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_learning_active"
-        self._attr_name = "Learning Active"
-        self._attr_icon = "mdi:school"
-        self._attr_device_info = _device_info(entry)
-
-    @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("learning_active", False)
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        if self.coordinator.data is None:
-            return {}
-        return {
-            "model_confidence": self.coordinator.data.get("profiler_confidence_fraction"),
-            "observations": self.coordinator.data.get("thermal_observations"),
-            "initialization_mode": self.coordinator.data.get("initialization_mode"),
-        }
+    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "aux_heat_active")

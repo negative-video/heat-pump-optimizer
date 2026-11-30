@@ -11,16 +11,33 @@ from datetime import datetime
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_MODEL_CONFIDENCE_THRESHOLD, DEVICE_MANUFACTURER, DOMAIN, VERSION
+from .const import DEVICE_MANUFACTURER, DOMAIN, VERSION
 from .coordinator import HeatPumpOptimizerCoordinator
 
 
+def device_info(entry: ConfigEntry) -> DeviceInfo:
+    """The one device every entity of an entry belongs to: a service, named after the entry."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, entry.entry_id)},
+        name=getattr(entry, "title", None) or "Heat Pump Optimizer",
+        manufacturer=DEVICE_MANUFACTURER,
+        model="Heat Pump Optimizer",
+        sw_version=VERSION,
+        entry_type=DeviceEntryType.SERVICE,
+    )
+
+
 class OptimizerBaseSensor(CoordinatorEntity, SensorEntity):
-    """Base class for optimizer sensors."""
+    """Base class for optimizer sensors.
+
+    The name comes from the translation key (strings.json ``entity.sensor``),
+    so it can be translated and is not hard-coded here; ``name`` is only the
+    English name for reading the code.
+    """
 
     _attr_has_entity_name = True
 
@@ -29,20 +46,12 @@ class OptimizerBaseSensor(CoordinatorEntity, SensorEntity):
         coordinator: HeatPumpOptimizerCoordinator,
         entry: ConfigEntry,
         key: str,
-        name: str,
+        name: str | None = None,
     ):
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self._attr_translation_key = key
-        self._attr_name = name
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name="Heat Pump Optimizer",
-            manufacturer=DEVICE_MANUFACTURER,
-            model="Heat Pump Optimizer",
-            sw_version=VERSION,
-            entry_type=None,
-        )
+        self._attr_device_info = device_info(entry)
         self._key = key
 
 
@@ -79,21 +88,3 @@ class _DailyResetMixin:
     @property
     def last_reset(self) -> datetime:
         return dt_util.now().replace(hour=0, minute=0, second=0, microsecond=0)
-
-
-class _ThermalLoadMixin:
-    """Shared helpers for thermal load component sensors."""
-
-    def _get_components(self) -> dict:
-        if self.coordinator.data is None:
-            return {}
-        return self.coordinator.data.get("thermal_load_components") or {}
-
-    def _confidence_attrs(self) -> dict:
-        if self.coordinator.data is None:
-            return {}
-        confidence = self.coordinator.data.get("profiler_confidence_fraction", 0.0)
-        return {
-            "model_confidence": round(confidence, 2),
-            "reliable": confidence >= DEFAULT_MODEL_CONFIDENCE_THRESHOLD,
-        }
