@@ -24,7 +24,6 @@ from ..const import DEFAULT_SWITCHING_PENALTY_WEIGHT
 from .data_types import (
     ForecastPoint,
     HourScore,
-    OptimizationWeights,
     OptimizedSchedule,
     ScheduleEntry,
 )
@@ -57,12 +56,7 @@ class ScheduleOptimizer:
         """
         return SchedulePlanner(self.model, self.simulator)
 
-    def score_hours(
-        self,
-        forecast: list[ForecastPoint],
-        mode: str,
-        weights: OptimizationWeights | None = None,
-    ) -> list[HourScore]:
+    def score_hours(self, forecast: list[ForecastPoint], mode: str) -> list[HourScore]:
         """Score each hour in the forecast by the energy cost of running it.
 
         Lower score = better time to run HVAC.
@@ -71,100 +65,25 @@ class ScheduleOptimizer:
         ``power_kW / |gross_hvac_rate|``. Because the envelope load has been
         subtracted out of the rate, a hot afternoon hour is only penalized to
         the extent the equipment actually costs more to run, not to the extent
-        the house is fighting back.
+        the house is fighting back. The scores feed diagnostics and define the
+        schedule's hour grid; they do not derive setpoints.
         """
-        if weights is None:
-            weights = OptimizationWeights()
-
-        # Group forecast points into hourly bins
         hourly_temps: dict[datetime, list[float]] = {}
-        hourly_carbon: dict[datetime, list[float]] = {}
-        hourly_cost: dict[datetime, list[float]] = {}
-
         for pt in forecast:
             hour_key = pt.time.replace(minute=0, second=0, microsecond=0)
             hourly_temps.setdefault(hour_key, []).append(pt.outdoor_temp)
-            if pt.carbon_intensity is not None:
-                hourly_carbon.setdefault(hour_key, []).append(pt.carbon_intensity)
-            if pt.electricity_rate is not None:
-                hourly_cost.setdefault(hour_key, []).append(pt.electricity_rate)
 
-        # First pass: compute raw scores per hour
-        raw_scores: list[dict] = []
-
-        for hour in sorted(hourly_temps.keys()):
+        scores: list[HourScore] = []
+        for hour in sorted(hourly_temps):
             avg_temp = sum(hourly_temps[hour]) / len(hourly_temps[hour])
-
             if mode in ("cool", "heat"):
                 efficiency_score = self.model.energy_per_degree_kwh(mode, avg_temp)
                 if efficiency_score == float("inf"):
-                    # No usable forcing at this temperature. Rank it last
-                    # rather than poisoning the min-max normalization.
+                    # No usable forcing at this temperature: rank it last.
                     efficiency_score = _UNUSABLE_HOUR_SCORE
             else:
                 efficiency_score = 1.0
-
-            carbon_score = None
-            if hour in hourly_carbon:
-                carbon_score = sum(hourly_carbon[hour]) / len(hourly_carbon[hour])
-
-            cost_score = None
-            if hour in hourly_cost:
-                cost_score = sum(hourly_cost[hour]) / len(hourly_cost[hour])
-
-            raw_scores.append(
-                {
-                    "hour": hour,
-                    "outdoor_temp": avg_temp,
-                    "efficiency": efficiency_score,
-                    "carbon": carbon_score,
-                    "cost": cost_score,
-                }
-            )
-
-        # Second pass: normalize each dimension to 0-1 via min-max scaling.
-        # This makes weights comparable across dimensions with different units
-        # (efficiency ~0.1-2.0, carbon ~50-500 g/kWh, cost ~0.05-0.50 $/kWh).
-        eff_vals = [s["efficiency"] for s in raw_scores]
-        carbon_vals = [s["carbon"] for s in raw_scores if s["carbon"] is not None]
-        cost_vals = [s["cost"] for s in raw_scores if s["cost"] is not None]
-
-        def _normalize(value: float, vals: list[float]) -> float:
-            min_v, max_v = min(vals), max(vals)
-            range_v = max_v - min_v
-            if range_v < 1e-9:
-                return 0.5  # all values identical
-            return (value - min_v) / range_v
-
-        scores: list[HourScore] = []
-        for s in raw_scores:
-            norm_eff = _normalize(s["efficiency"], eff_vals) if eff_vals else 0.5
-
-            norm_carbon = None
-            if s["carbon"] is not None and carbon_vals:
-                norm_carbon = _normalize(s["carbon"], carbon_vals)
-
-            norm_cost = None
-            if s["cost"] is not None and cost_vals:
-                norm_cost = _normalize(s["cost"], cost_vals)
-
-            combined = weights.energy_efficiency * norm_eff
-            if norm_carbon is not None and weights.carbon_intensity > 0:
-                combined += weights.carbon_intensity * norm_carbon
-            if norm_cost is not None and weights.electricity_cost > 0:
-                combined += weights.electricity_cost * norm_cost
-
-            scores.append(
-                HourScore(
-                    hour=s["hour"],
-                    outdoor_temp=s["outdoor_temp"],
-                    efficiency_score=s["efficiency"],
-                    carbon_score=s["carbon"],
-                    cost_score=s["cost"],
-                    combined_score=combined,
-                )
-            )
-
+            scores.append(HourScore(hour=hour, outdoor_temp=avg_temp, efficiency_score=efficiency_score))
         return scores
 
     # ── Work-redistribution analysis (DIAGNOSTICS ONLY) ────────────
@@ -320,7 +239,6 @@ class ScheduleOptimizer:
         forecast: list[ForecastPoint],
         comfort_range: tuple[float, float],
         mode: str,
-        weights: OptimizationWeights | None = None,
     ) -> OptimizedSchedule:
         """Plan a setpoint schedule and price it against the flat baseline.
 
@@ -343,14 +261,11 @@ class ScheduleOptimizer:
         the strategic controller from a calendar occupancy timeline), those
         are used instead of the single comfort_range for each hour.
         """
-        if weights is None:
-            weights = OptimizationWeights()
-
         per_hour_comfort = self._extract_per_hour_comfort(forecast)
 
         # Hour scoring still runs: it drives the diagnostics/display path and
         # defines the schedule's hour grid. It no longer *derives* setpoints.
-        hour_scores = self.score_hours(forecast, mode, weights)
+        hour_scores = self.score_hours(forecast, mode)
         hour_keys = [hs.hour for hs in hour_scores]
 
         result = self.planner.plan(
@@ -458,28 +373,3 @@ class ScheduleOptimizer:
                 entries[i].target_temp = round(entries[i].target_temp * 2) / 2
 
         return entries
-
-    # ── Display helpers ────────────────────────────────────────────
-
-    def score_summary(self, hour_scores: list[HourScore]) -> str:
-        """Human-readable summary of hour scores."""
-        if not hour_scores:
-            return "No scores available"
-
-        lines = ["Hour  | Outdoor | Efficiency | Combined | Rank"]
-        lines.append("-" * 55)
-
-        ranked = sorted(hour_scores, key=lambda s: s.combined_score)
-        rank_map = {hs.hour: i + 1 for i, hs in enumerate(ranked)}
-
-        for hs in hour_scores:
-            rank = rank_map[hs.hour]
-            lines.append(
-                f"{hs.hour.strftime('%H:%M')} | "
-                f"{hs.outdoor_temp:5.1f}°F | "
-                f"{hs.efficiency_score:10.3f} | "
-                f"{hs.combined_score:8.3f} | "
-                f"#{rank}"
-            )
-
-        return "\n".join(lines)

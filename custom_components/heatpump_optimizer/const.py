@@ -29,8 +29,6 @@ CONF_ELECTRICITY_RATE_ENTITY = "electricity_rate_entity"
 CONF_ELECTRICITY_FLAT_RATE = "electricity_flat_rate"
 CONF_HVAC_POWER_ENTITY = "hvac_power_entity"
 CONF_HVAC_POWER_DEFAULT_WATTS = "hvac_power_default_watts"
-CONF_CARBON_WEIGHT = "carbon_weight"
-CONF_COST_WEIGHT = "cost_weight"
 
 # HVAC system physical specs (user-provided priors for cold-start)
 CONF_HOME_SQFT = "home_sqft"
@@ -67,8 +65,6 @@ CONF_COOLING_WATTS = "cooling_watts"
 CONF_HEATING_WATTS = "heating_watts"
 DEFAULT_AUX_HEAT_TYPE = "unknown"
 AUX_HEAT_TYPES = ["none", "electric_strip", "gas", "oil", "unknown"]
-DEFAULT_CARBON_WEIGHT = 0.0
-DEFAULT_COST_WEIGHT = 0.0
 
 # Configurable behavior parameters
 CONF_OVERRIDE_GRACE_PERIOD_HOURS = "override_grace_period_hours"
@@ -141,7 +137,6 @@ DEFAULT_DEMAND_RESPONSE_DELTA_F = 3.0
 
 # Time-of-use rate schedule
 # Format: list of {"days": [0-6], "start_hour": int, "end_hour": int, "rate": float}
-CONF_TOU_SCHEDULE = "tou_schedule"
 
 # Environmental sensors (all optional — sensor slots)
 CONF_OUTDOOR_TEMP_ENTITIES = "outdoor_temp_entities"

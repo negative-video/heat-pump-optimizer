@@ -168,7 +168,7 @@
       },
       "energy": {
         "title": "Energy & Cost Tracking",
-        "description": "Configure power monitoring, electricity rates, and carbon intensity to enable savings tracking and cost-aware optimization. Detected entities are pre-filled where possible.",
+        "description": "Configure power monitoring, electricity rates and carbon intensity to price the twin's energy figures. Detected entities are pre-filled where possible.",
         "data": {
           "hvac_power_entity": "HVAC power sensor",
           "hvac_seer": "HVAC SEER1 rating",
@@ -178,9 +178,6 @@
           "co2_entity": "CO₂ intensity sensor",
           "electricity_rate_entity": "Electricity rate entity",
           "electricity_flat_rate": "Flat electricity rate ($/kWh)",
-          "carbon_weight": "Carbon optimization weight",
-          "cost_weight": "Cost optimization weight",
-          "tou_schedule": "Time-of-use rate schedule (JSON)",
           "demand_response_entity": "Demand response trigger entity"
         },
         "data_description": {
@@ -191,9 +188,6 @@
           "heating_watts": "Measured power draw during heat pump heating mode. Overrides the spec-derived estimate. Leave blank to auto-calculate from cooling watts.",
           "electricity_rate_entity": "A sensor or input_number that provides your current electricity rate in $/kWh. Accepts sensor entities or helpers like input_number.",
           "electricity_flat_rate": "Flat electricity rate in $/kWh. Only used when no rate entity is configured. Set to 0 to disable.",
-          "carbon_weight": "How much to weigh carbon intensity in optimization decisions (0 = ignore, 1 = prioritize equally with energy efficiency).",
-          "cost_weight": "How much to weigh electricity cost in optimization decisions (0 = ignore, 1 = prioritize equally with energy efficiency).",
-          "tou_schedule": "Time-of-use electricity rates let the optimizer shift HVAC runtime to cheaper hours.\n\nPaste a JSON array like this example (weekday afternoon peak at $0.35/kWh, everything else at $0.12/kWh):\n['{'\"days\": [0,1,2,3,4], \"start_hour\": 14, \"end_hour\": 19, \"rate\": 0.35'}', '{'\"days\": [0,1,2,3,4,5,6], \"start_hour\": 0, \"end_hour\": 24, \"rate\": 0.12'}']\n\nDays: 0=Monday through 6=Sunday. The optimizer checks rates from first to last and uses the first match, so put specific periods before general ones. Leave empty to use the rate entity or flat rate instead.",
           "demand_response_entity": "An input_boolean or binary sensor that, when turned on, triggers demand response mode -- widening the comfort range to reduce HVAC load during grid stress events."
         }
       },
@@ -492,11 +486,7 @@
       "cool_range_inverted": "Cooling minimum must be less than cooling maximum",
       "heat_range_inverted": "Heating minimum must be less than heating maximum",
       "safety_above_comfort": "Safety minimum must be below the comfort heating minimum",
-      "comfort_above_safety": "Comfort cooling maximum must be below the safety maximum",
-      "tou_invalid_json": "Invalid JSON -- check syntax and try again",
-      "tou_not_array": "TOU schedule must be a JSON array of rate period objects",
-      "tou_invalid_entry": "Each TOU entry must be a JSON object with at least a \"rate\" field",
-      "tou_missing_rate": "Each TOU entry must include a \"rate\" field ($/kWh)"
+      "comfort_above_safety": "Comfort cooling maximum must be below the safety maximum"
     }
   },
   "services": {

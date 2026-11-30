@@ -68,10 +68,8 @@ from .const import (
     CONF_CALENDAR_ENTITIES,
     CONF_CALENDAR_ENTITY,
     CONF_CALENDAR_HOME_KEYWORDS,
-    CONF_CARBON_WEIGHT,
     CONF_CO2_ENTITY,
     CONF_COOLING_WATTS,
-    CONF_COST_WEIGHT,
     CONF_CRAWLSPACE_TEMP_ENTITY,
     CONF_DEPARTURE_PROFILES,
     CONF_DEPARTURE_TRIGGER_WINDOW_MINUTES,
@@ -112,7 +110,6 @@ from .const import (
     CONF_SOLAR_PRODUCTION_ENTITY,
     CONF_SUN_ENTITY,
     CONF_THERMOSTAT_OCCUPANCY_ENTITY,
-    CONF_TOU_SCHEDULE,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
     CONF_UV_INDEX_ENTITY,
@@ -124,8 +121,6 @@ from .const import (
     DEFAULT_CALENDAR_AWAY_KEYWORDS,
     DEFAULT_CALENDAR_DEFAULT_MODE,
     DEFAULT_CALENDAR_HOME_KEYWORDS,
-    DEFAULT_CARBON_WEIGHT,
-    DEFAULT_COST_WEIGHT,
     DEFAULT_DEPARTURE_TRIGGER_WINDOW_MINUTES,
     DEFAULT_FORECAST_CACHE_MAX_AGE_HOURS,
     DEFAULT_HVAC_POWER_WATTS,
@@ -182,7 +177,6 @@ from .engine.counterfactual_simulator import CounterfactualSimulator
 from .engine.data_types import (
     ForecastPoint,
     OccupancyForecastPoint,
-    OptimizationWeights,
     PreconditionPlan,
     ScheduleEntry,
 )
@@ -308,9 +302,6 @@ class HeatPumpOptimizerCoordinator(
         self._rate_entity_id: str | None = opts.get(CONF_ELECTRICITY_RATE_ENTITY) or None
         self._flat_rate: float | None = opts.get(CONF_ELECTRICITY_FLAT_RATE) or None
         self._power_entity_id: str | None = opts.get(CONF_HVAC_POWER_ENTITY) or None
-        self._tou_schedule: list[dict] | None = opts.get(CONF_TOU_SCHEDULE) or None
-        self._carbon_weight: float = opts.get(CONF_CARBON_WEIGHT, DEFAULT_CARBON_WEIGHT)
-        self._cost_weight: float = opts.get(CONF_COST_WEIGHT, DEFAULT_COST_WEIGHT)
         self._aux_heat_override_entity_id: str | None = opts.get(CONF_AUX_HEAT_OVERRIDE_ENTITY) or None
         self._duct_temp_entity: str | None = opts.get(CONF_DUCT_TEMP_ENTITY) or None
         self._duct_temp_buffer: list[tuple[float, float]] = []  # (timestamp_s, temp_f)
@@ -1722,7 +1713,6 @@ class HeatPumpOptimizerCoordinator(
             co2_entity_id=self._co2_entity_id,
             rate_entity_id=self._rate_entity_id,
             flat_rate=self._flat_rate,
-            tou_schedule=self._tou_schedule,
         )
 
         thermo_state = self._in_model_terms(self.thermostat.read_state())
@@ -1851,7 +1841,6 @@ class HeatPumpOptimizerCoordinator(
                     self.appliance_manager.total_thermal_impact_btu(),
                     _aux_threshold,
                     _aux_active,
-                    self._optimization_weights(),
                     effective_mode,
                 ),
                 timeout=OPTIMIZER_TIMEOUT_S,
@@ -2837,29 +2826,6 @@ class HeatPumpOptimizerCoordinator(
             weekend_time=parse_time(raw.get("weekend_time"), defaults.weekend_time),
             hold_temp=hold,
             warm_outdoor_temp=warm if warm is not None else defaults.warm_outdoor_temp,
-        )
-
-    def _optimization_weights(self) -> OptimizationWeights:
-        """Build the multi-objective weights from configured options.
-
-        These were plumbed through score_hours from the start but never
-        constructed with anything other than defaults, so cost and carbon
-        could not influence a schedule no matter what the user configured --
-        while the README advertised rate arbitrage and the config flow
-        collected rate entities for it (audit item 5).
-
-        Both weights are the user's sliders (0 = ignore), and each only
-        applies when its data source exists. Cost used to be forced to 1.0
-        whenever a rate entity was configured, whatever the slider said, so a
-        user who had set it to 0 was still cost-weighted. On a flat tariff
-        the normalized cost score is identical across hours, so any weight
-        changes nothing there; that is asserted by test.
-        """
-        has_rate_source = bool(self._rate_entity_id or self._tou_schedule)
-        return OptimizationWeights(
-            energy_efficiency=1.0,
-            carbon_intensity=self._carbon_weight if self._co2_entity_id else 0.0,
-            electricity_cost=self._cost_weight if has_rate_source else 0.0,
         )
 
     def _get_active_model(self):

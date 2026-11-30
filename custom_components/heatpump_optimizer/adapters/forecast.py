@@ -197,7 +197,6 @@ async def enrich_forecast_with_grid_data(
     co2_entity_id: str | None = None,
     rate_entity_id: str | None = None,
     flat_rate: float | None = None,
-    tou_schedule: list[dict] | None = None,
 ) -> list[ForecastPoint]:
     """Enrich forecast points with carbon intensity and electricity rate data.
 
@@ -259,11 +258,8 @@ async def enrich_forecast_with_grid_data(
         elif co2_current is not None:
             pt.carbon_intensity = co2_current
 
-        # Rate: TOU schedule takes priority, then entity, then flat rate
-        tou_rate = _lookup_tou_rate(pt.time, tou_schedule) if tou_schedule else None
-        if tou_rate is not None:
-            pt.electricity_rate = tou_rate
-        elif rate_current is not None:
+        # Rate: the rate entity, else the flat rate
+        if rate_current is not None:
             pt.electricity_rate = rate_current
 
     enriched_count = sum(1 for pt in forecast if pt.carbon_intensity is not None or pt.electricity_rate is not None)
@@ -276,34 +272,6 @@ async def enrich_forecast_with_grid_data(
     )
 
     return forecast
-
-
-def _lookup_tou_rate(
-    forecast_time: datetime,
-    tou_schedule: list[dict],
-) -> float | None:
-    """Look up the electricity rate from a TOU schedule for a given time.
-
-    Schedule format: [{"days": [0-6], "start_hour": 0-23, "end_hour": 0-23, "rate": float}]
-    where days uses Monday=0 convention.
-    """
-    day_of_week = forecast_time.weekday()
-    hour = forecast_time.hour
-
-    for period in tou_schedule:
-        days = period.get("days", [])
-        start = period.get("start_hour", 0)
-        end = period.get("end_hour", 24)
-        rate = period.get("rate")
-
-        if rate is None:
-            continue
-        if day_of_week not in days:
-            continue
-        if start <= hour < end:
-            return float(rate)
-
-    return None
 
 
 def has_forecast_deviated(

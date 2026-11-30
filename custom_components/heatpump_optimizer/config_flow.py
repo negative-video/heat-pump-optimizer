@@ -40,7 +40,6 @@ from .const import (
     CONF_CALENDAR_ENTITIES,
     CONF_CALENDAR_ENTITY,
     CONF_CALENDAR_HOME_KEYWORDS,
-    CONF_CARBON_WEIGHT,
     CONF_CLIMATE_ENTITY,
     CONF_CO2_ENTITY,
     CONF_COMFORT_COOL_MAX,
@@ -48,7 +47,6 @@ from .const import (
     CONF_COMFORT_HEAT_MAX,
     CONF_COMFORT_HEAT_MIN,
     CONF_COOLING_WATTS,
-    CONF_COST_WEIGHT,
     CONF_CRAWLSPACE_TEMP_ENTITY,
     CONF_DEMAND_RESPONSE_ENTITY,
     CONF_DEPARTURE_PROFILES,
@@ -116,7 +114,6 @@ from .const import (
     CONF_SOLAR_PRODUCTION_ENTITY,
     CONF_SUN_ENTITY,
     CONF_THERMOSTAT_OCCUPANCY_ENTITY,
-    CONF_TOU_SCHEDULE,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
     CONF_TWIN_REFERENCE_COOL_F,
@@ -135,12 +132,10 @@ from .const import (
     DEFAULT_CALENDAR_AWAY_KEYWORDS,
     DEFAULT_CALENDAR_DEFAULT_MODE,
     DEFAULT_CALENDAR_HOME_KEYWORDS,
-    DEFAULT_CARBON_WEIGHT,
     DEFAULT_COMFORT_COOL_MAX,
     DEFAULT_COMFORT_COOL_MIN,
     DEFAULT_COMFORT_HEAT_MAX,
     DEFAULT_COMFORT_HEAT_MIN,
-    DEFAULT_COST_WEIGHT,
     DEFAULT_DEPARTURE_TRIGGER_WINDOW_MINUTES,
     DEFAULT_INDOOR_WEIGHTING_MODE,
     DEFAULT_MAX_SETPOINT_CHANGE_PER_HOUR,
@@ -964,27 +959,10 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
     # ── Energy & Cost ────────────────────────────────────────────────
 
     async def async_step_energy(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Power monitoring, CO2, electricity rates, optimization weights."""
+        """Power monitoring, CO2 intensity and electricity rates."""
         errors: dict[str, str] = {}
         if user_input is not None:
             user_input = self._strip_empty_strings(user_input)
-            # Validate TOU schedule JSON if provided
-            tou_raw = user_input.get(CONF_TOU_SCHEDULE, "").strip()
-            if tou_raw:
-                try:
-                    tou_data = json.loads(tou_raw)
-                    if not isinstance(tou_data, list):
-                        errors[CONF_TOU_SCHEDULE] = "tou_not_array"
-                    else:
-                        for entry in tou_data:
-                            if not isinstance(entry, dict):
-                                errors[CONF_TOU_SCHEDULE] = "tou_invalid_entry"
-                                break
-                            if "rate" not in entry:
-                                errors[CONF_TOU_SCHEDULE] = "tou_missing_rate"
-                                break
-                except json.JSONDecodeError:
-                    errors[CONF_TOU_SCHEDULE] = "tou_invalid_json"
             if not errors:
                 self._options.update(user_input)
                 return self.async_create_entry(title="", data=self._options)
@@ -1094,28 +1072,6 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             unit_of_measurement="$/kWh",
                             mode=selector.NumberSelectorMode.BOX,
                         ),
-                    ),
-                    vol.Optional(
-                        CONF_CARBON_WEIGHT,
-                        default=self._options.get(CONF_CARBON_WEIGHT, DEFAULT_CARBON_WEIGHT),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0.0, max=1.0, step=0.1, mode=selector.NumberSelectorMode.SLIDER
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_COST_WEIGHT,
-                        default=self._options.get(CONF_COST_WEIGHT, DEFAULT_COST_WEIGHT),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0.0, max=1.0, step=0.1, mode=selector.NumberSelectorMode.SLIDER
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_TOU_SCHEDULE,
-                        description={"suggested_value": self._options.get(CONF_TOU_SCHEDULE, "")},
-                    ): selector.TextSelector(
-                        selector.TextSelectorConfig(multiline=True),
                     ),
                     vol.Optional(
                         CONF_DEMAND_RESPONSE_ENTITY,

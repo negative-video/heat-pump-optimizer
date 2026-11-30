@@ -23,7 +23,6 @@ from ..engine.comfort import (
 from ..engine.data_types import (
     ForecastPoint,
     OccupancyForecastPoint,
-    OptimizationWeights,
     OptimizedSchedule,
 )
 from ..engine.morning_recovery import (
@@ -160,7 +159,6 @@ class StrategicPlanner:
         appliance_btu: float = 0.0,
         aux_threshold_f: float | None = None,
         aux_heat_active: bool = False,
-        weights: OptimizationWeights | None = None,
         current_occupancy: OccupancyMode | None = None,
     ) -> OptimizedSchedule | None:
         """Run the optimizer and update internal state.
@@ -280,7 +278,7 @@ class StrategicPlanner:
 
         # Run optimizer
         try:
-            schedule = self.optimizer.optimize_setpoints(indoor_temp, forecast, comfort, mode, weights=weights)
+            schedule = self.optimizer.optimize_setpoints(indoor_temp, forecast, comfort, mode)
         except Exception:
             _LOGGER.error("Optimization failed", exc_info=True)
             return None

@@ -78,7 +78,6 @@ def _make_hour_scores(outdoor_temps):
             hour=hour,
             outdoor_temp=temp,
             efficiency_score=score,
-            combined_score=score,
         ))
     return scores
 

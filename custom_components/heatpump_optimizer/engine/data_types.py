@@ -172,22 +172,9 @@ class OptimizedSchedule:
     plan_label: str = "flat"
     # True when entries carry a heat floor / cool ceiling pair (shoulder days).
     dual_setpoint: bool = False
-    # Energy/cost/carbon estimates (populated when power draw and grid data available)
+    # Energy estimates for the flat baseline and the shipped plan
     baseline_kwh: float | None = None
     optimized_kwh: float | None = None
-    baseline_co2_grams: float | None = None
-    optimized_co2_grams: float | None = None
-    baseline_cost: float | None = None
-    optimized_cost: float | None = None
-
-
-@dataclass
-class OptimizationWeights:
-    """Weights for multi-objective optimization."""
-
-    energy_efficiency: float = 1.0  # always on
-    carbon_intensity: float = 0.0  # 0 = ignore, 1 = full weight
-    electricity_cost: float = 0.0  # 0 = ignore, 1 = full weight
 
 
 @dataclass
@@ -197,9 +184,6 @@ class HourScore:
     hour: datetime
     outdoor_temp: float
     efficiency_score: float  # lower = better time to run HVAC
-    carbon_score: float | None = None
-    cost_score: float | None = None
-    combined_score: float = 0.0
 
 
 @dataclass
