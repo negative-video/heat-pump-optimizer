@@ -2,37 +2,120 @@
 
 [Back to the README](../README.md)
 
-Performance profiler, thermal characterisation, calibrator and aux heat learner.
+The indoor signal (H + b), the performance profiler, the thermal characterisation, the twin, the meter check, the A/B trial and the aux heat learner. All temperatures are in °F internally; a °C install converts at the edges.
+
+## Indoor signal: H + b
+
+Every path that reads indoor temperature (the live five-minute cycle, the history replay, the recorder backfills and the Beestat import) builds the same two quantities with the same code (`engine/indoor_signal.py`).
+
+### Screening
+
+Each cycle has the room readings `r_i` and the thermostat's reading `T`. The thermostat votes in the screen but is never averaged into H. With at least three readings in total:
+
+```
+m = median({r_i} ∪ {T})
+r_i is held out when |r_i - m| > 6 F
+a held-out sensor counts again after 12 consecutive cycles (1 hour) within 6 F
+```
+
+The median includes the suspect: with three readings, the midpoint of the other two is dragged by the very sensor being judged.
+
+A cycle is not learned from when one kept sensor moved alone:
+
+```
+d_i = r_i(now) - r_i(previous cycle)        for each kept sensor, at least 3 of them
+skip if any |d_i - median(d)| > 1 F
+```
+
+It is also not learned from when the set of sensors making H changed since the last cycle.
+
+### H, the house temperature
+
+Each sensor `i` carries a remembered bias `beta_i`, its usual difference from the house. Over the kept sensors `K`, and the subset `K'` that already has a bias:
+
+```
+H = mean over K' of (r_i - beta_i)      if K' is not empty
+H = mean over K of r_i                  otherwise
+
+beta_i <- r_i - H                                   first time seen
+beta_i <- beta_i + (1/288) * (r_i - H - beta_i)     afterwards (about a day at 5-minute cycles)
+```
+
+When every sensor answers, the biases sum to about zero and H is their plain mean. When one is missing, held out or set aside, the others still place the house, so H does not step. A new sensor takes its bias from the others and joins without a step. No weight depends on occupancy.
+
+With no room sensors answering, H is `T`.
+
+### Fan-only running
+
+When the thermostat reports `hvac_action = fan`, a 30-minute settle timer starts and is renewed for as long as only the fan runs. Heating or cooling clears it. While it runs:
+
+- room sensors on the thermostat's own device are left out of H
+- `T` does not vote in the screen
+- no offset sample is taken
+
+With no room sensors, those cycles are not learned from.
+
+### b, the thermostat offset
+
+Each clean cycle gives a sample `s = T - H`. It is recorded in the slot of its local hour `h`:
+
+```
+n_h <- n_h + 1
+b_h <- s                                              first sample
+b_h <- b_h + max(1/n_h, 1/168) * (s - b_h)            afterwards (about two weeks of that hour)
+```
+
+The offset at time `t` is interpolated between hour centres:
+
+```
+p = hour(t) + minute(t)/60 - 0.5
+b(t) = b_floor(p) + (p - floor(p)) * (b_floor(p)+1 - b_floor(p))      slots taken mod 24
+```
+
+An hour with no samples uses the mean of the known hours; with none at all, `b = 0`.
+
+### Where each is used
+
+| Quantity | Used by |
+|----------|---------|
+| `H` | The performance profiler, the history replay, the twin's fit and its day records |
+| `H + b(t)` | Every simulated thermostat (the plan, the forecast of the thermostat's own schedule, the twin's runs), the **Indoor temperature** entity, comfort ranges and setpoints, the forecast error |
+| `b(t)` | The **Thermostat offset** diagnostic |
+
+A simulated thermostat integrates the physics on H and, at each 5-minute step, compares `H + b(t)` with its setpoint, latching on beyond `setpoint ± differential/2` and off on the other side (the differential is at least 0.2°F). Temperatures go in and come out on the `H + b` scale, so callers work in thermostat numbers.
+
+---
 
 ## Performance Profiler
-The profiler is the primary thermal model. It accumulates observed indoor temperature change rates (F/hr) into solar-aware 2D lookup tables, keyed by `(outdoor_temp_bin, solar_condition)`, across four HVAC modes.
+
+The profiler is the model the planner runs on. It accumulates observed rates of change of H (°F/hr) into solar-aware 2D lookup tables, keyed by `(outdoor_temp_bin, solar_condition)`, across four HVAC modes: cooling, heating, auxiliary heat and passive drift.
 
 ### Observation recording
 
-Each 5-minute coordinator cycle, the profiler records an observation if the interval is clean (no appliances active, no outliers):
+Each 5-minute cycle, the profiler records an observation if the interval is clean:
 
 ```
-delta_F_per_hr = (T_indoor_now - T_indoor_prev) / (interval_minutes / 60)
+delta_F_per_hr = (H_now - H_prev) / (interval_minutes / 60)
 outdoor_bin = round(T_outdoor)
 ```
 
-Outlier rejection: observations are discarded if `|T_indoor_now - T_indoor_prev| > 2.0 F` (per 5-min interval) or `|delta_F_per_hr| > 15.0 F/hr`.
+Outlier rejection: observations are discarded if `|H_now - H_prev| > 2.0 F` (per 5-min interval) or `|delta_F_per_hr| > 15.0 F/hr`. An interval more than 50% off the expected five minutes is skipped, and so is any cycle the indoor signal marks as not to be learned from. Passive drift is recorded only while the thermostat's mode is not off.
+
+Intervals with strip heat running (from the aux override, the duct sensor, the thermostat's `hvac_action` or its `aux_heat` attribute) are recorded as auxiliary heat, never as compressor heating.
 
 ### Solar condition classification
 
-When an attic temperature sensor is available, the solar condition is classified from the attic-outdoor temperature delta:
-
 | Condition | Criterion |
 |-----------|-----------|
-| **Sunny** | `T_attic - T_outdoor > 10.0 F` |
-| **Cloudy** | `7.0 F < T_attic - T_outdoor <= 10.0 F` |
-| **Night** | `T_attic - T_outdoor <= 7.0 F` |
+| **Night** | Sun elevation ≤ 0 |
+| **Sunny** | Daylight and `T_attic - T_outdoor > 10.0 F` |
+| **Cloudy** | Daylight and `T_attic - T_outdoor ≤ 10.0 F` |
 
-Without an attic sensor, observations are stored in aggregate bins (no solar differentiation).
+Without an attic sensor, daytime observations go into the overall bins only. When simulating the forecast, each hour is classified from cloud cover instead: under 30% is sunny, more is cloudy, and the sun below the horizon is night.
 
 ### Trendline generation
 
-For each `(mode, solar_condition)` combination with enough data, a linear trendline is computed via least-squares regression across outdoor temperature bins:
+For each `(mode, solar_condition)` combination with enough data, a linear trendline is computed by least squares across outdoor temperature bins:
 
 ```
 delta_F_per_hr = slope * T_outdoor + intercept
@@ -54,26 +137,26 @@ mode_confidence = (coverage * depth * quality) ^ (1/3)
 
 Expected outdoor ranges per mode: cooling 65-100F, heating 0-55F, aux heat 0-35F, passive drift 20-90F.
 
-Overall confidence is the minimum across modes with at least 30 observations. Modes with fewer observations are excluded -- this prevents seasonal modes (e.g., aux heat in spring) from dragging confidence to 0%.
+Overall confidence is the minimum across modes with at least 30 observations. Modes with fewer observations are excluded, so seasonal modes (aux heat in spring, say) do not drag confidence to 0%.
 
 Two values are derived from that minimum:
 
 | Value | Used for | Behavior |
 |-------|----------|----------|
 | **Raw** | Activation tier and every other control decision | Follows the measurement exactly, up and down |
-| **Displayed** | `Profiler Confidence` sensor, dashboard, log lines | High-water mark, clamped so it can never exceed raw by more than 10 percentage points |
+| **Displayed** | **Learning progress**, the panel, log lines | High-water mark, clamped so it can never exceed raw by more than 10 percentage points |
 
 The split exists so the displayed number stays calm while the optimizer stays honest. A high-water mark alone would let a stale score keep the optimizer aggressive after a season change, an HVAC repair, insulation work, or a partial model reset; clamping the mark to a bounded lead means the display tracks real regressions instead of ratcheting forever.
 
-### History bootstrap
+### History replay
 
-On first startup, the profiler replays up to 10 days of thermostat and weather history from Home Assistant's recorder. Each historical interval is processed identically to live data, including solar condition classification (computed from historical attic temperature or sun elevation). This allows the profiler to reach initial confidence within hours rather than weeks.
+On first startup, the profiler replays up to 10 days of thermostat, room sensor and weather history from Home Assistant's recorder. Each historical interval goes through the same indoor signal and the same recording as live data, including solar condition classification from historical attic temperature and sun elevation.
 
 ---
 
 ## Thermal Characterisation
 
-> **Note:** This is a coarse diagnostic derived from measured data, not a model that drives scheduling. The performance profiler (above) does that.
+> **Note:** This is a coarse diagnostic derived from measured data, not a model that drives scheduling. The performance profiler does that.
 
 Three numbers describe the building well enough for the planner's purposes, and each one is separately observable from data the profiler already collects.
 
@@ -90,327 +173,244 @@ tau = 1 / k
 UA  = C * k
 ```
 
-`C` (thermal mass) is seeded from conditioned floor area at 0.6 BTU/°F per square foot rather than estimated. A live estimate was never identifiable, and the only thing it feeds -- converting appliance BTU into degrees per hour -- is insensitive to the error a seed carries.
+`C` (thermal mass) is seeded from conditioned floor area at 0.6 BTU/°F per square foot rather than estimated. A live estimate was never identifiable, and it feeds only these diagnostics.
 
-The house is not really one node; the maintainer's own data fits a two-node model (indoor coupled to both outdoor and attic) noticeably better. The derived figures are labelled as approximations and the `Thermal Time Constant` sensor reports `unmeasured` rather than a number when the profiler has too little passive data, or when the fitted slope falls outside a credible range.
+The house is not really one node; the maintainer's own data fits a two-node model (indoor coupled to both outdoor and attic) noticeably better. The derived figures are labelled as approximations, and **Thermal time constant** is unknown (its `source` attribute says `unmeasured`) when the profiler has too little passive data, or when the fitted slope falls outside a credible range.
 
-Earlier versions ran a 9-state Extended Kalman Filter here, estimating envelope resistance, two capacitances, an internal coupling, two HVAC capacities, a solar gain and two temperatures. Nine parameters cannot be identified from a single observed temperature: whichever parameter absorbed residual error changed with conditions, so the estimates random-walked rather than converged (R-value went 12.7 to 36.2 to 5.2 across three days on the maintainer's install). It was removed in favour of the above.
-
-### Governing equations
-
-```
-C_air  · dT_air/dt  = Q_env + Q_coupling + Q_hvac + Q_solar + Q_internal + Q_boundary + Q_appliances
-C_mass · dT_mass/dt = R_int_inv · (T_air - T_mass)
-```
-
-Where each heat flow term (in BTU/hr) is:
-
-| Term | Expression | Meaning |
-|------|-----------|---------|
-| Q_env | `UA · φ · (T_out_eff - T_air)` | Envelope heat flow (conduction + infiltration) |
-| Q_coupling | `R_int_inv · (T_mass - T_air)` | Internal coupling between air and thermal mass |
-| Q_hvac | See [HVAC model](#hvac-capacity-model) | Heating or cooling output |
-| Q_solar | `Q_solar_peak · f_irradiance · sin(elevation) + K_attic · max(0, T_attic - T_out)` | Solar heat gain: direct (windows/walls) + via attic (roof absorption). See [irradiance hierarchy](faq.md#the-irradiance-fraction-hierarchy) |
-| Q_internal | `800 + 350 · n_people` BTU/hr | Occupant and appliance base load |
-| Q_boundary | `K_attic · min(T_attic - T_out, 0) · ... + K_crawl · (T_crawl - T_air)` | Buffer zone heat transfer (excludes solar-driven attic heat during daytime) |
-| Q_appliances | Configured per-appliance BTU/hr | Auxiliary appliance thermal loads |
-| Q_aux_resistive | `(W_circuit - W_hp_learned) · 3.412` when aux active and W_circuit > W_hp_learned; else 0 | Resistive strip heat output, derived from circuit power minus learned HP baseline |
-
-**Definitions:**
-
-- `UA = R_inv · A_envelope` — whole-building conductance (per-area conductance × envelope area, BTU/hr/°F)
-- `φ = min(4, 1 + 2·n_open_doors + 0.025·v_wind + 0.02·√|T_out_eff - T_air|)` — infiltration multiplier including wind, open doors, and buoyancy-driven stack effect (dimensionless, capped at 4×)
-- `T_out_eff = T_out - 3°F` during precipitation (evaporative cooling correction), otherwise `T_out`
-- `R_int_inv` — air-to-mass coupling conductance (BTU/hr/°F)
-- `K_attic = 50 · (A/2000)`, `K_crawl = 25 · (A/2000)` BTU/hr/°F — boundary zone conductances, scaled by envelope area relative to 2000 ft² baseline
-- `Q_solar_peak` — peak solar gain at clear-sky noon (BTU/hr), from the profiler's solar-condition bins
-
-### HVAC capacity model
-
-HVAC output depends on operating mode and degrades with outdoor temperature:
-
-**Cooling** (Q_hvac is negative, removes heat):
-
-```
-Q_hvac = -Q_cool_base · η_cool · η_humidity · η_SHR · η_pressure · η_duct
-```
-
-**Heating** (Q_hvac is positive, adds heat):
-
-```
-Q_hvac = Q_heat_base · η_heat · η_pressure · η_duct
-```
-
-Where the correction factors are:
-
-| Factor | Expression | Condition |
-|--------|-----------|-----------|
-| η_cool | `max(0.1, 1 - 0.012 · (T_out - 75))` | Capacity loss ~1.2%/°F above 75°F |
-| η_heat | `max(0.1, 1 - 0.015 · (75 - T_out))` | Capacity loss ~1.5%/°F below 75°F |
-| η_humidity | `max(0.8, 1 - (RH_out - 50) / 500)` | Outdoor humidity > 50% reduces cooling COP |
-| η_SHR | `max(0.65, 1 - (RH_in - 50) / 100)` | Indoor humidity > 50%: more latent, less sensible cooling |
-| η_pressure | `(P / 1013.25)^0.1` | Altitude/weather pressure correction |
-| η_duct | `max(0.5, 1 - 0.003 · |T_attic - T_air|)` | Duct loss when attic temp diverges from conditioned air |
-
-All correction factors default to 1.0 when the corresponding sensor data is unavailable.
-
-### Time integration
-
-The continuous equations are integrated using an exponential decay (matrix exponential) method rather than forward Euler. This is unconditionally stable even at extreme parameter values:
-
-**Air node:**
-
-```
-λ_air = UA · φ + R_int_inv + K_boundary
-α = λ_air · C_inv · Δt
-
-If α > 0:
-  T_eq = (sum of all forcing terms) / λ_air
-  T_air(t+Δt) = T_air(t) · e^(-α) + T_eq · (1 - e^(-α))
-```
-
-**Mass node:**
-
-```
-β = R_int_inv · C_mass_inv · Δt
-T_mass(t+Δt) = T_mass(t) · e^(-β) + T_air(t) · (1 - e^(-β))
-```
-
-This exponential integration avoids the oscillation problems that forward Euler exhibits when `λ·Δt` approaches 2, which can happen with large conductance values or long time steps.
-
-### Thermodynamic validity
-
-Every physical model component has been reviewed against building science standards and literature. The table below summarizes the assessment:
-
-| Component | Verdict | Reference / Notes |
-|-----------|---------|-------------------|
-| Two-node RC model | **Correct** | ISO 13786 validated; 2R2C is the standard approach for residential thermal simulation |
-| COP degradation (η_cool, η_heat) | **Approximately correct** | Slopes match AHRI 210/240 test data for single-speed units; variable-capacity heat pumps degrade more gently (~0.008-0.012/°F vs the modeled 0.015) |
-| Solar gain geometry | **Correct** | `sin(elevation)` is the geometrically correct factor for direct-beam irradiance on a horizontal surface; diffuse radiation (~10-20% of total) is omitted but absorbed into the learned `Q_solar_peak` parameter |
-| Infiltration model | **Correct** | Wind coefficient (2.5%/mph) is within ASHRAE Fundamentals Ch. 26 range for residential; stack effect (buoyancy-driven leakage ∝ √ΔT) is included per ASHRAE guidance; infiltration capped at 4× to prevent parameter corruption |
-| Internal heat gain | **Correct** | 350 BTU/hr per occupant matches ASHRAE 90.1; 800 BTU/hr appliance base load is within the residential range documented in IECC |
-| Boundary zone conductance | **Approximately correct** | K_attic=50 BTU/hr/°F corresponds to ~2000 ft² ceiling at R-30 insulation; scales with configured home area to generalize across home sizes |
-| Exponential integration | **Correct** | Analytical solution to the first-order linear ODE; unconditionally stable for any time step and parameter values |
-| Linearized LP optimizer | **Deprecated** | Superseded by profiler-driven heuristic optimizer in v0.2.0 |
-| Duty cycle model | **Correct for energy** | Time-integral of heat input (∫Q·dt) is identical whether delivered as pulsed on/off or continuous partial capacity over 1-hour bins |
-| Counterfactual simulator | **Excellent** | Uses profiler's measured performance data with dual-setpoint thermostat model -- essential for honest savings attribution |
-
-**Known limitations:**
-
-- **Single-zone assumption** — the model treats the home as one air volume. Multi-zone or multi-story homes with significant temperature stratification are not fully captured.
-- **No explicit latent heat** — humidity effects on cooling capacity are modeled via sensible heat ratio (SHR) correction, but the model does not track absolute humidity or enthalpy.
-- **Linear COP degradation** — real heat pump performance curves are slightly concave, especially near defrost thresholds (30-40°F). The profiler measures net rates per outdoor-temperature bin and so sidesteps this for scheduling; it still affects the modeled energy attribution.
-- **No auto mode-switching** -- the optimizer assumes a single HVAC mode (heat or cool) per optimization horizon. Per-hour balance point suppression prevents unnecessary heating when the house is warming passively (and vice versa), but shoulder season days requiring both modes within 24 hours may still need manual intervention.
+Earlier versions estimated nine parameters here with an Extended Kalman Filter. Nine parameters cannot be identified from a single observed temperature: whichever one absorbed residual error changed with conditions, so the estimates random-walked rather than converged (R-value went 12.7 to 36.2 to 5.2 across three days on the maintainer's install). It was removed in favour of the above, and its coefficient calibrator with it.
 
 ---
 
-## Coefficient Calibrator
+## The twin
 
-> **Inactive as of the EKF removal.** The calibrator was built to tune coefficients that the Extended Kalman Filter consumed. With the filter gone, nothing feeds it innovations and nothing reads its multipliers. The code and its persisted state are retained because the same machinery could be repointed at profiler residuals, which is a genuinely useful thing to do, but it is not currently doing anything. This section describes the original design.
+The twin (`engine/twin.py`, `engine/twin_house.py`, `learning/twin_ledger.py`) replays each finished day under several schedules. The rule everything serves: a simulated house is only ever compared with another run of the same simulated house.
 
-~10 hardcoded physics coefficients vary significantly between homes. Without adaptation, whichever learned parameter is most flexible absorbs all coefficient errors, producing systematic prediction bias under novel conditions.
+### The house model
 
-The coefficient calibrator was a slow outer loop running on a different timescale from the fast filter. The filter ran every 5 minutes and never knew the calibrator existed; the calibrator ran daily, analyzed conditioned innovations, and adjusted the coefficients the filter consumed — architecturally identical to how weather data flows in.
-
-### Two-timescale architecture
+All rates in °F per hour, on H:
 
 ```
-Fast EKF (5-min) → conditioned innovations → Slow Calibrator (daily)
-                                                   ↓
-                                           CoefficientStore multipliers
-                                                   ↓
-                                           Fast EKF reads calibrated values
+drift = k * (T_out - T_in) + c + s . sun(t)
+heat  = a_h + b_h * T_out + drift          compressor heating (net)
+cool  = a_c + b_c * T_out + drift          cooling (net)
+aux   = heat + a_x                         strips on top of the compressor
 ```
 
-The calibrator never touched the filter's internal state vector, covariance, or process noise. It adjusted the *environment* the filter operated in. The timescale separation (daily vs. 5-minute) kept the two layers from fighting each other.
+`sun(t)` has five features: clear-sky sun on the roof and on one wall, the same two through a 2-hour lag, and their sum through an 8-hour lag. The wall's azimuth is picked from eight compass directions by which fits the data best. Clear-sky sun is scaled by cloud cover with the Kasten-Czeplak factor `1 - 0.75 * cloud^3.4` (1 when cloud cover is unknown). The lags are how heat soaked into the attic and the walls in the afternoon keeps arriving in the evening and overnight.
 
-### Sensitivity-weighted ridge regression
+### The fit
 
-Each conditioned innovation record includes the full thermal load context: wind speed, attic temperature, occupancy count, HVAC mode, outdoor temperature, etc. The coefficient sensitivity `s_k(t)` = ∂T_air_pred/∂θ_k is computed analytically:
-
-| Coefficient | Sensitivity |
-|---|---|
-| Wind infiltration | `s = UA · v_wind · (T_out_eff − T_air) · Δt` |
-| Attic conductance | `s = A_scale · (T_attic − T_air) · Δt` |
-| COP cooling | `s = −Q_cool · (T_out − T_ref) / (1 − α·ΔT) · Δt` |
-| COP heating | `s = Q_heat · (T_ref − T_out) / (1 − α·ΔT) · Δt` |
-| Internal base gain | `s = Δt` |
-| Per-person gain | `s = n_people · Δt` |
-
-The daily calibrator builds the sensitivity matrix J (N × K) and solves:
+Each usable hour of a day gives one row:
 
 ```
-δ = (JᵀJ + λI)⁻¹ Jᵀe
+y = H_top(h+1) - H_top(h)                     change from the top of the hour to the next, F
+x = [f_h, f_h*T_out, f_c, f_c*T_out, f_a, T_out - H_mean, 1, sun_1..sun_5]
 ```
 
-where `e` is the innovation vector and `λ` is a regularization parameter (default 1.0) that biases toward no change when data is ambiguous. This is standard ridge regression, solvable in microseconds.
+where `f_h`, `f_c`, `f_a` are the fractions of the hour the compressor heated, cooled, and the strips ran. The 12 coefficients are solved by least squares with a tiny scale-free ridge, from running sums of `XᵀX` and `Xᵀy`.
 
-Corrections are applied as bounded multiplicative updates with EMA smoothing:
+- Days are split into two folds by day parity. Each day is simulated by the fold that never saw it.
+- The sums decay with a one-year half-life, so winter coefficients survive a summer.
+- A day enters the fit with at least 20 hours of rows and outdoor readings for 80% of its hours.
+- A fold is used once it has 14 valid days and at least 20 hours of runtime in the mode that carries most of the day being simulated. With two folds, that is about four weeks of days.
+
+Strip heat in a simulated run follows a rule learned from at least 10 real strip starts: strips come on once the compressor has been heating without a break for the median runtime seen before real starts, and only at or below the 99th-percentile outdoor temperature seen at a start. Without enough starts, strips come on when the house is still 1.5°F below target near the heat balance point.
+
+### The runs
+
+| Run | Schedule | Days |
+|-----|----------|------|
+| `replay` | The real setpoints | Every simulated day |
+| `reference` | The reference setpoints held, in each row's real mode; on heat_cool rows `cool = max(ref_cool, ref_heat + 2)` | Every simulated day |
+| `warmer` | Real setpoints a degree toward comfort (heat up, cool down) | Every simulated day |
+| `setback` | Real setpoints a degree the other way | Every simulated day |
+| `plan` | The optimizer's plan as recorded | Controlled ≤ 10% of the day, and the plan covers all but 2 hours of it |
+| `schedule` | The household's typical schedule | Controlled ≥ 90% of the day, once a typical schedule exists |
+
+The degree is `step = 1` on a °F install and `1.8` on a °C one. On heat_cool rows the shifted setpoints keep at least 2°F apart: the side that matters that day (heating or cooling, by runtime) moves and the other gives way.
+
+The typical schedule is built from the most recent days the optimizer controlled for no more than 10% of the day, at most 28 of them and none older than 60 days, with at least 5 weekdays and 2 weekend days. Per 15-minute local slot, separately for weekdays and weekends: the most common mode, then the median heat and cool setpoints among days in that mode. The last one built is kept per season (heating or cooling), so it outlives a long stretch of control.
+
+Consecutive days continue from the previous day's end temperature for each run. The first day of a chain is a warm-up day and is not counted.
+
+### Energy
+
+Runtime becomes energy with watt constants that are the same in every run of a day:
 
 ```
-multiplier_new = β · multiplier_old + (1 − β) · (multiplier_old + α · clamp(δ_k, ±0.20))
+E = h_heat * P_heat + h_cool * P_cool + h_aux * P_aux        kWh, hours of each
 ```
 
-### Calibratable coefficients
+`h_heat` already includes the hours the strips ran alongside the compressor; `P_aux` is the strip draw on top. `P_heat` and `P_cool` are measured (the metered kWh over compressor-on, strip-off hours with a power reading in the last 30 days) once there are 10 such hours, rated otherwise. `P_aux` is the configured strip size, or 10 kW.
 
-| Tier | Coefficient | Default | Observable when |
-|---|---|---|---|
-| 1 | Wind infiltration | 0.025/mph | Windy vs. calm periods |
-| 1 | Attic conductance | 50 BTU/hr/°F | Attic sensor present |
-| 1 | Crawlspace conductance | 25 BTU/hr/°F | Crawlspace sensor present |
-| 1 | Internal gain (base) | 800 BTU/hr | Empty house, HVAC off |
-| 1 | COP cooling slope | 0.012/°F | Cooling at various outdoor temps |
-| 1 | COP heating slope | 0.015/°F | Heating at various outdoor temps |
-| 2 | Stack effect | 0.02/√°F | Calm cold nights |
-| 2 | Per-person heat gain | 350 BTU/hr | Occupancy transitions |
-| 2 | Precipitation offset | 3.0°F | Rainy periods |
+### Hourly price and carbon
 
-Tier 1 coefficients are calibrated via the general regression. Tier 2 coefficients are calibrated opportunistically when data permits.
+Each day keeps hourly means of the electricity price `p(h)` and the grid carbon intensity `c(h)`. For a run with hourly energy `e(h)`:
 
-### Natural experiment detection
+```
+p_run = sum_h p(h) * e(h) / sum_h e(h)        energy-weighted price of that run
+c_run = sum_h c(h) * e(h) / sum_h e(h)        energy-weighted intensity
 
-The calibrator scans for windows where confounders are minimized:
+cost_run = E_run * p_run
+co2_run  = E_run * c_run
+```
 
-| Experiment | Conditions | Isolates |
-|---|---|---|
-| Pure envelope | Night, HVAC off, empty house, calm, dry | Envelope baseline |
-| Wind isolation | Same as above but wind > 8 mph | Wind infiltration |
-| Occupancy isolation | Night, HVAC off, 0 vs. 2+ people | Internal heat gain |
-| COP curve | Active HVAC at varied outdoor temps | COP degradation slopes |
+An hour with no price uses the mean of the day's known hours. The actual day is priced on metered energy where it has readings, runtime otherwise. A day with no price at all uses the current rate (or the current or fixed intensity).
 
-### Safeguards
+### Accuracy and the grade
 
-- **Rate limiting**: Max 20% change per day per coefficient
-- **Hard bounds**: Multipliers clamped to [0.2, 5.0] (20%–500% of default)
-- **Regularization**: Ridge λ=1.0 biases toward no change
-- **EMA smoothing**: β=0.8 dampens oscillation
-- **Cold-start holdoff**: No calibration until 72 hours of data; natural experiments require 7 days
-- **Dry-run by default**: Ships in observe-only mode — logs proposed adjustments to diagnostic sensors without applying them
+The window `W` is the last 30 valid days the twin recorded itself (imported days excluded). A valid day was simulated, is not a warm-up day, has at least 1,200 covered minutes and outdoor readings for 80% of its hours.
+
+```
+g = sum E_replay / sum E_actual                  gain (Twin bias = (g - 1) * 100%)
+w = sum |E_replay - E_actual| / sum E_actual     daily error
+g_comp = compressor hours, replay / actual
+g_aux  = strip hours, replay / actual            (needs 2 h of real strip runtime)
+```
+
+| Grade | Condition |
+|-------|-----------|
+| `warming_up` | fewer than 7 days in W |
+| `idle` | `sum E_actual < 10 kWh` |
+| `good` | every gain within ±10% of 1 and `w ≤ 0.20` |
+| `fair` | every gain within ±25% of 1 and `w ≤ 0.35` |
+| `poor` | otherwise |
+
+Savings figures are published only for `good` and `fair`.
+
+### The figures
+
+Each day's difference between a run and the replay is divided by the clamped gain, so a twin that runs heavy does not inflate its savings:
+
+```
+g_c = clamp(g, 0.67, 1.5)
+D_run       = sum over W of (E_run - E_replay) / g_c
+D_run_cost  = sum over W of (cost_run - cost_replay) / g_c      likewise for CO2
+band = min(0.50, max(0.10, |g - 1|, |k - 1|))
+```
+
+| Figure | Formula | Sign |
+|--------|---------|------|
+| Optimizer effect, days it ran | `D_schedule` | positive: your usual schedule would have used more |
+| Optimizer effect, days it watched (only when no day in W has a `schedule` run) | `-D_plan` | positive: following the plan would have used less |
+| Savings vs reference | `D_reference` | positive: holding the reference would have used more |
+| Lifetime | `D_schedule` over every stored valid day with a `schedule` run | |
+
+Each comes in kWh, money and grams of CO₂. The reference percentage is `D_reference / sum max(0, E_actual + d_reference)`.
+
+### One degree, both ways
+
+For each valid day of the current season (heating when heating runtime exceeds cooling; a day with no runtime counts as heating below a 60°F mean), from the last 120:
+
+```
+up_day   = (E_warmer - E_replay) / g_c      a degree more comfort costs
+down_day = (E_replay - E_setback) / g_c     a degree back saves
+```
+
+Days are binned by their mean outdoor temperature in 5°F bins, and a bin needs at least 2 days. Today's figure is the bin of today's full-day mean outdoor temperature: the hourly means so far, then the forecast for the rest of the day. Money and CO₂ are binned the same way from each day's hourly pricing.
+
+Before the twin is trusted, or when today's bin is empty, a degree-day fit of the actual energy stands in for the kWh (`source: regression`):
+
+```
+E_day = intercept + slope * max(0, B - T_out)              heating, balance point B searched over 45-70 F
+up    = slope * (max(0, B + step - T_out) - max(0, B - T_out))
+down  = slope * (max(0, B - T_out) - max(0, B - step - T_out))
+```
+
+(cooling mirrors it, with `B` over 60-80°F). Its money and CO₂ use the window's energy-weighted price and intensity. Where the fit is good (`R² ≥ 0.5`) and at least 10 days have both figures positive, `k = sum twin / sum regression` measures how far they part, and enters the band.
+
+---
+
+## The meter check
+
+The meter check (`learning/energy_baseline.py`) tests the twin's optimizer effect against metered energy, through a model simple enough to check by hand.
+
+### Day records
+
+Each local day records its HVAC energy (metered where there is a power sensor, runtime times watts otherwise), its mean outdoor temperature `T̄`, and the fraction of the day the optimizer was writing setpoints.
+
+```
+CDD = max(0, T̄ - 65)
+HDD = max(0, 65 - T̄)
+```
+
+A day is usable with at least 1,200 covered minutes and outdoor readings for 80% of them. It is a **baseline** day when the optimizer controlled 10% of it or less, an **optimized** day at 90% or more, and **mixed** (unused) in between.
+
+### The regression
+
+Over usable baseline days, separately for heating (`HDD ≥ 1`) and cooling (`CDD ≥ 1`):
+
+```
+kWh = slope * DD + intercept
+```
+
+A slope is published once its mode has 5 days. Under 10 days the line goes through the origin; from 10, it has an intercept. A negative slope falls back to the origin fit, clamped at zero. The baseline `base_kWh` is the larger intercept, and the scatter `sigma` is the mean absolute residual.
+
+```
+expected(day) = kwh_per_cdd * CDD + kwh_per_hdd * HDD + base_kWh
+```
+
+### The 30-day figure
+
+Over the last 30 usable optimized days with at least one degree-day:
+
+```
+saved       = sum expected - sum actual
+saved_pct   = saved / sum expected
+uncertainty = sigma * days
+```
+
+### Agreement
+
+With the twin's optimizer effect `D` (kWh) and its band:
+
+```
+agrees = |D - saved| <= max(|D| * band + uncertainty, 1 kWh)
+```
+
+### The A/B trial
+
+Usable days inside the trial are assigned the same way as the meter check's: optimizer-on when it controlled 90% of the day or more, optimizer-off at 10% or less, mixed days skipped. Days with under 1 degree-day are skipped too. For each day, `kWh / degree-days`, then:
+
+```
+difference = mean_off - mean_on                          positive: the optimizer used less
+se = sqrt(var_on / n_on + var_off / n_off)               sample variances
+t  = difference / se
+conclusive when n_on >= 4, n_off >= 4 and |t| >= 2
+```
 
 ---
 
 ## Aux Heat Learner
 
-When a heat pump switches to auxiliary or emergency heat, the circuit draws 2–3× more power as resistive heating strips engage alongside (or instead of) the compressor. If this extra heat is not accounted for, a cold snap that ran the strips reads as a heat pump that suddenly got stronger, poisoning the learned heating capacity.
+When a heat pump switches to auxiliary or emergency heat, the circuit draws 2–3× more power as resistive strips engage alongside, or instead of, the compressor. The learner tracks two things: what the heat pump alone draws, and when the strips tend to come on.
 
-**Detection methods** -- The integration detects aux heat using the first available source (in priority order):
-
-1. **Override entity** -- A binary_sensor or input_boolean you create (Options > Equipment > Aux heat override)
-2. **Supply duct temperature** -- A temperature sensor in your ductwork (Options > Equipment > Supply duct temperature sensor). The integration computes the derivative internally and detects aux heat when: supply air exceeds 110F, or exceeds 100F with a rise rate above 3F/min. Heat pump supply air is typically 90-105F; resistive strips produce 120-140F. This replaces the need for manual HA derivative + template binary_sensor setup
-3. **Thermostat hvac_action** -- `aux_heating` or `emergency_heating` reported by the climate entity
-4. **Thermostat attribute** -- Some thermostats expose an `aux_heat` attribute
-
-The `AuxHeatLearner` solves this by learning two quantities adaptively:
+**Detection** uses the first available source: the aux heat override entity, then the supply duct temperature (above 110°F, or above 100°F and rising faster than 3°F a minute, while heating), then the thermostat's `hvac_action` (`aux_heating` or `emergency_heating`), then its `aux_heat` attribute.
 
 ### 1. Heat pump baseline watts
 
-During every 5-minute coordinator interval where the HVAC is running in heating mode and aux heat is **not** active, the measured circuit power is used to update an Exponential Moving Average:
+During every 5-minute interval where the system is heating and strip heat is **not** active, the HVAC power (the power sensor's reading, or the estimate for heating without one) updates an exponential moving average:
 
 ```
-On first non-aux heating sample:
-    W_hp = W_circuit          (cold-start seed)
-
-On subsequent samples:
-    W_hp = α_hp · W_circuit + (1 − α_hp) · W_hp
+W_hp = W_circuit                              first sample
+W_hp = 0.05 * W_circuit + 0.95 * W_hp         afterwards
 ```
 
-Where:
-- `W_hp` — learned heat pump baseline power draw (watts)
-- `W_circuit` — measured HVAC circuit power at this interval (watts)
-- `α_hp = 0.05` — slow decay (adapts over ~20 samples; 1 − (1 − 0.05)^20 ≈ 64% weight on recent 20 observations)
-- Default before learning: `W_hp = 3,500 W` (flat default) — or `tons × 850 W` / `(tons × 12,000) / SEER` when system specs are provided
-- Considered "learned" once ≥ 12 non-aux heating samples have been observed
+It counts as learned after 12 samples. The slow average is intentional: a single cold-snap reading should not move it, and it smooths compressor surge at startup.
 
-The slow EMA is intentional. A fast EMA would let a single cold-snap reading corrupt the estimate; a slow one smooths out compressor surge at startup and partial-capacity operation.
-
-### 2. Resistive strip BTU output
-
-When aux heat is active and circuit power is available:
+**Strip heat energy today** uses it:
 
 ```
-Q_aux_resistive = (W_circuit − W_hp) · 3.412    [BTU/hr]
-                  (clamped to ≥ 0)
+kWh_strip += (W_circuit - W_hp) * interval_minutes / 60 / 1000      while strips run and W_circuit > W_hp
 ```
 
-The `3.412` factor converts watts to BTU/hr (1 W = 3.412 BTU/hr). This works because resistive heating is 100% efficient — every watt above the heat pump's baseline goes directly to heat output.
+### 2. Activation threshold
 
-When **no power sensor is configured** but the user has declared `aux_heat_type = electric_strip` and provided `aux_heat_kw`, that capacity is used directly as a fixed prior:
-
-```
-Q_aux_resistive = aux_heat_kw × 3,412    [BTU/hr]
-```
-
-This keeps strip heat output from being attributed to the compressor during aux intervals — an important correction for installs without a clamp meter.
-
-This `Q_aux_resistive` value is accounted each interval as a known exogenous load, treated identically to `Q_appliances`: the temperature rose this interval because of a known resistive load of X BTU/hr, so the interval is attributed to the strips rather than to the compressor or the envelope.
-
-### 3. Aux activation threshold learning
-
-Separately from the BTU accounting, the learner also tracks **when** aux heat activates to predict future occurrences. On each aux heat rising edge, it records an `AuxHeatEvent` with the effective outdoor temperature (wind-chill adjusted), outdoor humidity, setpoint delta, and how long the heat pump ran alone before aux kicked in.
-
-The activation threshold is updated as an EMA over recorded effective outdoor temperatures:
+On each rising edge of strip heat, the learner records the effective outdoor temperature (wind-chill adjusted when a wind speed is known, below 50°F and above 3 mph) and updates:
 
 ```
-On first event:
-    T_threshold = T_eff_outdoor       (seed)
-
-On subsequent events:
-    T_threshold = α_aux · T_eff_outdoor + (1 − α_aux) · T_threshold
+T_threshold = T_eff                                   first event
+T_threshold = 0.2 * T_eff + 0.8 * T_threshold         afterwards
 ```
 
-Where:
-- `T_threshold` — learned effective outdoor temp below which aux heat is likely (°F)
-- `α_aux = 0.2` — faster decay (adapts over ~10 events)
-- Default before learning: `T_threshold = 25°F` (conservative; below freezing)
-- Considered "learned" once ≥ 3 events have been observed
-
-### 4. Savings accounting and the counterfactual gap
-
-The savings tracker uses `W_hp` (learned baseline) to compute actual aux kWh:
-
-```
-W_resistive  = W_circuit − W_hp
-kWh_aux_actual = W_resistive · (interval_minutes / 60) / 1000
-```
-
-The **counterfactual simulator** (baseline model) uses a rough proxy for the baseline's aux consumption:
-
-```
-W_resistive_proxy ≈ Q_heat_base · 0.293071      [watts]
-```
-
-(`0.293071` = 1 BTU/hr / 3.412 W·hr/BTU.) This proxy assumes the baseline would have run the same capacity in full-resistive mode, which is a known approximation. Actual "avoided aux kWh" in the savings decomposition is therefore an estimate. Metered energy (what the house actually drew) is measured, and the headline savings figure uses that rather than this decomposition.
-
----
-
-### Counterfactual digital twin
-
-The counterfactual simulator runs a parallel "shadow house" using the profiler's measured performance data. It uses a dual-setpoint thermostat model matching how real thermostats operate:
-
-```
-if T_virtual > setpoint_high + deadband: mode = cooling, apply profiler cool delta
-if T_virtual < setpoint_low  - deadband: mode = heating, apply profiler heat delta
-else:                                    mode = idle, apply profiler passive drift
-```
-
-Baseline setpoints are derived from the user's comfort configuration and current occupancy mode (home/away/sleep). Passive drift uses the profiler's solar-condition-aware `resist` trendlines, so the counterfactual correctly distinguishes sunny vs cloudy days.
-
-Savings = baseline runtime - optimized runtime, computed using the same profiler model and actual weather conditions.
-
-### COP and power estimation
-
-Electrical power draw at each hour:
-
-```
-Power_W = (capacity_BTU / COP) · 0.293071
-
-COP_cool = max(1.0, 3.5 · (1 - 0.012 · (T_out - 75)))
-COP_heat = max(1.0, 3.0 · (1 - 0.015 · (75 - T_out)))
-```
-
-Energy and cost for each hour:
-```
-kWh[t] = u[t] · Power_W[t] / 1000
-cost[t] = kWh[t] · electricity_rate[t]
-CO₂[t] = kWh[t] · carbon_intensity[t]
-```
+The default before learning is 25°F, and it counts as learned after 3 events. This is the **Aux heat threshold** diagnostic.

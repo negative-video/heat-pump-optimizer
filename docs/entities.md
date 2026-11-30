@@ -2,179 +2,132 @@
 
 [Back to the README](../README.md)
 
-## Sensors
+All entities belong to one device, named after the entry, on **Settings → Devices & Services → Heat Pump Optimizer**. Their names come from the integration's translations.
 
-### Control
+**Upgrading keeps your entity IDs.** Home Assistant's entity registry keeps the ID each entity already had, so automations and dashboards keep working even where the display name changed. New installs get IDs from the new names. Entities that no longer exist are removed from the registry on upgrade.
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Current Phase | Optimizer phase (learning, pre-cooling, pre-heating, coasting, maintaining, idle, paused, safe_mode, preconditioning) | — |
-| Target Setpoint | Current desired thermostat setpoint | °F |
-| Next Action | Human-readable next scheduled action | — |
-| Schedule | Schedule entry count. Attributes hold the full schedule, the indoor forecast, and `forecast_basis`: whether that forecast follows the `plan` or the `thermostat`'s own schedule | — |
-| Learning Progress | Human-readable learning status | — |
+There are two groups:
 
-### Thermal Model
+- **Everyday entities**: what a dashboard or an automation usually wants.
+- **Diagnostics**: for looking under the hood. Three noisy ones are disabled by default; enable them on the entity's settings page if you want them.
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Model Confidence | Profiler confidence level. Lightly smoothed for display; control reads the raw value | % |
-| Envelope R-Value | Learned envelope thermal resistance | °F·hr/BTU |
-| Thermal Mass | Learned building thermal mass | BTU/°F |
-| Cooling Capacity | Learned base cooling output at 75°F reference | BTU/hr |
-| Heating Capacity | Learned base heating output at 75°F reference | BTU/hr |
-| Effective Cooling Rate | Equipment's own cooling forcing at the current outdoor temperature, envelope load removed | °F/h |
-| Effective Heating Rate | Equipment's own heating forcing at the current outdoor temperature, envelope load removed | °F/h |
-| Thermal Mass Temperature | Hidden thermal mass node temperature | °F |
+Entities for features you have not set up are not created. A bare install (thermostat and weather only) has 31: 12 everyday and 19 diagnostic. It has 32 if the thermostat reports humidity, and 28 if you set the auxiliary heat type to `none`, `gas` or `oil`. See [Entities that need a feature](#entities-that-need-a-feature).
 
-### Predictions and Diagnostics
+Temperatures follow your unit system. Temperature differences and rates (forecast error, the thermostat offset, heating and cooling rates) are published in your unit too (1°F = 5/9°C), not converted like temperatures. Money is in Home Assistant's currency.
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Predicted Temperature | Where the active plan expects indoor temperature to be now (diagnostic) | °F |
-| Thermal Time Constant | How long the house holds a temperature offset, from the measured drift slope. Reads `unmeasured` until there is enough passive data | h |
-| Prediction Error | Difference between actual and predicted temperature, both in the model's temperature | °F |
-| Model Accuracy | Rolling mean absolute error of predictions | °F |
-| Tactical Correction | Real-time setpoint correction from Layer 2 | °F |
-| Forecast Deviation | Max divergence between current forecast and last optimization | °F |
-| Outdoor Temp Source | Which entity or forecast is providing outdoor temperature | — |
-| Indoor Temp Source | Which entity or average is providing indoor temperature. Attributes give the model's temperature, the thermostat's, the offset between them, and `thermostat_held` (true while only the fan is running and the thermostat's reading is stood in for) | — |
-| Net HVAC Power | HVAC power draw after solar offset | W |
-| Source Health | Overall sensor health status | — |
+## Everyday entities
 
-### Auxiliary Appliances
+| Entity | Type | What it shows |
+|--------|------|---------------|
+| **Control** | Switch | On: the integration runs the thermostat. Off: monitor only (it watches, learns and forecasts and writes nothing). Always present; applies at once. |
+| **Status** | Sensor | What the integration is doing: one of [five states](#status). |
+| **Target setpoint** | Sensor | The setpoint the plan holds now. |
+| **Next change** | Sensor | The next setpoint change in words, for example "Target 68°F at 6:30 AM". |
+| **Indoor temperature** | Sensor | The house on the thermostat's scale (H + b): the temperature the forecast and the plan use. With no room sensors, the thermostat's own reading. |
+| **Feels-like temperature** | Sensor | Indoor temperature adjusted for indoor humidity (the NWS heat index). With room-aware sensing set to weight occupied rooms, they count more here, and only here. Created with an indoor humidity sensor or a thermostat that reports humidity. |
+| **HVAC energy** | Sensor | All-time HVAC energy in kWh. Counts all the time, whatever the integration is doing. Use it in the Energy dashboard. |
+| **Optimizer savings (30 days)** | Sensor | The twin's figure for what the optimizer saved, in kWh, over its last 30 usable days. [Details](#the-twins-figures). |
+| **One degree, energy today** | Sensor | The kWh one more degree of comfort costs today (warmer in winter, cooler in summer). |
+| **Cost of one degree today** | Sensor | The same in money. Created with a rate entity or a flat rate. |
+| **Learning progress** | Sensor | How far the model has come, as a percentage: the profiler's confidence, lightly smoothed. |
+| **Controlling thermostat** | Binary sensor | On while the integration is writing setpoints. |
+| **Manual override** | Binary sensor | On while a manual change to the thermostat is being respected (the override grace period). |
+| **Aux heat running** | Binary sensor | On while electric strip (auxiliary or emergency) heat runs. Created when the auxiliary heat type is electric strip or left at unknown. |
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Appliance Thermal Load | Net thermal impact of all active appliances | BTU/hr |
-| Active Appliances | Count and names of currently active appliances | — |
+### Status
 
-### House Thermal Load
+| State | Meaning |
+|-------|---------|
+| **Watching** | Control is off. It learns, forecasts and tracks energy, and writes nothing. |
+| **Learning** | Control is on, but the model needs more data for the current weather before it writes setpoints. |
+| **Controlling** | It is writing setpoints. |
+| **Paused** | The `pause` service, or the optimizer-off block of an A/B trial, is holding it. |
+| **Overridden** | Someone changed the thermostat by hand; it is waiting out the grace period. |
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| House Thermal Load | Net passive thermal load on the house (positive = gaining heat, negative = losing heat) | BTU/hr |
+Attributes: `phase` (what the plan is doing: pre-heating, coasting, maintaining and so on), `forecast_basis` (`plan` or `thermostat`: whose schedule the forecast follows; `passive` while the model is still learning), `override`.
 
-Each sensor includes a `model_confidence` attribute and a `reliable` flag (false when the thermal model is still learning). The House Thermal Load sensor includes a full component breakdown and a `direction` attribute ("gaining heat", "losing heat", or "balanced").
+### Key attributes
 
-### Aux/Emergency Heat
+| Entity | Attributes |
+|--------|------------|
+| **Next change** | `plan` (the plan's label), `projected_savings_pct` (the plan's runtime against holding the comfort-band edge), `forecast_basis` |
+| **Indoor temperature** | `house_temperature` (H), `thermostat_temperature`, `thermostat_offset` (this cycle's thermostat minus H), `room_average` (the plain average of the room sensors), `entities`, `thermostat_entities` (room sensors on the thermostat's own device) |
+| **Feels-like temperature** | `indoor_humidity` |
+| **Optimizer savings (30 days)** | `cost`, `co2_g`, `days`, `arm` (`schedule` or `plan`), `band_pct` (the twin's uncertainty), `grade` |
+| **One degree, energy today** | `cost`, `co2_g`, `setback_kwh`, `setback_cost`, `setback_co2_g` (what a degree back saves), `source` (`twin` or `regression`), `season` |
+| **Cost of one degree today** | `kwh`, `co2_g`, `setback_saves`, `setback_kwh`, `setback_co2_g`, `source`, `season` |
+| **Learning progress** | `status`, `observations`, `history_replayed`, `usual_schedule_known`, `twin_grade`, `twin_days`, `meter_check_days_needed`, `activation_tier` |
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Aux Heat Learned HP Watts | EMA-learned heat pump baseline power draw during non-aux heating intervals | W |
-| Aux Heat Resistive BTU | Estimated resistive strip output (derived from circuit watts − learned HP watts) | BTU/hr |
+## The twin's figures
 
-### Energy Consumption
+The twin is a model fitted to your house that replays each day under other schedules. The details are in [How it works](how-it-works.md#how-the-twin-reports-savings).
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| HVAC Energy Today | Actual HVAC energy consumed today (resets at midnight). Compatible with HA Energy Dashboard | kWh |
-| HVAC Energy Total | All-time cumulative HVAC energy consumed. Monotonically increasing after learning completes | kWh |
+- **Optimizer savings (30 days)**: on days the optimizer ran, what your usual schedule would have used minus what was used (`arm: schedule`). If none of the twin's last 30 usable days had the optimizer running, what following its plan would have saved on the days it watched (`arm: plan`). Positive means saved.
+- **Savings vs reference (30 days)** (diagnostic): what your real setpoints saved against holding the reference temperature (72°F by default, set under **HVAC system**).
+- **One degree, energy today** and **Cost of one degree today**: the extra a degree more comfort takes today, with what a degree back saves as attributes. Looked up by today's full-day mean outdoor temperature. Until the twin is trusted, a degree-day fit of your actual energy stands in for the kWh (`source: regression`).
+- **Optimizer savings total** (diagnostic): the optimizer's effect summed over every stored day it ran.
 
-These sensors are HA Energy Dashboard compatible (`device_class: energy`, proper `state_class`). To track weekly, monthly, or yearly consumption, wrap either sensor with HA's built-in [utility_meter](https://www.home-assistant.io/integrations/utility_meter/) integration -- no manual template sensors needed.
+Each is in kWh with money and grams of CO₂ alongside, every hour's energy priced at that hour's rate and carbon intensity. The savings figures stay empty until the twin's accuracy grade is good or fair. None of them carries the energy device class, so they do not show up as consumption in the Energy dashboard.
 
-### Savings (Measured)
+## Diagnostics
 
-These are the headline numbers, and the only ones with a measurement on both sides: metered HVAC energy against a degree-day regression fitted to your own optimizer-off days. No thermal model is involved in either term, so the arithmetic is checkable by hand from the `Energy Baseline Status` attributes. They stay unavailable until the regression has enough baseline days rather than reporting a modeled guess.
+| Entity | What it shows | Unit |
+|--------|---------------|------|
+| **Predicted indoor temperature** | Where the plan expected the house to be now, on the thermostat's scale | temperature |
+| **Forecast error now** | The house now minus the plan's prediction. Disabled by default. | your unit |
+| **Forecast error (average)** | Rolling mean absolute forecast error. Attributes: `model_bias`, `forecast_age_minutes` | your unit |
+| **Thermal time constant** | How long the house holds a temperature difference, from the measured drift slope. Unknown until there is enough passive data (`source: unmeasured`). Attributes: `drift_slope_per_hour`, `envelope_loss_btu_per_hour_f`, `thermal_mass_btu_per_f` (seeded from home size), `passive_observations` | h |
+| **Cooling rate** | The equipment's own cooling at the current outdoor temperature, envelope load removed | your unit per hour |
+| **Heating rate** | The same for heating | your unit per hour |
+| **Plan** | Number of plan entries; the plan, the indoor forecast and `forecast_basis` as attributes (lists kept out of the recorder). Disabled by default; the panel reads the plan directly. | count |
+| **Outdoor temperature used** | The outdoor temperature in use and where it came from. Attributes include `source`, `stale`, the current `electricity_rate` and `co2_intensity`, and `source_health_status` (healthy or degraded) | temperature |
+| **Meter check (30 days)** | Metered kWh saved on optimizer-on days against the weather regression of your optimizer-off days. Attributes: `saved_pct`, `uncertainty_kwh`, `days`, `twin_kwh` (the twin's figure, for comparison), `baseline_source` | kWh |
+| **Meter check baseline** | Whether the regression has enough optimizer-off days: Not enough data or Measured. Attributes: kWh per heating and cooling degree-day, `baseline_days`, `optimized_days`, `days_until_measured_fit` | |
+| **A/B trial** | Idle, Running, optimizer on; Running, optimizer off; or Completed. Attributes: `verdict`, `conclusive`, kWh per degree-day for each arm, `difference_pct`, days in each arm | |
+| **Twin bias** | How far the twin's replay of your real setpoints sits from your real runtime energy; positive means the twin runs more. Attributes: `grade`, `daily_error_pct`, `indoor_mae`, `days`, `compressor_gain`, `aux_gain` | % |
+| **Savings vs reference (30 days)** | See [The twin's figures](#the-twins-figures). Attributes: `cost`, `co2_g`, `pct`, `band_pct`, `reference_heat_f`, `reference_cool_f`, `days`, `grade` | kWh |
+| **Optimizer savings total** | See [The twin's figures](#the-twins-figures). Attributes: `cost`, `co2_kg`, `days`, `since`, and the meter check's own total over the days it could judge (`measured_kwh`, `measured_days`) | kWh |
+| **HVAC energy today** | HVAC energy since local midnight. Live, not lagging. | kWh |
+| **Profiler status** | What happened to the last learning observation (`recorded`, `skipped_off` and so on). Attributes: `confidence`, `observations`, per-mode detail, overrides in the last 30 days. Disabled by default. | |
+| **Sensor stale** | Binary sensor: on when the thermostat has reported the same temperature for 24 hours | |
+| **Aux heat threshold** | Learned outdoor temperature (wind-chill adjusted) below which strip heat tends to come on. Attributes: `is_learned`, `event_count`, `learned_hp_watts` | temperature |
+| **Strip heat energy today** | Strip heat energy since midnight: power above the learned heat pump draw while the strips run | kWh |
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Measured Savings Today | Metered energy today vs the weather-normalized baseline. Partial-day figure | kWh |
-| Measured Savings 30 Days | Same comparison over recent whole days. This is the number to trust | kWh |
-| Energy Baseline Status | Fitted kWh per cooling and heating degree-day, baseline day count, and days remaining until the fit is usable | — |
+**Aux heat threshold** and **Strip heat energy today** are created with the auxiliary heat type set to electric strip or left at unknown.
 
-### Savings (Modeled)
+**HVAC energy**, **HVAC energy today** and **Strip heat energy today** are the only entities with the energy device class.
 
-Everything below is a *modeled attribution*: it explains where the optimizer believes a difference came from, using a shadow-house simulation. It is not evidence that the difference happened, because the shadow house runs on the same thermal model as the optimizer being graded. Treat it as commentary on the measured figures above.
+## Entities that need a feature
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Modeled Savings Today | Modeled energy saved vs the digital twin baseline | kWh |
-| Cost Saved Today | Total cost saved vs baseline | $ |
-| CO₂ Avoided Today | Total carbon avoided vs baseline | g |
-| Baseline Energy Today | Counterfactual baseline energy usage | kWh |
-| Worst Case Energy Today | Theoretical maximum (HVAC always on) | kWh |
+| Feature | Entities |
+|---------|----------|
+| Indoor humidity sensor, or a thermostat that reports humidity | **Feels-like temperature** |
+| Electricity rate entity or flat rate | **Cost of one degree today** |
+| Auxiliary heat type electric strip or unknown (the default) | **Aux heat running**, **Aux heat threshold**, **Strip heat energy today** |
+| Room temperature sensors | **Thermostat offset** (diagnostic): b, what the thermostat is expected to read above the house at this time of day. Attributes: `reading_now`, `by_hour` (the hourly profile) |
+| HVAC power sensor | **HVAC power** (diagnostic): power draw, net of solar when a solar production sensor is set. Attributes: gross power, solar production |
+| Calendars | **Occupancy forecast** (the occupancy mode, the next transition and the timeline) and **Pre-conditioning** (the plan for the next arrival) |
+| Room-aware sensing | **Occupied rooms** (diagnostic) |
+| Auxiliary appliances | **Appliance heat** (BTU/hr) and **Active appliances** (diagnostics) |
 
-### Savings (Cumulative)
+## Energy dashboard
 
-The lifetime totals are measured, not modeled. Each completed day the optimizer was in control is compared with what the same weather cost on days it was not (the weather-normalized energy baseline), and the difference is banked once at the end of the day. Days in monitor-only mode, paused, or under a manual override are never counted, so an install that is not controlling the thermostat reads zero rather than accumulating model error.
+Add **HVAC energy** to Home Assistant's Energy dashboard as an individual device. It counts every interval: the power sensor's reading when you have one, rated watts for the current mode when you do not. To track weekly, monthly or yearly consumption, wrap it with Home Assistant's [utility_meter](https://www.home-assistant.io/integrations/utility_meter/) integration.
 
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Energy Saved Total | Measured energy saved on days the optimizer was in control | kWh |
-| Cost Saved Total | That saving priced at each day's average electricity rate | $ |
-| CO₂ Avoided Total | That saving times each day's average grid carbon intensity | kg |
+## Removed entities
 
-Totals recorded by versions before this accounting was introduced are retired the first time the new version loads (the history stays in the recorder).
+The [changelog](../CHANGELOG.md) lists every entity removed in this release. Where the main ones went:
 
-### Savings Decomposition
-
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Runtime Savings Today | Energy saved from fewer runtime minutes | kWh |
-| Modeled COP Effect | Modeled energy attributed to better compressor efficiency. No COP has ever been measured on this system | kWh |
-| Rate Savings Today | Cost saved from cheaper electricity hours | $ |
-| Carbon Shift Savings Today | CO₂ avoided from cleaner grid hours | g |
-| Baseline Avg COP | Average COP of the counterfactual routine | — |
-| Optimized Avg COP | Average COP with optimizer | — |
-| COP Improvement | Percentage COP improvement over baseline | % |
-| Comfort Hours Gained | Hours where optimizer maintained comfort vs baseline violation | hr |
-| Baseline Comfort Violations | Hours the baseline would have exceeded comfort bounds | — |
-| Baseline Avg Indoor Temp | Average temperature of the virtual house | °F |
-
-### Savings Confidence
-
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Baseline Confidence | How well the integration knows your old routine | % |
-| Savings Accuracy Tier | Current accuracy tier (learning, estimated, simulated, calibrated) | — |
-| Savings Percent | Estimated runtime savings percentage | % |
-
-### Performance Profiler
-
-The profiler builds lookup tables of observed HVAC performance (°F/hr change vs outdoor temperature) across four modes: cooling, heating, auxiliary heat, and passive drift (no HVAC). It needs observations spread across each mode's expected outdoor temperature range to become confident:
-
-| Mode | Expected outdoor range | What it measures |
-|------|----------------------|------------------|
-| Cooling | 65–100°F | How fast the system cools at each outdoor temp |
-| Heating | 0–55°F | How fast the system heats at each outdoor temp |
-| Aux Heat | 0–35°F | Auxiliary/emergency heat performance |
-| Passive Drift | 20–90°F | Natural temperature decay rate without HVAC |
-
-Confidence per mode is the geometric mean of three factors: **coverage** (fraction of the expected temp range with sufficient data), **depth** (total observation hours vs a 48-hour minimum), and **quality** (fraction of temperature bins with 6+ samples each). Overall confidence is the minimum across modes with at least 30 observations — modes with fewer observations are excluded from the calculation and hidden from the card until they accumulate enough data. This prevents seasonal modes (e.g., aux heat in spring) from permanently dragging confidence to 0%.
-
-The `Profiler Confidence` sensor reports the lightly smoothed value (see [Performance Profiler](#performance-profiler) for how the smoothing is bounded); per-mode confidences in its attributes are always raw.
-
-The profiler builds coverage from live observations across all HVAC modes, outdoor temperature bins, and solar conditions (sunny, cloudy, night). As more varied weather is experienced, the profiler's confidence grows. The profiler is the only model driving schedule optimization.
-
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Profiler Confidence | Performance profiler confidence level (min across modes) | % |
-| Profiler Active | Whether profiler has replaced default model | — |
-| Profiler Observations | Total profiler observations accumulated | — |
-
-### Comfort and Occupancy
-
-| Entity | Description | Unit |
-|--------|-------------|------|
-| Apparent Temperature | Humidity-adjusted indoor temperature | °F |
-| Occupied Rooms | Count of currently occupied rooms | — |
-| Weighted Indoor Temp | Indoor temperature weighted by room occupancy | °F |
-| Occupancy Forecast | Next scheduled departure/arrival from calendar | — |
-| Pre-conditioning Status | Pre-conditioning plan details and estimates | — |
-
-## Binary Sensors
-
-| Entity | Description |
-|--------|-------------|
-| Optimizer Active | Whether the optimizer is currently controlling the thermostat |
-| Override Detected | Whether a manual thermostat override has been detected |
-| Sensor Stale | Whether the thermostat sensor appears stuck (identical readings for 24h+) |
-| Aux Heat Active | Whether auxiliary/emergency heat is running |
-| Learning Active | Whether the thermal model is still in learning mode |
-
-## Switch
-
-| Entity | Description |
-|--------|-------------|
-| Optimizer Enabled | Master enable/disable — turning off pauses optimization and stops writing setpoints |
+| Removed | Now |
+|---------|-----|
+| Optimizer Enabled switch | **Control** (same entity ID) |
+| Optimizer Active | **Controlling thermostat** (same entity ID) |
+| Current Phase, Learning Active | **Status** and its `phase` attribute |
+| Model Confidence | **Learning progress** |
+| Weighted Indoor Temperature | Feeds **Feels-like temperature** only |
+| Measured Savings Today, Measured Savings 30 Days | **Meter check (30 days)** |
+| Energy Saved Total, Cost Saved Total, CO2 Avoided Total | **Optimizer savings total** |
+| The modeled savings sensors (Modeled Savings Today, Cost Saved Today, CO2 Avoided Today, Baseline Energy Today and the rest), Savings Accuracy, Baseline Confidence | The twin's figures |
+| Thermostat Blend Suspected, Cross-Sensor Temp Spread | **Thermostat offset** |
+| Thermal Mass | An attribute of **Thermal time constant** |
+| Projected Schedule Savings | The `projected_savings_pct` attribute of **Next change** |
