@@ -52,7 +52,7 @@
       },
       "hvac_specs": {
         "title": "HVAC System Specs",
-        "description": "Optional details about your HVAC system. These improve cold-start accuracy so the optimizer makes better decisions from day one. Skip if unsure \u2014 the model will learn these automatically.",
+        "description": "Optional details about your HVAC system. These improve cold-start accuracy so the optimizer makes better decisions from day one. Skip if unsure — the model will learn these automatically.",
         "data": {
           "home_sqft": "Home size (sq ft)",
           "hvac_tonnage": "HVAC tonnage",
@@ -78,12 +78,12 @@
           "comfort_heat_max": "Warmest the optimizer will target (heating)"
         },
         "data_description": {
-          "safety_heat_min": "Absolute floor. Your home will never be cooler than this, even when away or during demand response. Example: 45\u00b0F.",
-          "safety_cool_max": "Absolute ceiling. Your home will never be warmer than this, even when away or during demand response. Example: 90\u00b0F.",
-          "comfort_cool_min": "Pre-cool target during efficient hours (e.g. cool mornings). Example: 72\u00b0F.",
-          "comfort_cool_max": "How warm you'll accept during expensive/inefficient afternoon hours. Example: 78\u00b0F.",
-          "comfort_heat_min": "How cool you'll accept during expensive/inefficient hours. Example: 62\u00b0F.",
-          "comfort_heat_max": "Pre-heat target during efficient hours (e.g. mild afternoons). Example: 70\u00b0F."
+          "safety_heat_min": "Absolute floor. Your home will never be cooler than this, even when away or during demand response. Example: 45°F.",
+          "safety_cool_max": "Absolute ceiling. Your home will never be warmer than this, even when away or during demand response. Example: 90°F.",
+          "comfort_cool_min": "Pre-cool target during efficient hours (e.g. cool mornings). Example: 72°F.",
+          "comfort_cool_max": "How warm you'll accept during expensive/inefficient afternoon hours. Example: 78°F.",
+          "comfort_heat_min": "How cool you'll accept during expensive/inefficient hours. Example: 62°F.",
+          "comfort_heat_max": "Pre-heat target during efficient hours (e.g. mild afternoons). Example: 70°F."
         }
       }
     },
@@ -185,7 +185,7 @@
         },
         "data_description": {
           "hvac_power_entity": "A sensor that reports your HVAC system's current power draw in watts.",
-          "hvac_seer": "Enter the SEER1 rating (not SEER2). If you only have a SEER2 rating, multiply it by 1.04 to approximate SEER1 (e.g. SEER2 15.2 \u2192 enter 15.8).",
+          "hvac_seer": "Enter the SEER1 rating (not SEER2). If you only have a SEER2 rating, multiply it by 1.04 to approximate SEER1 (e.g. SEER2 15.2 → enter 15.8).",
           "hvac_power_default_watts": "Fallback power estimate when no HVAC power sensor is available. Set to your system's typical draw.",
           "cooling_watts": "Measured power draw during cooling mode. Overrides the spec-derived estimate. Leave blank to auto-calculate from tonnage and SEER.",
           "heating_watts": "Measured power draw during heat pump heating mode. Overrides the spec-derived estimate. Leave blank to auto-calculate from cooling watts.",
@@ -216,7 +216,7 @@
           "solar_panel_area": "Total surface area of all panels. Auto-calculated if per-panel area and count are provided.",
           "solar_panel_count": "Number of solar panels installed.",
           "solar_panel_area_each": "Surface area of a single panel.",
-          "solar_panel_efficiency": "Panel conversion efficiency (0.05\u20130.35). Modern residential panels are typically 0.18\u20130.22."
+          "solar_panel_efficiency": "Panel conversion efficiency (0.05–0.35). Modern residential panels are typically 0.18–0.22."
         }
       },
       "behavior": {
@@ -251,12 +251,12 @@
           "comfort_heat_max": "Warmest the optimizer will target (heating)"
         },
         "data_description": {
-          "safety_heat_min": "Absolute floor. Your home will never be cooler than this, even when away or during demand response. Example: 45\u00b0F.",
-          "safety_cool_max": "Absolute ceiling. Your home will never be warmer than this, even when away or during demand response. Example: 90\u00b0F.",
-          "comfort_cool_min": "Pre-cool target during efficient hours (e.g. cool mornings). Example: 72\u00b0F.",
-          "comfort_cool_max": "How warm you'll accept during expensive/inefficient afternoon hours. Example: 78\u00b0F.",
-          "comfort_heat_min": "How cool you'll accept during expensive/inefficient hours. Example: 62\u00b0F.",
-          "comfort_heat_max": "Pre-heat target during efficient hours (e.g. mild afternoons). Example: 70\u00b0F."
+          "safety_heat_min": "Absolute floor. Your home will never be cooler than this, even when away or during demand response. Example: 45°F.",
+          "safety_cool_max": "Absolute ceiling. Your home will never be warmer than this, even when away or during demand response. Example: 90°F.",
+          "comfort_cool_min": "Pre-cool target during efficient hours (e.g. cool mornings). Example: 72°F.",
+          "comfort_cool_max": "How warm you'll accept during expensive/inefficient afternoon hours. Example: 78°F.",
+          "comfort_heat_min": "How cool you'll accept during expensive/inefficient hours. Example: 62°F.",
+          "comfort_heat_max": "Pre-heat target during efficient hours (e.g. mild afternoons). Example: 70°F."
         }
       },
       "sleep_schedule": {
@@ -279,15 +279,15 @@
         "data_description": {
           "sleep_schedule_start": "When to switch to sleep comfort bounds (e.g. 22:00).",
           "sleep_schedule_end": "When sleep comfort bounds stop applying (e.g. 07:00). The heat setpoint then follows the morning warm-up choice below.",
-          "sleep_comfort_cool_min": "How cool the optimizer will target at night when cooling. Example: 70\u00b0F.",
-          "sleep_comfort_cool_max": "How warm you'll accept at night when cooling. Example: 76\u00b0F.",
-          "sleep_comfort_heat_min": "How cool you'll accept at night when heating. Example: 60\u00b0F.",
-          "sleep_comfort_heat_max": "How warm the optimizer will target at night when heating. Example: 66\u00b0F.",
+          "sleep_comfort_cool_min": "How cool the optimizer will target at night when cooling. Example: 70°F.",
+          "sleep_comfort_cool_max": "How warm you'll accept at night when cooling. Example: 76°F.",
+          "sleep_comfort_heat_min": "How cool you'll accept at night when heating. Example: 60°F.",
+          "sleep_comfort_heat_max": "How warm the optimizer will target at night when heating. Example: 66°F.",
           "morning_recovery_mode": "Warm by a set time: the house reaches the daytime heating minimum by the time below, starting as late as the forecast allows. Costs more on cold mornings because the heat pump works in the coldest hours. Hold and wait: holds the interim temperature after sleep ends and finishes once it is warm enough outside, or at the time below at the latest. Uses less energy; the house reaches full temperature later.",
           "morning_weekday_time": "Monday to Friday. Warm by a set time: when the house should be at the daytime minimum. Hold and wait: the latest the final warm-up may start.",
           "morning_weekend_time": "Saturday and Sunday. Same meaning as the weekday time.",
           "morning_hold_temp": "Heat setpoint held between the end of sleep and the final warm-up. Leave empty to use halfway between the sleep minimum and the daytime minimum.",
-          "morning_warm_outdoor_temp": "The final warm-up starts once the forecast outdoor temperature reaches this. Heat pumps deliver noticeably more heat above about 35\u00b0F."
+          "morning_warm_outdoor_temp": "The final warm-up starts once the forecast outdoor temperature reaches this. Heat pumps deliver noticeably more heat above about 35°F."
         }
       },
       "presence": {
@@ -458,13 +458,13 @@
       },
       "blend_mitigation": {
         "title": "Thermostat Sensor Blending",
-        "description": "Some smart thermostats (Ecobee, Nest) invisibly blend their temperature reading toward an occupied satellite sensor. At night this can shift the reported temperature 5-6\u00b0F from the actual room reading, corrupting the thermal model. Choose a mitigation strategy below, or leave disabled if you don't use satellite sensors.",
+        "description": "Some smart thermostats (Ecobee, Nest) invisibly blend their temperature reading toward an occupied satellite sensor. At night this can shift the reported temperature 5-6°F from the actual room reading, corrupting the thermal model. Choose a mitigation strategy below, or leave disabled if you don't use satellite sensors.",
         "data": {
           "blend_mitigation_mode": "Mitigation mode",
           "thermostat_occupancy_entity": "Thermostat occupancy sensor",
           "blend_schedule_start": "Suppression window start",
           "blend_schedule_end": "Suppression window end",
-          "blend_outlier_threshold_f": "Outlier threshold (\u00b0F)"
+          "blend_outlier_threshold_f": "Outlier threshold (°F)"
         },
         "data_description": {
           "blend_mitigation_mode": "Disabled: no mitigation. Occupancy-Based: excludes thermostat when its area is unoccupied but people are home. Time Schedule: excludes thermostat during a fixed window. Multi-Sensor Median: pools all sensors and excludes outliers.",
@@ -598,7 +598,10 @@
       "name": "Import Thermostat History",
       "description": "Import a Beestat 5-minute export (CSV) so the twin has last season to compare against. Days already recorded are kept.",
       "fields": {
-        "path": { "name": "Path", "description": "Full path to the CSV file. The folder must be in allowlist_external_dirs." }
+        "path": {
+          "name": "Path",
+          "description": "Full path to the CSV file. The folder must be in allowlist_external_dirs."
+        }
       }
     }
   },
@@ -617,89 +620,221 @@
     },
     "outdoor_temp_stale": {
       "title": "Outdoor temperature sensor stale",
-      "description": "Your outdoor temperature sensor hasn't reported a fresh reading recently. The optimizer is using forecast data as a fallback.\n\nCheck the sensor's battery or connectivity in **Settings \u2192 Devices & Services**."
+      "description": "Your outdoor temperature sensor hasn't reported a fresh reading recently. The optimizer is using forecast data as a fallback.\n\nCheck the sensor's battery or connectivity in **Settings → Devices & Services**."
     },
     "indoor_sensors_diverging": {
       "title": "Indoor temperature sensors disagree",
-      "description": "Your indoor temperature sensors disagree by {spread}\u00b0F. This may indicate a faulty sensor or a sensor placed near a heat source.\n\nCheck your sensors in **Settings \u2192 Devices & Services** and verify their placement."
+      "description": "Your indoor temperature sensors disagree by {spread}°F. This may indicate a faulty sensor or a sensor placed near a heat source.\n\nCheck your sensors in **Settings → Devices & Services** and verify their placement."
     },
     "door_window_sensor_unavailable": {
       "title": "Door/window sensor unavailable",
-      "description": "One or more configured door/window sensors are unavailable: {entities}. The optimizer cannot detect infiltration from these openings until connectivity is restored.\n\nCheck the sensor's battery or connectivity in **Settings \u2192 Devices & Services**."
+      "description": "One or more configured door/window sensors are unavailable: {entities}. The optimizer cannot detect infiltration from these openings until connectivity is restored.\n\nCheck the sensor's battery or connectivity in **Settings → Devices & Services**."
     }
   },
   "entity": {
     "sensor": {
-      "current_phase": { "name": "Current Phase", "description": "What the optimizer is doing right now: pre-cooling, coasting, maintaining, or idle." },
-      "target_setpoint": { "name": "Target Setpoint", "description": "The temperature the optimizer wants your thermostat set to right now." },
-      "next_action": { "name": "Next Action", "description": "A plain-English summary of the next scheduled temperature change and when it will happen." },
-      "predicted_indoor_temp": { "name": "Predicted Indoor Temp", "description": "Where the thermal model thinks your indoor temperature is heading based on weather, insulation, and HVAC state." },
-      "prediction_error": { "name": "Prediction Error", "description": "How far off the model's last prediction was from reality. Smaller is better." },
-      "model_accuracy": { "name": "Prediction Accuracy", "description": "Overall accuracy of the thermal model's temperature predictions. Lower values mean better predictions." },
-      "estimated_savings": { "name": "Projected Schedule Savings", "description": "Runtime reduction the current schedule is predicted to achieve. This is a projection from the plan, not a measurement of what happened. See Measured Savings for the metered figure." },
-      "model_confidence": { "name": "Model Confidence", "description": "How well the optimizer understands your home's thermal behavior. Grows over days and weeks as it observes more heating and cooling cycles." },
-      "thermal_time_constant": { "name": "Thermal Time Constant", "description": "How long your home holds a temperature offset. A short time constant means stored heat or coolth leaks away before it can be used, which is what decides whether pre-conditioning pays." },
-      "thermal_mass": { "name": "Building Heat Storage", "description": "How much heat your home's walls, floors, and furnishings can absorb. Higher values mean temperatures change slowly, which is good for coasting." },
-      "effective_cooling_rate": { "name": "Effective Cooling Rate", "description": "How fast the equipment itself can pull the house down at the current outdoor temperature, with the envelope load removed. Measured, not derived from a nameplate rating." },
-      "effective_heating_rate": { "name": "Effective Heating Rate", "description": "How fast the equipment itself can push the house up at the current outdoor temperature, with the envelope load removed. Measured, not derived from a nameplate rating." },
-      "schedule": { "name": "Optimization Schedule", "description": "The optimizer's current plan showing when it will pre-heat, pre-cool, or coast over the next 24 hours." },
-      "outdoor_temp_source": { "name": "Outdoor Temperature", "description": "The outdoor temperature the optimizer is using, sourced from your weather entity or outdoor sensors." },
-      "indoor_temp_source": { "name": "Indoor Temperature", "description": "The indoor temperature reading the optimizer is using, which may be averaged from multiple sensors." },
-      "net_hvac_power": { "name": "HVAC Power Draw", "description": "Current electrical power consumption of your HVAC system in watts." },
-      "measured_savings_today": { "name": "Measured Savings Today", "description": "Metered HVAC electricity today compared with a weather-normalized baseline learned from your own days when the optimizer was not running. Both sides are measured. Partial-day figure, so it swings until the day's mean outdoor temperature settles." },
-      "measured_savings_30d": { "name": "Measured Savings 30 Days", "description": "Metered HVAC electricity over recent whole days compared with the weather-normalized baseline. This is the savings number to trust: no thermal model appears on either side of the comparison." },
-      "energy_baseline_status": { "name": "Energy Baseline Status", "description": "Where the weather-normalized baseline came from: measured (fitted to your own optimizer-off days), profile_seed (estimated from a thermostat profile), or none (not enough data yet). Attributes show the kWh per degree-day slopes so you can check them by hand." },
-      "ab_trial": { "name": "A/B Validation Trial", "description": "Status of the A/B trial that alternates the optimizer on and off and compares metered kWh per degree-day between the two. The only test that can actually confirm the savings." },
-      "savings_kwh_today": { "name": "Modeled Savings Today", "description": "Kilowatt-hours saved today according to the digital twin simulation of your old schedule. This is a modeled comparison, not a measurement: use Measured Savings for the real number." },
-      "savings_kwh_cumulative": { "name": "Energy Saved Total", "description": "Kilowatt-hours saved on days the optimizer was in control, measured against the weather-normalized energy use of days it was not. Banked once per completed day. Days in monitor-only mode, paused or overridden are never counted." },
-      "savings_cost_today": { "name": "Cost Saved Today", "description": "Money saved on your electricity bill today by running HVAC more efficiently." },
-      "savings_cost_cumulative": { "name": "Cost Saved Total", "description": "The measured energy saving priced at that day's average electricity rate, summed over days the optimizer was in control." },
-      "savings_co2_today": { "name": "CO2 Avoided Today", "description": "Grams of carbon dioxide emissions avoided today by using less electricity or shifting to cleaner grid hours." },
-      "savings_co2_cumulative": { "name": "CO2 Avoided Total", "description": "The measured energy saving multiplied by that day's average grid carbon intensity, summed over days the optimizer was in control." },
-      "baseline_kwh_today": { "name": "Baseline Energy Today", "description": "How much energy your old thermostat schedule would have used today without the optimizer." },
-      "worst_case_kwh_today": { "name": "Worst Case Energy Today", "description": "Maximum possible energy usage if HVAC ran continuously all day. Used as an upper bound for savings calculations." },
-      "hvac_energy_today": { "name": "HVAC Energy Today", "description": "Actual HVAC energy consumed today. Compatible with the HA Energy Dashboard. Use HA's utility_meter integration to create weekly, monthly, or yearly tracking." },
-      "hvac_energy_cumulative": { "name": "HVAC Energy Total", "description": "All-time cumulative HVAC energy consumed. Monotonically increasing after the learning period completes." },
-      "occupancy_forecast": { "name": "Occupancy Forecast", "description": "The optimizer's prediction of when people will be home or away, based on presence sensors and calendar events." },
-      "preconditioning_status": { "name": "Pre-conditioning Status", "description": "Whether the optimizer is warming or cooling your home in advance of someone's arrival." },
-      "apparent_temperature": { "name": "Feels-Like Temperature", "description": "Indoor temperature adjusted for humidity. High humidity makes warm air feel hotter; low humidity makes cool air feel colder." },
-      "occupied_rooms": { "name": "Occupied Rooms", "description": "Which rooms currently have detected occupancy. Used to weight temperature readings toward rooms people are actually in." },
-      "weighted_indoor_temp": { "name": "Weighted Indoor Temp", "description": "Indoor temperature averaged across rooms, with occupied rooms weighted more heavily than empty ones." },
-      "runtime_savings_today": { "name": "Runtime Savings Today", "description": "Energy saved today by running the HVAC system fewer total minutes than your old schedule would have." },
-      "cop_savings_today": { "name": "Modeled COP Effect", "description": "Energy the digital twin attributes to running the compressor at milder outdoor temperatures. This is a modeled residual, not a measurement: no COP is measured anywhere in this integration." },
-      "rate_savings_today": { "name": "Rate Shift Savings Today", "description": "Money saved today by shifting HVAC runtime to hours with cheaper electricity rates." },
-      "carbon_shift_savings_today": { "name": "Carbon Shift Savings Today", "description": "CO2 avoided today by shifting HVAC runtime to hours when the electrical grid was producing less carbon." },
-      "baseline_avg_cop": { "name": "Baseline Efficiency (COP)", "description": "The average efficiency your HVAC would have achieved today under your old schedule. COP = units of heating/cooling per unit of electricity." },
-      "optimized_avg_cop": { "name": "Optimized Efficiency (COP)", "description": "The average efficiency your HVAC actually achieved today with optimization. Higher is better." },
-      "cop_improvement_pct": { "name": "Efficiency Improvement", "description": "Percentage improvement in HVAC efficiency compared to your old thermostat schedule." },
-      "comfort_hours_gained": { "name": "Comfort Hours Gained", "description": "Additional hours your home stayed within the comfort range today compared to what your old schedule would have achieved." },
-      "baseline_comfort_violations": { "name": "Baseline Comfort Violations", "description": "Number of times your old thermostat schedule would have let the temperature drift outside the comfort range today." },
-      "baseline_avg_indoor_temp": { "name": "Baseline Avg Indoor Temp", "description": "The average indoor temperature your old schedule would have maintained today." },
-      "baseline_confidence": { "name": "Baseline Confidence", "description": "How well the optimizer has captured your old thermostat routine. Needs 7 days of observation to complete." },
-      "savings_accuracy_tier": { "name": "Savings Accuracy", "description": "How reliable the savings numbers are: Learning (no data yet), Estimated, Simulated (digital twin active), or Calibrated (fully confident)." },
-      "profiler_status": { "name": "Performance Profiler", "description": "Status of the performance profiler that measures your HVAC's actual heating/cooling rates at different outdoor temperatures." },
-      "learning_progress": { "name": "Learning Progress", "description": "Detailed status of the thermal model's learning process, including which parameters are still converging." },
-      "appliance_thermal_load": { "name": "Appliance Thermal Load", "description": "Net heating or cooling effect of tracked appliances (water heater, dryer, etc.) on your indoor temperature right now." },
-      "active_appliances": { "name": "Active Appliances", "description": "Which tracked appliances are currently running and affecting indoor temperature." },
-      "aux_heat_threshold": { "name": "Aux Heat Threshold", "description": "The outdoor temperature below which your system tends to activate auxiliary/emergency heat. Learned automatically from observed events." },
-      "aux_heat_kwh_today": { "name": "Aux Heat Energy Today", "description": "Energy consumed by auxiliary/emergency resistive heat strips today. This is expensive backup heat the optimizer tries to avoid." },
-      "avoided_aux_heat_kwh_today": { "name": "Avoided Aux Heat Today", "description": "Energy that would have been consumed by auxiliary heat strips if not for the optimizer pre-heating your home earlier." },
-      "cross_sensor_spread": { "name": "Thermostat Sensor Spread", "description": "The temperature difference between your thermostat's built-in sensor and your independent sensors. Large spreads may indicate satellite sensor blending." },
-      "twin_accuracy": { "name": "Twin Accuracy", "description": "How far the twin's replay of your real setpoints runs from your real runtime, in percent. The grade says whether the twin's other figures can be trusted." },
-      "twin_reference_savings_30d": { "name": "Twin Savings vs Reference 30 Days", "description": "Modeled kWh your setpoints saved over 30 days against holding the reference setpoints. Empty while the twin's grade is poor or warming up." },
-      "twin_plan_effect_30d": { "name": "Twin Optimizer Effect 30 Days", "description": "Modeled kWh the optimizer's plan saves over 30 days compared with your own setpoints. Positive means it uses less." },
-      "cost_of_a_degree": { "name": "Cost of a Degree Today", "description": "Modeled kWh that keeping the house one degree warmer (cooler in summer) costs today." }
+      "current_phase": {
+        "name": "Current Phase"
+      },
+      "target_setpoint": {
+        "name": "Target Setpoint"
+      },
+      "next_action": {
+        "name": "Next Action"
+      },
+      "predicted_indoor_temp": {
+        "name": "Predicted Indoor Temp"
+      },
+      "prediction_error": {
+        "name": "Prediction Error"
+      },
+      "model_accuracy": {
+        "name": "Prediction Accuracy"
+      },
+      "estimated_savings": {
+        "name": "Projected Schedule Savings"
+      },
+      "model_confidence": {
+        "name": "Model Confidence"
+      },
+      "thermal_time_constant": {
+        "name": "Thermal Time Constant"
+      },
+      "thermal_mass": {
+        "name": "Building Heat Storage"
+      },
+      "effective_cooling_rate": {
+        "name": "Effective Cooling Rate"
+      },
+      "effective_heating_rate": {
+        "name": "Effective Heating Rate"
+      },
+      "schedule": {
+        "name": "Optimization Schedule"
+      },
+      "outdoor_temp_source": {
+        "name": "Outdoor Temperature"
+      },
+      "indoor_temp_source": {
+        "name": "Indoor Temperature"
+      },
+      "net_hvac_power": {
+        "name": "HVAC Power Draw"
+      },
+      "measured_savings_today": {
+        "name": "Measured Savings Today"
+      },
+      "measured_savings_30d": {
+        "name": "Measured Savings 30 Days"
+      },
+      "energy_baseline_status": {
+        "name": "Energy Baseline Status"
+      },
+      "ab_trial": {
+        "name": "A/B Validation Trial"
+      },
+      "savings_kwh_today": {
+        "name": "Modeled Savings Today"
+      },
+      "savings_kwh_cumulative": {
+        "name": "Energy Saved Total"
+      },
+      "savings_cost_today": {
+        "name": "Cost Saved Today"
+      },
+      "savings_cost_cumulative": {
+        "name": "Cost Saved Total"
+      },
+      "savings_co2_today": {
+        "name": "CO2 Avoided Today"
+      },
+      "savings_co2_cumulative": {
+        "name": "CO2 Avoided Total"
+      },
+      "baseline_kwh_today": {
+        "name": "Baseline Energy Today"
+      },
+      "worst_case_kwh_today": {
+        "name": "Worst Case Energy Today"
+      },
+      "hvac_energy_today": {
+        "name": "HVAC Energy Today"
+      },
+      "hvac_energy_cumulative": {
+        "name": "HVAC Energy Total"
+      },
+      "occupancy_forecast": {
+        "name": "Occupancy Forecast"
+      },
+      "preconditioning_status": {
+        "name": "Pre-conditioning Status"
+      },
+      "apparent_temperature": {
+        "name": "Feels-Like Temperature"
+      },
+      "occupied_rooms": {
+        "name": "Occupied Rooms"
+      },
+      "weighted_indoor_temp": {
+        "name": "Weighted Indoor Temp"
+      },
+      "runtime_savings_today": {
+        "name": "Runtime Savings Today"
+      },
+      "cop_savings_today": {
+        "name": "Modeled COP Effect"
+      },
+      "rate_savings_today": {
+        "name": "Rate Shift Savings Today"
+      },
+      "carbon_shift_savings_today": {
+        "name": "Carbon Shift Savings Today"
+      },
+      "baseline_avg_cop": {
+        "name": "Baseline Efficiency (COP)"
+      },
+      "optimized_avg_cop": {
+        "name": "Optimized Efficiency (COP)"
+      },
+      "cop_improvement_pct": {
+        "name": "Efficiency Improvement"
+      },
+      "comfort_hours_gained": {
+        "name": "Comfort Hours Gained"
+      },
+      "baseline_comfort_violations": {
+        "name": "Baseline Comfort Violations"
+      },
+      "baseline_avg_indoor_temp": {
+        "name": "Baseline Avg Indoor Temp"
+      },
+      "baseline_confidence": {
+        "name": "Baseline Confidence"
+      },
+      "savings_accuracy_tier": {
+        "name": "Savings Accuracy"
+      },
+      "profiler_status": {
+        "name": "Performance Profiler"
+      },
+      "learning_progress": {
+        "name": "Learning Progress"
+      },
+      "appliance_thermal_load": {
+        "name": "Appliance Thermal Load"
+      },
+      "active_appliances": {
+        "name": "Active Appliances"
+      },
+      "aux_heat_threshold": {
+        "name": "Aux Heat Threshold"
+      },
+      "aux_heat_kwh_today": {
+        "name": "Aux Heat Energy Today"
+      },
+      "avoided_aux_heat_kwh_today": {
+        "name": "Avoided Aux Heat Today"
+      },
+      "cross_sensor_spread": {
+        "name": "Thermostat Sensor Spread"
+      },
+      "twin_accuracy": {
+        "name": "Twin Accuracy"
+      },
+      "twin_reference_savings_30d": {
+        "name": "Twin Savings vs Reference 30 Days"
+      },
+      "twin_plan_effect_30d": {
+        "name": "Twin Optimizer Effect 30 Days"
+      },
+      "cost_of_a_degree": {
+        "name": "Cost of a Degree Today"
+      }
     },
     "binary_sensor": {
-      "optimizer_active": { "name": "Optimizer Active", "description": "Whether the optimizer is actively controlling your thermostat right now." },
-      "override_detected": { "name": "Override Detected", "description": "Someone manually changed the thermostat. The optimizer will pause for the grace period before resuming." },
-      "sensor_stale": { "name": "Sensor Stale", "description": "The thermostat's temperature reading hasn't changed in over 24 hours, which may indicate a sensor problem." },
-      "aux_heat_active": { "name": "Aux Heat Active", "description": "Auxiliary/emergency resistive heat is currently running. This is expensive backup heat that activates in very cold conditions." },
-      "learning_active": { "name": "Learning Active", "description": "The thermal model is still learning your home's characteristics. Optimization improves as confidence grows." },
-      "thermostat_blend_suspected": { "name": "Thermostat Blend Suspected", "description": "The thermostat may be invisibly blending its temperature reading with a satellite sensor, which can confuse the thermal model." }
+      "optimizer_active": {
+        "name": "Optimizer Active"
+      },
+      "override_detected": {
+        "name": "Override Detected"
+      },
+      "sensor_stale": {
+        "name": "Sensor Stale"
+      },
+      "aux_heat_active": {
+        "name": "Aux Heat Active"
+      },
+      "learning_active": {
+        "name": "Learning Active"
+      },
+      "thermostat_blend_suspected": {
+        "name": "Thermostat Blend Suspected"
+      }
     },
     "switch": {
-      "enabled": { "name": "Optimizer Enabled", "description": "Master switch to enable or disable the optimizer. When off, the thermostat holds its current setpoint." }
+      "enabled": {
+        "name": "Optimizer Enabled"
+      }
     }
   }
 }

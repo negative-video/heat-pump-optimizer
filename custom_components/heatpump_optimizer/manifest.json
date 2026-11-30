@@ -6,7 +6,6 @@
   "after_dependencies": ["climate", "weather", "person", "calendar", "recorder"],
   "dependencies": ["http", "frontend", "panel_custom", "websocket_api"],
   "documentation": "https://github.com/negative-video/heat-pump-optimizer",
-  "homeassistant": "2025.1.0",
   "integration_type": "service",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/negative-video/heat-pump-optimizer/issues",

@@ -207,8 +207,6 @@ from .learning.ab_trial import (
 )
 from .learning.aux_heat_learner import AuxHeatLearner
 from .learning.baseline_capture import BaselineCapture
-from .learning.coefficient_calibrator import CoefficientCalibrator
-from .learning.coefficient_store import CoefficientStore
 from .learning.energy_baseline import EnergyBaseline
 from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
@@ -487,9 +485,6 @@ class HeatPumpOptimizerCoordinator(
 
         self.simulator = ThermalSimulator(self.model)
         self.optimizer = ScheduleOptimizer(self.model, self.simulator)
-
-        self.coeff_store = CoefficientStore()
-        self.coeff_calibrator = CoefficientCalibrator(self.coeff_store)
 
         # Aux heat activation learner
         self.aux_heat_learner = AuxHeatLearner(default_hp_watts=self._power_default_watts)
@@ -2203,9 +2198,6 @@ class HeatPumpOptimizerCoordinator(
         self.optimizer.model = self.model
         self.precondition_planner = PreconditionPlanner(self.model)
         self.strategic.resist_balance_point = self.model.resist_balance_point or 50.0
-
-        # Reset coefficient calibrator (but keep the learned store)
-        self.coeff_calibrator = CoefficientCalibrator(self.coeff_store)
 
         # Reset profiler, model tracker, solar adjuster
         self.profiler = PerformanceProfiler()

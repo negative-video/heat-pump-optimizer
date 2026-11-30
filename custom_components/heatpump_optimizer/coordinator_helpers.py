@@ -250,20 +250,6 @@ class HelpersMixin:
         chart["balance_points"] = profile.get("balance_point", {})
         return chart
 
-    def _get_calibration_status(self) -> str:
-        """Human-readable coefficient calibration status."""
-        cal = self.coeff_calibrator
-        n_cond = self.profiler.total_observations
-        if cal._first_innovation_time is None:
-            return "waiting_for_data"
-        hours_elapsed = (datetime.now(UTC) - cal._first_innovation_time).total_seconds() / 3600
-        if hours_elapsed < 72:
-            hours_left = round(72 - hours_elapsed)
-            return f"collecting_data ({hours_left}h until first calibration)"
-        if n_cond < 200:
-            return f"collecting_samples ({n_cond}/200 innovations)"
-        return "active"
-
     def _update_accuracy_tier(self) -> None:
         """Update the savings accuracy tier based on baseline and model confidence."""
         baseline_conf = self.baseline_capture.confidence

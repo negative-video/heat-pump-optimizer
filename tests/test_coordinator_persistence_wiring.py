@@ -59,8 +59,6 @@ REQUIRED_STATE_KEYS = [
     "counterfactual",
     "performance_profiler",
     "aux_heat_learner",
-    "coefficient_store",
-    "coefficient_calibrator",
 ]
 
 
@@ -104,7 +102,6 @@ class _StubCoordinator(PersistenceMixin):
             "model_tracker", "solar_adjuster", "override_tracker",
             "savings_tracker", "estimator", "baseline_capture",
             "counterfactual", "profiler", "aux_heat_learner",
-            "coeff_store", "coeff_calibrator",
         ):
             setattr(self, name, MagicMock())
             getattr(self, name).to_dict.return_value = {}

@@ -14,7 +14,7 @@ _last_forecast_source, _last_forecast_time, _last_profile_mode, _paused,
 _active_constraints, _cached_aux_heat_active, _last_profiler_status,
 and the classification/helper methods _get_current_entry, _get_next_entry,
 _classify_phase, _compute_forecast_deviation, _build_profiler_chart_data,
-_describe_next_action, _check_model_alert, _get_calibration_status,
+_describe_next_action, _check_model_alert,
 _compute_net_passive_load, _is_aux_heat_running, _is_hvac_running,
 _is_learning_active, _is_forecast_stale, _is_sensor_stale,
 _activation_tier, _active_comfort_range, _get_last_tactical_correction,
@@ -246,16 +246,6 @@ class DataBuilderMixin:
             # What the planner decided about upcoming mornings
             "morning_recovery": self.strategic.recovery_plan,
             "house_thermal_load_btu": self._compute_net_passive_load(),
-            # Coefficient calibration (slow outer loop)
-            "coefficient_calibration_status": self._get_calibration_status(),
-            "coefficient_multipliers": self.coeff_store.multipliers,
-            "coefficient_confidence": self.coeff_store.all_confidence,
-            "coefficient_proposed": self.coeff_calibrator.proposed_multipliers,
-            "coefficient_calibration_count": self.coeff_store.calibration_count,
-            "coefficient_last_calibration": (
-                self.coeff_store.last_calibration.isoformat() if self.coeff_store.last_calibration else None
-            ),
-            "coefficient_experiments_detected": len(self.coeff_calibrator.last_experiments),
             # Overrides
             "override_count_30d": override_stats.get("total_overrides_30d", 0),
             "override_pattern": override_stats.get("top_pattern"),

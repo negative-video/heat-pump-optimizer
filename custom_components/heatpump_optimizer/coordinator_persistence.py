@@ -23,8 +23,6 @@ from .engine.indoor_signal import IndoorSignal
 from .learning.ab_trial import ABTrial
 from .learning.aux_heat_learner import AuxHeatLearner
 from .learning.baseline_capture import BaselineCapture
-from .learning.coefficient_calibrator import CoefficientCalibrator
-from .learning.coefficient_store import CoefficientStore
 from .learning.energy_baseline import EnergyBaseline
 from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
@@ -44,8 +42,7 @@ class PersistenceMixin:
 
     Concrete class is expected to provide: hass, _store, strategic, occupancy,
     model_tracker, solar_adjuster, override_tracker, savings_tracker,
-    baseline_capture, counterfactual, profiler, aux_heat_learner, coeff_store,
-    coeff_calibrator, sensor_hub, climate_entity_id,
+    baseline_capture, counterfactual, profiler, aux_heat_learner, sensor_hub, climate_entity_id,
     _weather_entity_ids, _power_default_watts, _phase, _active,
     _history_bootstrap_completed, _bootstrap_retry_count,
     _bootstrap_retry_unsub, _history_bootstrap_result.
@@ -98,8 +95,6 @@ class PersistenceMixin:
             "counterfactual": self.counterfactual.to_dict(),
             "performance_profiler": self.profiler.to_dict(),
             "aux_heat_learner": self.aux_heat_learner.to_dict(),
-            "coefficient_store": self.coeff_store.to_dict(),
-            "coefficient_calibrator": self.coeff_calibrator.to_dict(),
             "_history_bootstrap_completed": self._history_bootstrap_completed,
             "_bootstrap_retry_count": self._bootstrap_retry_count,
             "indoor_signal": self.indoor_signal.to_dict(),
@@ -209,24 +204,6 @@ class PersistenceMixin:
             _LOGGER.warning("Failed to restore forecast-error history", exc_info=True)
         # Re-link after any of the three objects above may have been replaced
         self._link_energy_baseline()
-        if "coefficient_store" in stored:
-            try:
-                self.coeff_store = CoefficientStore.from_dict(stored["coefficient_store"])
-                _LOGGER.debug(
-                    "Restored coefficient store (%d calibrations)",
-                    self.coeff_store.calibration_count,
-                )
-            except (KeyError, ValueError, TypeError, AttributeError):
-                _LOGGER.warning("Failed to restore coefficient store — using defaults", exc_info=True)
-        if "coefficient_calibrator" in stored:
-            try:
-                self.coeff_calibrator = CoefficientCalibrator.from_dict(
-                    stored["coefficient_calibrator"],
-                    self.coeff_store,
-                )
-                _LOGGER.debug("Restored coefficient calibrator")
-            except (KeyError, ValueError, TypeError, AttributeError):
-                _LOGGER.warning("Failed to restore coefficient calibrator — using fresh state", exc_info=True)
         if "baseline_capture" in stored:
             try:
                 self.baseline_capture = BaselineCapture.from_dict(stored["baseline_capture"])

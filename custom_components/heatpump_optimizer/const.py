@@ -124,9 +124,6 @@ CONSERVATIVE_MIN_MODE_OBS = 30
 # Comfort band widening in conservative mode (°F added to each side)
 CONSERVATIVE_COMFORT_BUFFER = 1.0
 
-# Coefficient calibration (slow outer-loop adaptation of physics coefficients)
-CONF_CALIBRATION_ENABLED = "calibration_enabled"
-
 # HA event types
 EVENT_OPTIMIZATION_COMPLETE = f"{DOMAIN}_optimization_complete"
 EVENT_OVERRIDE_DETECTED = f"{DOMAIN}_override_detected"
