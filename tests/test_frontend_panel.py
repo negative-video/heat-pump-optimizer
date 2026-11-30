@@ -1,54 +1,46 @@
 """The sidebar panel is one JavaScript file that no Python test executes.
 
-Two things have gone wrong in it without anything noticing:
+Things that have gone wrong in it without anything noticing:
 
 * 0.3.0 shipped a syntax error (a dangling ``else`` left by a refactor). The
   browser refused the module and the panel was a blank page.
-* The cards looked entities up by the integration's internal key, while
-  entity IDs come from display names. Seventeen lookups never matched, so the
-  panel was permanently in its "learning" layout and the savings card never
-  rendered.
+* The cards read entity attributes, looked up by names that drifted from the
+  entities' real IDs, so whole cards silently never rendered. The panel now
+  reads everything from the dashboard websocket; the Control switch is the
+  only entity it touches.
+* Temperatures were drawn in two units on one chart for °C users: entity
+  states arrive converted by Home Assistant, the payload is always °F.
+
+tests/test_panel_render.py renders the panel in a browser when one is available.
 """
 
 from __future__ import annotations
 
-import io
+import json
 import os
 import re
 import shutil
 import subprocess
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
+from custom_components.heatpump_optimizer.coordinator_dashboard import open_hour, recent_setpoints
+from custom_components.heatpump_optimizer.dashboard_archive import DashboardArchive
 from tests.conftest import CC
 
 PANEL = os.path.join(CC, "frontend", "panel.js")
 JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
 
-# Lookups the panel makes for things that are not entities. Each renders
-# nothing when absent; listed so a new unmatched lookup has to be justified.
-NOT_ENTITIES = {
-    "tactical_correction",  # an attribute of current_phase, not an entity
-    "source_health",        # never implemented as an entity
-}
+
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
 
 
 def _source() -> str:
-    return io.open(PANEL, encoding="utf-8").read()
-
-
-def _slug(name: str) -> str:
-    """Home Assistant's entity-ID slug of a display name, near enough."""
-    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
-
-
-def _sensor_keys_and_names() -> dict[str, str]:
-    """Integration key -> default display name, for every sensor."""
-    src = io.open(os.path.join(CC, "sensor.py"), encoding="utf-8").read()
-    pairs = re.findall(
-        r'super\(\).__init__\(\s*coordinator,\s*entry,\s*"([a-z0-9_]+)",\s*"([^"]+)"', src
-    )
-    return dict(pairs)
+    return _read(PANEL)
 
 
 def _syntax_error() -> tuple[str | None, str | None]:
@@ -84,56 +76,209 @@ def test_panel_parses():
 
 def test_panel_has_no_dangling_else():
     """Cheap guard for the exact 0.3.0 failure, for machines with no JS engine."""
-    for number, line in enumerate(_source().splitlines(), start=1):
+    lines = _source().splitlines()
+    for number, line in enumerate(lines, start=1):
         stripped = line.strip()
         if stripped.startswith("else ") or stripped == "else":
-            previous = _source().splitlines()[number - 2].strip()
+            previous = lines[number - 2].strip()
             assert not previous.startswith(("let ", "const ", "var ")) or previous.endswith(
                 ("{", ",", "(", "?", ":", "&&", "||")
             ), f"panel.js:{number}: 'else' directly after a declaration"
 
 
-def test_every_panel_lookup_names_a_real_entity():
-    """Each findEntity key is a sensor key, the switch, or a declared exception."""
-    keys = set(_sensor_keys_and_names())
-    lookups = set(re.findall(r'findEntity\(\w+,\s*"([a-z0-9_]+)"\)', _source()))
-    aliases = dict(re.findall(r"^\s+([a-z0-9_]+): \"([a-z0-9_]+)\",$", _source(), re.M))
-
-    unknown = sorted(
-        key for key in lookups
-        if key not in keys
-        and key not in NOT_ENTITIES
-        and key != "enabled"
-        and key not in aliases
-        and key not in aliases.values()  # a direct lookup of a legacy ID suffix
-    )
-    assert not unknown, f"panel looks up entities that do not exist: {unknown}"
+# ── Where the data comes from ─────────────────────────────────────
 
 
-# ID suffixes that only exist on installs created before an entity was
-# renamed. Entity IDs are fixed at first registration, so these stay valid
-# there; a fresh install is resolved through the registry key instead.
-LEGACY_ID_SUFFIXES = {
-    "energy_saved_today",  # savings_kwh_today, before "Modeled Savings Today"
-}
+def test_panel_reads_the_dashboard_websocket():
+    ws = _read(os.path.join(CC, "dashboard_ws.py"))
+    assert 'WS_TYPE_DASHBOARD = f"{DOMAIN}/dashboard"' in ws
+    assert 'callWS({ type: "heatpump_optimizer/dashboard" })' in _source()
 
 
-def test_aliases_point_at_the_ids_existing_installs_have():
-    """An alias maps a key to the ID suffix its default name produces."""
-    names = _sensor_keys_and_names()
-    aliases = dict(re.findall(r"^\s+([a-z0-9_]+): \"([a-z0-9_]+)\",$", _source(), re.M))
-    assert aliases, "ENTITY_ALIASES not found in panel.js"
-    wrong = {
-        key: (suffix, _slug(names[key]))
-        for key, suffix in aliases.items()
-        if key in names and _slug(names[key]) != suffix and suffix not in LEGACY_ID_SUFFIXES
-    }
-    assert not wrong, f"alias does not match the entity's default name slug: {wrong}"
-
-
-def test_panel_resolves_entities_through_the_registry():
-    """Key-based resolution is what keeps a rename or translation from breaking it."""
+def test_panel_reads_no_entity_attributes_or_history():
     src = _source()
-    assert "function indexEntities(hass)" in src
-    assert 'entry.platform === "heatpump_optimizer" && entry.translation_key' in src
-    assert "indexEntities(hass);" in src
+    assert "findEntity" not in src
+    assert ".attributes" not in src
+    assert "callApi" not in src  # no recorder history: the archive carries the past
+
+
+def test_the_only_entity_is_the_control_switch():
+    src = _source()
+    assert 'e.platform === "heatpump_optimizer" && String(e.entity_id).startsWith("switch.")' in src
+    assert 'callService("switch", el.dataset.control === "on" ? "turn_on" : "turn_off", { entity_id: ctl.id })' in src
+    assert src.count("states[") == 1
+
+
+def test_switch_unique_id_is_the_one_the_panel_expects():
+    """The panel finds the switch by platform and domain; there is exactly one."""
+    switch = _read(os.path.join(CC, "switch.py"))
+    assert 'f"{entry.entry_id}_enabled"' in switch
+
+
+# ── Layout ─────────────────────────────────────────────────────────
+
+
+def test_five_tabs_in_order_with_home_first_and_default():
+    src = _source()
+    block = src[src.index("const TABS = [") : src.index("];", src.index("const TABS = ["))]
+    assert re.findall(r'\["(\w+)", "(\w+)"\]', block) == [
+        ("home", "Home"),
+        ("today", "Today"),
+        ("house", "House"),
+        ("energy", "Energy"),
+        ("savings", "Savings"),
+    ]
+    stored = src[src.index("function storedTab()") : src.index("class HeatPumpOptimizerPanel")]
+    assert 'return TABS.some(([key]) => key === k) ? k : "home";' in stored
+    assert "try {" in stored  # private mode denies localStorage
+    # Old remembered choices land on the renamed tabs.
+    assert 'const OLD_TABS = { overview: "home", now: "today", model: "house", twin: "savings" };' in src
+
+
+def test_tabs_are_accessible():
+    src = _source()
+    for needle in (
+        'role="tablist"',
+        'role="tab"',
+        'role="tabpanel"',
+        "aria-selected",
+        "aria-controls",
+        "ArrowRight",
+        "ArrowLeft",
+    ):
+        assert needle in src, needle
+
+
+def test_no_debug_line_and_no_old_overview():
+    src = _source()
+    assert "bucketed" not in src
+    assert "renderHeroStrip" not in src
+    assert "max-width: 720px" not in src
+    assert "Active · Full optimization" not in src
+
+
+def test_top_bar_has_the_menu_button_and_the_sidebar_title():
+    src = _source()
+    init = _read(os.path.join(CC, "__init__.py"))
+    title = re.search(r'sidebar_title="([^"]+)"', init).group(1)
+    assert f"<h1>{title}</h1>" in src
+    assert "<ha-menu-button></ha-menu-button>" in src
+    assert "this._menu.hass = hass;" in src
+    assert "this._menu.narrow = this._narrow;" in src
+
+
+def test_status_colours_come_from_the_theme():
+    src = _source()
+    for var in ("--success-color", "--warning-color", "--error-color", "--info-color", "--primary-color"):
+        assert f"var({var}" in src, var
+    assert "prefers-reduced-motion" in src
+
+
+# ── Units and locale ───────────────────────────────────────────────
+
+
+def _node_eval(expression: str) -> object:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not available")
+    script = (
+        "globalThis.HTMLElement = class {};"
+        "globalThis.customElements = { get: () => true, define() {} };"
+        "globalThis.window = {}; globalThis.navigator = { language: 'en-US' };"
+        "const vm = require('vm'); const fs = require('fs');"
+        f"vm.runInThisContext(fs.readFileSync({json.dumps(PANEL)}, 'utf8'));"
+        f"console.log(JSON.stringify(vm.runInThisContext({json.dumps(expression)})));"
+    )
+    run = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def _hass(unit: str, **locale: str) -> str:
+    return json.dumps(
+        {
+            "config": {"unit_system": {"temperature": unit}, "currency": "EUR", "time_zone": "Europe/Berlin"},
+            "locale": {"language": "en-GB", "number_format": "language", "time_format": "language", **locale},
+        }
+    )
+
+
+def test_absolute_temperatures_and_differences_convert_differently():
+    out = _node_eval(
+        f"U = context({_hass('°C')});[tA(68), tD(1.8), tA(32), tD(-9), temp(50, 1), tempDiff(0.9, 1), perDegree(1)]"
+    )
+    assert out[0] == pytest.approx(20.0)
+    assert out[1] == pytest.approx(1.0)  # a difference has no offset
+    assert out[2] == pytest.approx(0.0)
+    assert out[3] == pytest.approx(-5.0)
+    assert out[4] == "10.0°"
+    assert out[5] == "0.5°"
+    assert out[6] == pytest.approx(1.8)
+
+
+def test_fahrenheit_installs_are_left_alone():
+    out = _node_eval(f"U = context({_hass('°F')}); [tA(68), tD(1.8), unitName()]")
+    assert out == [68, 1.8, "°F"]
+
+
+def test_numbers_money_and_times_follow_the_locale():
+    out = _node_eval(
+        f"U = context({_hass('°C', number_format='decimal_comma', time_format='24')});"
+        "[fmt(1234.5, 1), money(5.47), clock(Date.parse('2026-11-30T21:05:00Z'))]"
+    )
+    assert out[0] == "1.234,5"
+    assert "5,47" in out[1] and "€" in out[1]
+    assert re.fullmatch(r"\d\d:05", out[2])
+    twelve = _node_eval(f"U = context({_hass('°F', time_format='12')}); clock(Date.parse('2026-11-30T21:05:00Z'))")
+    assert re.search(r"[AP]M", twelve, re.I)
+
+
+def test_server_local_stamps_are_read_in_the_server_zone():
+    out = _node_eval(f"U = context({_hass('°F')}); [stampMs('2026-11-30T14'), stampMs('2026-07-01T14:30')]")
+    assert out[0] == datetime(2026, 11, 30, 13, tzinfo=UTC).timestamp() * 1000  # CET
+    assert out[1] == datetime(2026, 7, 1, 12, 30, tzinfo=UTC).timestamp() * 1000  # CEST
+
+
+def test_only_unit_name_writes_a_unit_symbol():
+    """Outside comments, °F appears once: unitName() for a °F install."""
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", _source(), flags=re.S)
+    assert code.count("°F") == 1
+    assert 'return U.celsius ? "°C" : "°F";' in code
+
+
+# ── The payload fields the Today chart adds ────────────────────────
+
+
+def test_open_hour_is_shaped_like_the_archive_rows():
+    archive = DashboardArchive()
+    start = datetime(2026, 11, 30, 19, 0, tzinfo=UTC)
+    for minute in (0, 5, 10):
+        archive.record_cycle(
+            start + timedelta(minutes=minute),
+            start + timedelta(minutes=minute),
+            indoor=67.0 + minute / 10,
+            outdoor=40.0,
+            hvac_action="heating" if minute else "idle",
+            aux_active=False,
+            heat_setpoint=68.0,
+            interval_minutes=5.0,
+            controlled=True,
+        )
+    row = open_hour(archive)
+    assert row == ["2026-11-30T19", 67.5, 40.0, 10.0, 0.0, 0.0, 68.0, 1.0]
+    assert open_hour(DashboardArchive()) is None
+
+
+def test_recent_setpoints_join_yesterday_and_today():
+    midnight = datetime(2026, 11, 30, 5, 0, tzinfo=UTC)
+    yesterday = SimpleNamespace(
+        start=midnight - timedelta(days=1),
+        setpoints=[[0, "heat", 64.0, None], [390, "heat", 68.0, None], [1320, "heat", 64.0, None]],
+    )
+    today = SimpleNamespace(start=midnight, setpoints=[[0, "heat", 64.0, None], [390, "heat", 68.0, None]])
+    ledger = SimpleNamespace(inputs={"2026-11-29": yesterday}, _open=today)
+    since = midnight - timedelta(hours=12)
+    rows = recent_setpoints(ledger, since)
+    assert rows[0] == [since.isoformat(), "heat", 68.0, None]  # in force at the window's start
+    assert rows[1] == [(midnight - timedelta(hours=2)).isoformat(), "heat", 64.0, None]
+    assert rows[-1] == [(midnight + timedelta(minutes=390)).isoformat(), "heat", 68.0, None]
