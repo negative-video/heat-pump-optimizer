@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **The meter check.** The weather-normalized regression of your optimizer-off days and the A/B trial now check the twin rather than compete with it: the panel's data says whether the meter agrees with the twin's optimizer effect within their uncertainties.
+- **HVAC Energy Today and HVAC Energy Total count all the time.** Today is live rather than lagging up to an hour, and the total no longer stops while the model learns, so it is a proper Energy-dashboard meter.
+
 - **The twin prices every figure hour by hour, in money and CO₂.** Each day keeps its hourly electricity price, grid carbon intensity and metered energy; each run's energy is priced at the hours it falls in. Savings against the reference, the optimizer's effect and the degree figures come in kWh, money and grams of CO₂. Before, the twin had no carbon at all and priced 30 days of energy at whatever the rate was at that moment.
 - **What one degree costs, both ways.** The twin runs every day a degree warmer and a degree cooler than your real setpoints: "one more degree of comfort costs X a day; one degree back saves Y". The degree is your own (1°C on a Celsius install). It is looked up by today's full-day mean outdoor temperature (the hours so far and the forecast), and on auto (heat_cool) days the two setpoints keep a 2°F gap, as a real thermostat insists, instead of crossing.
 - **The optimizer's effect no longer expires.** The household's usual schedule is kept per season, so after months of control the twin still has something to compare against.
@@ -22,6 +25,10 @@
 - **New Thermostat Offset diagnostic sensor** (with room sensors only): b at this time of day, this cycle's reading, and the hourly profile.
 
 ### Removed
+
+- **The simulated comparison house ("counterfactual") and its sensors.** It held a midpoint thermostat in a copy of the house and booked the difference as savings, using a power curve whose capacity and COP fell by the same factor (so its "Modeled COP Effect" was really the gap between rated and metered watts). The twin replaces it. Removed: Modeled Savings Today, Cost Saved Today, CO2 Avoided Today, Baseline Energy Today, Worst Case Energy Today, Runtime Savings Today, Modeled COP Effect, Rate Arbitrage Savings Today, Carbon Shift Savings Today, Baseline/Optimized Average COP, COP Improvement, Comfort Hours Gained, Baseline Comfort Violations, Baseline Avg Indoor Temp, Baseline Confidence, Savings Accuracy, Avoided Aux Heat kWh Today.
+- **Energy Saved Total, Cost Saved Total and CO2 Avoided Total.** They banked the weather regression's figure priced at a 24-hour average. **Optimizer Savings Total** replaces them: the twin's effect over every day the optimizer ran, with money and CO₂ as attributes and the regression's own total alongside for comparison.
+- **The baseline capture and the savings accuracy tier** (and its `accuracy_tier_changed` event). The twin's usual-schedule build replaces the capture; `baseline_complete` now fires when the twin first has it.
 
 - **Thermostat sensor blending options** (occupancy, schedule and median modes), the **Thermostat Blend Suspected** binary sensor and **Cross-Sensor Temp Spread**. H no longer contains the thermostat's blended reading, so there is nothing to mitigate; the offset sensor shows the difference.
 - **The "indoor sensors diverging" repair issue.** It could never fire, and the house average screens a stray sensor itself.

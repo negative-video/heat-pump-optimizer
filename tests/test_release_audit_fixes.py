@@ -65,10 +65,7 @@ from custom_components.heatpump_optimizer.learning.energy_baseline import (  # n
 from custom_components.heatpump_optimizer.learning.performance_profiler import (  # noqa: E402
     PerformanceProfiler,
 )
-from custom_components.heatpump_optimizer.savings_tracker import (  # noqa: E402
-    LEDGER_VERSION,
-    SavingsTracker,
-)
+from custom_components.heatpump_optimizer.savings_tracker import SavingsTracker  # noqa: E402
 
 NOW = datetime(2026, 11, 18, 13, 0, tzinfo=timezone.utc)
 
@@ -483,110 +480,42 @@ class TestProfilerAnchorsAndSmoothing:
         assert deltas["35"] == pytest.approx(0.04 * 35 - 0.6, abs=0.1)
 
 
-# ── Savings ledger ───────────────────────────────────────────────────
+# ── Meter check ──────────────────────────────────────────────────────
 
 
-def _hour(tracker, hour, *, controlling, ratio_hours=1):
-    base = datetime(2026, 11, 18, hour, 0, tzinfo=timezone.utc)
-    for i in range(12):
-        tracker.record_interval(
-            now=base + timedelta(minutes=5 * i), hvac_running=True,
-            interval_minutes=5.0, power_watts=4500.0, carbon_intensity=400.0,
-            electricity_rate=0.18, mode="heat", controlling=controlling,
+class TestMeterCheck:
+    """The regression of optimizer-off days is the meter check on the twin."""
+
+    @staticmethod
+    def _day(date, kwh, hdd, fraction):
+        return DayEnergyRecord(
+            date=date, kwh=kwh, mean_outdoor_f=65.0 - hdd, cdd=0.0, hdd=hdd,
+            covered_minutes=1440.0, temp_covered_minutes=1440.0,
+            optimizer_fraction=fraction, measured_fraction=1.0,
         )
-    # Cross the boundary so the hour is finalized
-    tracker.record_interval(
-        now=base + timedelta(hours=1), hvac_running=False, interval_minutes=5.0,
-        power_watts=0.0, carbon_intensity=400.0, electricity_rate=0.18,
-        mode="heat", controlling=controlling,
-    )
 
-
-class TestSavingsLedger:
-    def test_hours_the_optimizer_did_not_control_claim_nothing(self):
-        """A monitor-only install accrued -1,565 kWh."""
+    def test_measured_total_counts_controlled_days_only(self):
         tracker = SavingsTracker()
-        tracker.set_accuracy_tier("calibrated")
-        tracker.set_baseline_ratio(baseline_runtime=30, optimized_runtime=60)  # "loses" 50%
-        _hour(tracker, 10, controlling=False)
-
-        record = tracker._hourly_records[-1]
-        assert record.actual_kwh == pytest.approx(4.5)
-        assert record.saved_kwh == 0.0
-        assert record.saved_cost == 0.0 and record.saved_co2_grams == 0.0
-        totals = tracker.cumulative_totals()
-        assert totals["kwh_saved"] == 0.0
-        assert totals["kwh_actual"] == pytest.approx(4.5)   # still metered
-
-    def test_lifetime_saving_is_banked_from_measured_days_only(self):
-        tracker = SavingsTracker()
-        tracker.set_accuracy_tier("calibrated")
         baseline = EnergyBaseline()
         tracker.set_energy_baseline(baseline)
-        _hour(tracker, 10, controlling=True)   # gives the day a rate and carbon figure
-
-        def day(date, kwh, hdd, fraction):
-            return DayEnergyRecord(
-                date=date, kwh=kwh, mean_outdoor_f=65.0 - hdd, cdd=0.0, hdd=hdd,
-                covered_minutes=1440.0, temp_covered_minutes=1440.0,
-                optimizer_fraction=fraction, measured_fraction=1.0,
-            )
-
         # Twelve baseline days at 1.0 kWh per heating degree-day
         for i in range(12):
-            baseline._days.append(day(f"2026-11-{i + 1:02d}", 20.0 + i, 20.0 + i, 0.0))
+            baseline._days.append(self._day(f"2026-11-{i + 1:02d}", 20.0 + i, 20.0 + i, 0.0))
         baseline._cached_fit = None
         assert baseline.fit().is_usable
 
-        before = tracker.cumulative_totals()["kwh_saved"]
-        tracker.record_measured_day(day("2026-11-20", 18.0, 20.0, 1.0))   # optimized
-        saved = tracker.cumulative_totals()["kwh_saved"] - before
-        assert saved == pytest.approx(2.0, abs=0.3)
-        assert tracker.cumulative_totals()["cost_saved"] == pytest.approx(saved * 0.18, rel=0.01)
+        tracker.record_measured_day(self._day("2026-11-20", 18.0, 20.0, 1.0))  # optimized
+        assert tracker.measured_total()["kwh"] == pytest.approx(2.0, abs=0.3)
+        assert tracker.measured_total()["days"] == 1
+        # Baseline and mixed days are never counted
+        tracker.record_measured_day(self._day("2026-11-21", 10.0, 20.0, 0.0))
+        tracker.record_measured_day(self._day("2026-11-22", 10.0, 20.0, 0.5))
+        assert tracker.measured_total()["days"] == 1
 
-        # Baseline and mixed days are never banked
-        again = tracker.cumulative_totals()["kwh_saved"]
-        tracker.record_measured_day(day("2026-11-21", 10.0, 20.0, 0.0))
-        tracker.record_measured_day(day("2026-11-22", 10.0, 20.0, 0.5))
-        assert tracker.cumulative_totals()["kwh_saved"] == again
-
-    def test_a_pre_gating_ledger_is_retired_once_on_upgrade(self):
-        legacy = {
-            "cumulative_kwh_saved": -1565.61,
-            "cumulative_cost_saved": -231.92,
-            "cumulative_co2_saved_grams": -678980.0,
-            "cumulative_kwh_actual": 9000.0,
-            "accuracy_tier": "calibrated",
-        }
-        tracker = SavingsTracker.from_dict(legacy)
-        totals = tracker.cumulative_totals()
-        assert totals["kwh_saved"] == 0.0 and totals["cost_saved"] == 0.0
-        assert tracker.ledger_reset_at is not None
-
-        # Saved again and reloaded, it is not reset a second time
-        saved = tracker.to_dict()
-        assert saved["ledger_version"] == LEDGER_VERSION
-        tracker._cumulative_kwh_saved = 12.0
-        reloaded = SavingsTracker.from_dict(tracker.to_dict())
-        assert reloaded.cumulative_totals()["kwh_saved"] == 12.0
-        assert reloaded.ledger_reset_at == tracker.ledger_reset_at
-
-    def test_todays_hours_survive_a_restart(self):
-        tracker = SavingsTracker()
-        tracker.set_accuracy_tier("calibrated")
-        _hour(tracker, 10, controlling=True)
-        _hour(tracker, 12, controlling=True)
-        restored = SavingsTracker.from_dict(tracker.to_dict())
-        # 10:00, the idle 11:00 hour in between, and 12:00
-        assert len(restored._hourly_records) == len(tracker._hourly_records) == 3
-        assert [r.hour for r in restored._hourly_records] == [
-            r.hour for r in tracker._hourly_records
-        ]
-        assert restored._hourly_records[0].actual_kwh == pytest.approx(4.5)
-        assert restored.today_report().total_actual_kwh == pytest.approx(
-            tracker.today_report().total_actual_kwh
-        )
-
+    def test_the_old_lifetime_meter_carries_over(self):
+        tracker = SavingsTracker.from_dict({"cumulative_kwh_actual": 9000.0, "cumulative_kwh_saved": -12.0})
+        assert tracker.total_kwh == pytest.approx(9000.0)
+        assert tracker.measured_total()["kwh"] == pytest.approx(-12.0)
 
 class TestModeAgainstComfortLimits:
     """Cooling is planned only when the weather can lift the house to its cooling limit.

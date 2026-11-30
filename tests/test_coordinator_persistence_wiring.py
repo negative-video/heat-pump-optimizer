@@ -55,8 +55,6 @@ REQUIRED_STATE_KEYS = [
     # No "thermal_estimator": audit item 8 removed the EKF. Its state was
     # nine parameters identified from one observation, so persisting it
     # carried a random walk across restarts rather than knowledge.
-    "baseline_capture",
-    "counterfactual",
     "performance_profiler",
     "aux_heat_learner",
 ]
@@ -197,6 +195,4 @@ class TestDataBuilderExposesMeasuredSavings:
             "coordinator data dict no longer spreads measured savings; the "
             "Measured Savings sensors will read as unavailable"
         )
-        assert "modeled_attribution" in src, (
-            "modeled attribution missing from the data dict"
-        )
+        assert "_twin_sensor_data()" in src, "the twin's figures are missing from the data dict"

@@ -18,11 +18,9 @@ from .adapters.occupancy import OccupancyMode
 from .const import DEFAULT_HISTORY_BOOTSTRAP_DAYS
 from .coordinator_twin import twin_location
 from .dashboard_archive import DashboardArchive
-from .engine.counterfactual_simulator import CounterfactualSimulator
 from .engine.indoor_signal import IndoorSignal
 from .learning.ab_trial import ABTrial
 from .learning.aux_heat_learner import AuxHeatLearner
-from .learning.baseline_capture import BaselineCapture
 from .learning.energy_baseline import EnergyBaseline
 from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
@@ -42,7 +40,7 @@ class PersistenceMixin:
 
     Concrete class is expected to provide: hass, _store, strategic, occupancy,
     model_tracker, solar_adjuster, override_tracker, savings_tracker,
-    baseline_capture, counterfactual, profiler, aux_heat_learner, sensor_hub, climate_entity_id,
+    profiler, aux_heat_learner, sensor_hub, climate_entity_id,
     _weather_entity_ids, _power_default_watts, _phase, _active,
     _history_bootstrap_completed, _bootstrap_retry_count,
     _bootstrap_retry_unsub, _history_bootstrap_result.
@@ -91,8 +89,6 @@ class PersistenceMixin:
             "twin_ledger": self.twin_ledger.to_dict(),
             "ab_trial": self.ab_trial.to_dict(),
             "ab_trial_paused": self._ab_trial_paused,
-            "baseline_capture": self.baseline_capture.to_dict(),
-            "counterfactual": self.counterfactual.to_dict(),
             "performance_profiler": self.profiler.to_dict(),
             "aux_heat_learner": self.aux_heat_learner.to_dict(),
             "_history_bootstrap_completed": self._history_bootstrap_completed,
@@ -154,8 +150,7 @@ class PersistenceMixin:
         if "savings_tracker" in stored:
             try:
                 self.savings_tracker = SavingsTracker.from_dict(stored["savings_tracker"])
-                totals = self.savings_tracker.cumulative_totals()
-                _LOGGER.debug("Restored savings tracker (%.1f kWh saved cumulative)", totals["kwh_saved"])
+                _LOGGER.debug("Restored energy accounting (%.1f kWh in total)", self.savings_tracker.total_kwh)
             except (KeyError, ValueError, TypeError, AttributeError):
                 _LOGGER.warning("Failed to restore savings tracker — using fresh state", exc_info=True)
         if "energy_baseline" in stored:
@@ -206,29 +201,6 @@ class PersistenceMixin:
             _LOGGER.warning("Failed to restore forecast-error history", exc_info=True)
         # Re-link after any of the three objects above may have been replaced
         self._link_energy_baseline()
-        if "baseline_capture" in stored:
-            try:
-                self.baseline_capture = BaselineCapture.from_dict(stored["baseline_capture"])
-                _LOGGER.debug(
-                    "Restored baseline capture (%d days, confidence=%.0f%%)",
-                    self.baseline_capture.sample_days,
-                    self.baseline_capture.confidence * 100,
-                )
-            except (KeyError, ValueError, TypeError, AttributeError):
-                _LOGGER.warning("Failed to restore baseline capture — using fresh state", exc_info=True)
-        if "counterfactual" in stored:
-            try:
-                self.counterfactual = CounterfactualSimulator.from_dict(stored["counterfactual"])
-                # The restored object carries whatever capacity and deadband
-                # were stored, which for older state is the 30,000 BTU/hr
-                # default. Configuration is the authority on both.
-                self._reapply_counterfactual_config()
-                _LOGGER.debug(
-                    "Restored counterfactual simulator (virtual_temp=%.1f°F)",
-                    self.counterfactual.virtual_indoor_temp,
-                )
-            except (KeyError, ValueError, TypeError, AttributeError):
-                _LOGGER.warning("Failed to restore counterfactual simulator — using fresh state", exc_info=True)
         if "performance_profiler" in stored:
             try:
                 self.profiler = PerformanceProfiler.from_dict(stored["performance_profiler"])
@@ -253,18 +225,6 @@ class PersistenceMixin:
                 )
             except (KeyError, ValueError, TypeError, AttributeError):
                 _LOGGER.warning("Failed to restore aux heat learner — using fresh state", exc_info=True)
-
-    def _reapply_counterfactual_config(self) -> None:
-        """Push configured capacity and deadband onto the digital twin."""
-        tonnage = getattr(self, "_hvac_tonnage", None)
-        if tonnage:
-            self.counterfactual.set_rated_capacity(
-                q_cool=tonnage * 12000.0,
-                q_heat=tonnage * 12000.0 * 1.1,
-            )
-        deadband = getattr(self, "_thermostat_deadband", None)
-        if deadband is not None and hasattr(self.counterfactual, "_deadband"):
-            self.counterfactual._deadband = deadband
 
     def _restore_tactical_history(self, raw: list | None) -> None:
         """Reload recent forecast errors, dropping anything older than a day."""
@@ -342,7 +302,6 @@ class PersistenceMixin:
             weather_entity_ids=self._weather_entity_ids,
             wind_speed_entity=getattr(self.sensor_hub, "_wind_speed_entity", None),
             humidity_entities=self.sensor_hub._outdoor_humidity_entities,
-            baseline_capture=self.baseline_capture,
             profiler=self.profiler,
             max_days=DEFAULT_HISTORY_BOOTSTRAP_DAYS,
             indoor_temp_entities=list(self.sensor_hub._indoor_temp_entities),
@@ -362,19 +321,11 @@ class PersistenceMixin:
             self.profiler._previous_timestamp = None
 
             _LOGGER.info(
-                "History bootstrap complete: profiler confidence %.0f%%, baseline %s (%d obs), profiler %d obs",
+                "History bootstrap complete: profiler confidence %.0f%%, %d observations",
                 result.final_confidence * 100,
-                "ready" if self.baseline_capture.is_ready else "not ready",
-                result.baseline_observations,
                 result.profiler_observations,
             )
-
-            if self.baseline_capture.is_ready:
-                self._history_bootstrap_completed = True
-            else:
-                # Profiler benefited but baseline needs more days — schedule retry
-                self._bootstrap_retry_count += 1
-                self._schedule_bootstrap_retry()
+            self._history_bootstrap_completed = True
 
             # Persist immediately (includes bootstrap flag + retry count)
             await self._persist_state()

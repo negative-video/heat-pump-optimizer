@@ -829,7 +829,15 @@ class TwinLedger:
                 else None
             )
             rec = self._simulate(
-                d, link, base_model, watts, ref_heat, ref_cool, aux_threshold, None, ("replay", "reference", "warmer", "setback")
+                d,
+                link,
+                base_model,
+                watts,
+                ref_heat,
+                ref_cool,
+                aux_threshold,
+                None,
+                ("replay", "reference", "warmer", "setback"),
             )
             rec["metered"] = {}
             self.records[d.date] = rec

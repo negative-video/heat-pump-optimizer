@@ -77,6 +77,37 @@ def _fill_forward_fresh(series: list[tuple[datetime, Any]], grid: list[datetime]
     return out
 
 
+def meter_check(effect: dict | None, measured: dict | None, trial: dict | None) -> dict[str, Any]:
+    """Whether the meter agrees with the twin about what the optimizer saved.
+
+    ``effect`` is the twin's 30-day optimizer effect (kWh over the window,
+    with its noise band as a fraction); ``measured`` the weather-normalized
+    regression's verdict on the same kind of days. They agree when they are
+    closer than the two uncertainties added. ``trial`` is the A/B trial,
+    the strongest check there is when one has been run.
+    """
+    twin_kwh = (effect or {}).get("kwh")
+    measured_kwh = (measured or {}).get("saved_kwh")
+    agrees = None
+    if twin_kwh is not None and measured_kwh is not None:
+        allowance = abs(twin_kwh) * float((effect or {}).get("band") or 0.0)
+        allowance += float((measured or {}).get("uncertainty_kwh") or 0.0)
+        agrees = abs(twin_kwh - measured_kwh) <= max(allowance, 1.0)
+    return {
+        "twin_kwh": twin_kwh,
+        "twin_days": (effect or {}).get("days"),
+        "twin_arm": (effect or {}).get("key"),
+        "measured_kwh": None if measured_kwh is None else round(measured_kwh, 1),
+        "measured_pct": None if not measured or measured.get("saved_pct") is None else round(measured["saved_pct"], 1),
+        "measured_days": (measured or {}).get("days", 0),
+        "measured_uncertainty_kwh": None
+        if not measured or measured.get("uncertainty_kwh") is None
+        else round(measured["uncertainty_kwh"], 1),
+        "agrees": agrees,
+        "ab_trial": trial,
+    }
+
+
 def replay_history(
     archive: DashboardArchive,
     grid: list[datetime],
@@ -198,6 +229,15 @@ class DashboardMixin:
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
             _LOGGER.warning("Twin payload failed", exc_info=True)
             payload["twin"] = None
+        try:
+            payload["meter_check"] = meter_check(
+                (payload.get("twin") or {}).get("effect"),
+                self.savings_tracker.measured_savings_window(days=30),
+                self.ab_trial.result(),
+            )
+        except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
+            _LOGGER.debug("Meter check failed", exc_info=True)
+            payload["meter_check"] = None
         payload["generated"] = local_now.strftime("%Y-%m-%dT%H:%M")
         return payload
 

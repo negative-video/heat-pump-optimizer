@@ -1,7 +1,6 @@
 """Tests for enhanced data type fields.
 
-Tests ForecastPoint.effective_outdoor_temp, HourlySavingsRecord new fields
-(solar_offset_kwh, grid_kwh), and DailySavingsReport aggregations.
+Tests ForecastPoint.effective_outdoor_temp.
 """
 
 import importlib
@@ -55,8 +54,6 @@ dt_mod = _load(
 sys.modules["custom_components.heatpump_optimizer.engine"].data_types = dt_mod
 
 ForecastPoint = dt_mod.ForecastPoint
-HourlySavingsRecord = dt_mod.HourlySavingsRecord
-DailySavingsReport = dt_mod.DailySavingsReport
 
 
 # ── Tests ──────────────────────────────────────────────────────────
@@ -144,113 +141,3 @@ class TestEffectiveOutdoorTemp:
 
         # Should be approximately 21F
         assert 20.0 < eff < 25.0, f"Wind chill at 30F/10mph should be ~21F, got {eff:.1f}"
-
-
-class TestHourlySavingsRecord:
-    """Test HourlySavingsRecord new fields."""
-
-    def test_solar_offset_kwh_field(self):
-        """solar_offset_kwh should exist and default to 0.0."""
-        record = HourlySavingsRecord(
-            hour=datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc),
-            mode="cool",
-            baseline_runtime_minutes=30.0,
-            actual_runtime_minutes=20.0,
-        )
-        assert record.solar_offset_kwh == 0.0
-
-        # Can be set to a value
-        record.solar_offset_kwh = 1.5
-        assert record.solar_offset_kwh == 1.5
-
-    def test_grid_kwh_field(self):
-        """grid_kwh should exist and default to None."""
-        record = HourlySavingsRecord(
-            hour=datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc),
-            mode="cool",
-            baseline_runtime_minutes=30.0,
-            actual_runtime_minutes=20.0,
-        )
-        assert record.grid_kwh is None
-
-        # Can be set
-        record.grid_kwh = 0.8
-        assert record.grid_kwh == 0.8
-
-    def test_solar_offset_with_grid_kwh(self):
-        """When both are set, grid_kwh = actual_kwh - solar_offset_kwh."""
-        record = HourlySavingsRecord(
-            hour=datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc),
-            mode="cool",
-            baseline_runtime_minutes=30.0,
-            actual_runtime_minutes=20.0,
-            actual_kwh=2.0,
-            solar_offset_kwh=0.5,
-            grid_kwh=1.5,
-        )
-        assert record.actual_kwh == 2.0
-        assert record.solar_offset_kwh == 0.5
-        assert record.grid_kwh == 1.5
-
-
-class TestDailySavingsReport:
-    """Test DailySavingsReport aggregation properties."""
-
-    def _make_hours(self) -> list[HourlySavingsRecord]:
-        """Create sample hourly records for testing."""
-        records = []
-        for h in range(3):
-            records.append(HourlySavingsRecord(
-                hour=datetime(2026, 7, 15, h + 10, 0, tzinfo=timezone.utc),
-                mode="cool",
-                baseline_runtime_minutes=40.0,
-                actual_runtime_minutes=25.0,
-                baseline_kwh=2.0,
-                actual_kwh=1.2,
-                saved_kwh=0.8,
-                saved_cost=0.10 if h < 2 else None,  # one None entry
-            ))
-        return records
-
-    def test_total_saved_kwh(self):
-        """total_saved_kwh should sum saved_kwh across all hours."""
-        hours = self._make_hours()
-        report = DailySavingsReport(date="2026-07-15", hours=hours)
-
-        assert abs(report.total_saved_kwh - 2.4) < 0.01  # 0.8 * 3
-
-    def test_total_saved_cost_with_none_entries(self):
-        """total_saved_cost should skip None entries and sum the rest."""
-        hours = self._make_hours()
-        report = DailySavingsReport(date="2026-07-15", hours=hours)
-
-        # Two records have saved_cost=0.10, one has None
-        expected = 0.20
-        assert report.total_saved_cost is not None
-        assert abs(report.total_saved_cost - expected) < 0.01
-
-    def test_total_saved_cost_all_none(self):
-        """total_saved_cost should return None when all entries are None."""
-        hours = []
-        for h in range(3):
-            hours.append(HourlySavingsRecord(
-                hour=datetime(2026, 7, 15, h + 10, 0, tzinfo=timezone.utc),
-                mode="cool",
-                baseline_runtime_minutes=40.0,
-                actual_runtime_minutes=25.0,
-                saved_cost=None,
-            ))
-        report = DailySavingsReport(date="2026-07-15", hours=hours)
-        assert report.total_saved_cost is None
-
-    def test_empty_hours(self):
-        """Report with no hours should return zero for kwh totals."""
-        report = DailySavingsReport(date="2026-07-15", hours=[])
-        assert report.total_saved_kwh == 0.0
-        assert report.total_baseline_kwh == 0.0
-        assert report.total_actual_kwh == 0.0
-        assert report.total_saved_cost is None
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

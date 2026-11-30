@@ -162,7 +162,6 @@ from .engine.comfort import (
     calculate_apparent_temperature,
     derive_effective_comfort_band,
 )
-from .engine.counterfactual_simulator import CounterfactualSimulator
 from .engine.data_types import (
     ForecastPoint,
     OccupancyForecastPoint,
@@ -189,7 +188,6 @@ from .learning.ab_trial import (
     ABTrial,
 )
 from .learning.aux_heat_learner import AuxHeatLearner
-from .learning.baseline_capture import BaselineCapture
 from .learning.energy_baseline import EnergyBaseline
 from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
@@ -197,10 +195,7 @@ from .learning.performance_profiler import PerformanceProfiler
 from .learning.solar_adjuster import SolarAdjuster
 from .learning.thermal_profile import derive_thermal_profile, thermal_mass_for
 from .learning.twin_ledger import TwinLedger
-from .savings_tracker import (
-    TIER_LEARNING,
-    SavingsTracker,
-)
+from .savings_tracker import SavingsTracker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -550,10 +545,8 @@ class HeatPumpOptimizerCoordinator(
         )
         self.override_tracker = OverrideTracker()
 
-        # Savings tracking
+        # HVAC energy and the meter check (the twin is the savings story)
         self.savings_tracker = SavingsTracker()
-        self.baseline_capture = BaselineCapture()
-        self.counterfactual = CounterfactualSimulator(deadband=self._thermostat_deadband)
 
         # H, the house temperature every model learns from, and b, the
         # thermostat's offset from it (engine/indoor_signal.py).
@@ -577,13 +570,6 @@ class HeatPumpOptimizerCoordinator(
         self.twin_ledger = TwinLedger(_twin_tz, _twin_lat or 0.0, _twin_lon or 0.0)
         self._twin_summary_cache = None
 
-        # Set rated HVAC capacity from user's tonnage config
-        if self._hvac_tonnage:
-            self.counterfactual.set_rated_capacity(
-                q_cool=self._hvac_tonnage * 12000.0,
-                q_heat=self._hvac_tonnage * 12000.0 * 1.1,
-            )
-
         # Coordinator state
         self._phase: str = PHASE_IDLE
         self._active: bool = True
@@ -599,7 +585,6 @@ class HeatPumpOptimizerCoordinator(
         self._last_good_thermo_state: Any = None
         self._confidence_threshold_reached: bool = False
         self._last_model_alert: bool = False
-        self._last_accuracy_tier: str = TIER_LEARNING
         self._baseline_complete_fired: bool = False
         self._last_profiler_status: str = "pending"
         self._history_bootstrap_completed: bool = False
@@ -1002,7 +987,7 @@ class HeatPumpOptimizerCoordinator(
                 },
             )
 
-        # ── Shared sensor reads (used by savings, counterfactual, profiler) ──
+        # ── Shared sensor reads (used by energy accounting, the twin, the profiler) ──
 
         hvac_running = self._is_hvac_running(thermo_state)
 
@@ -1017,10 +1002,7 @@ class HeatPumpOptimizerCoordinator(
             aux_heat_active=aux_heat_active,
         )
         self._power_is_measured = power_measured
-        co2_intensity = self.sensor_hub.read_co2_intensity()
-        elec_rate = self.sensor_hub.read_electricity_rate()
         solar_reading = self.sensor_hub.read_solar_production()
-        grid_import_reading = self.sensor_hub.read_grid_import()
         outdoor_reading = self.sensor_hub.read_outdoor_temp(self.strategic.forecast_snapshot)
         outdoor_temp = outdoor_reading.value if outdoor_reading else None
 
@@ -1086,106 +1068,19 @@ class HeatPumpOptimizerCoordinator(
                 # No power sensor — use declared strip capacity as a fixed prior
                 self._cached_aux_resistive_btu = self._aux_heat_kw * 3412.0  # kW → BTU/hr
 
-        # The digital twin steps before the ledger records. The ledger closes
-        # an hour by asking the twin for that hour's result; in the other
-        # order the twin had not closed it yet, the lookup came back empty on
-        # every hour, and the ratio fallback always applied.
-
-        # ── Counterfactual simulation step ─────────────────────────
-        # The counterfactual models a dual-setpoint (heat_cool) thermostat
-        # running at the user's configured comfort midpoints, adjusted by
-        # current occupancy.  No 7-day baseline capture needed.
+        # ── HVAC energy (the meter, and the meter check's day records) ──
 
         try:
-            if outdoor_temp is not None:
-                # Construct baseline setpoints from user's comfort config
-                effective_mode = self.occupancy.get_effective_mode(self._occupancy_timeline or None)
-                adj_cool = OccupancyAdapter.adjust_comfort_for_mode(
-                    self.comfort_cool,
-                    "cool",
-                    effective_mode,
-                    away_delta=self._away_comfort_delta,
-                    safety_limits=self.safety_limits,
-                )
-                adj_heat = OccupancyAdapter.adjust_comfort_for_mode(
-                    self.comfort_heat,
-                    "heat",
-                    effective_mode,
-                    away_delta=self._away_comfort_delta,
-                    safety_limits=self.safety_limits,
-                )
-                # Baseline setpoints: midpoints of the occupancy-adjusted comfort ranges
-                baseline_sp_low = (adj_heat[0] + adj_heat[1]) / 2
-                baseline_sp_high = (adj_cool[0] + adj_cool[1]) / 2
-
-                cloud_cover = None
-                sun_elevation = None
-                if new_forecast:
-                    cloud_cover = new_forecast[0].cloud_cover
-                    sun_elevation = new_forecast[0].sun_elevation
-
-                # Use profiler model for counterfactual physics
-                active_model = self._get_active_model()
-
-                self.counterfactual.step(
-                    now=now,
-                    outdoor_temp=outdoor_temp,
-                    setpoint_low=baseline_sp_low,
-                    setpoint_high=baseline_sp_high,
-                    model=active_model,
-                    dt_minutes=DEFAULT_UPDATE_INTERVAL_MINUTES,
-                    cloud_cover=cloud_cover,
-                    sun_elevation=sun_elevation,
-                    carbon_intensity=co2_intensity,
-                    electricity_rate=elec_rate,
-                    real_indoor_temp=thermo_state.indoor_temp,
-                    aux_threshold_f=(self.aux_heat_learner.threshold_f if self.aux_heat_learner.is_learned else None),
-                )
-        except (ValueError, TypeError, ZeroDivisionError, KeyError):
-            _LOGGER.warning("Counterfactual simulation failed", exc_info=True)
-
-        # ── Savings tracking ──────────────────────────────────────────
-
-        try:
-            actual_cop = None
-            if outdoor_temp is not None:
-                mode = self.strategic.mode or "off"
-                actual_cop = self.counterfactual._cop_at_outdoor_temp(outdoor_temp, mode)
-
             self.savings_tracker.record_interval(
-                now=now,
-                hvac_running=hvac_running,
-                interval_minutes=DEFAULT_UPDATE_INTERVAL_MINUTES,
-                power_watts=power_watts,
-                carbon_intensity=co2_intensity,
-                electricity_rate=elec_rate,
-                mode=self.strategic.mode or "off",
-                solar_production_watts=solar_reading.value if solar_reading else None,
-                grid_import_watts=grid_import_reading.value if grid_import_reading else None,
-                actual_cop=actual_cop,
+                dt_util.as_local(now),
+                DEFAULT_UPDATE_INTERVAL_MINUTES,
+                power_watts,
                 aux_heat_active=aux_heat_active,
                 hp_baseline_watts=self.aux_heat_learner.learned_hp_watts,
                 power_measured=power_measured,
-                controlling=self.optimizer_is_controlling,
             )
         except (ValueError, TypeError, ZeroDivisionError, KeyError):
-            _LOGGER.warning("Savings tracking failed", exc_info=True)
-
-        # ── Baseline capture (during learning phase) ───────────────
-
-        try:
-            effective_sp = thermo_state.effective_setpoint
-            if not self.baseline_capture.is_ready and effective_sp is not None:
-                self.baseline_capture.record_observation(
-                    now=dt_util.as_local(now),
-                    setpoint=effective_sp,
-                    mode=self.strategic.mode or "off",
-                )
-                if self.baseline_capture.is_ready and self.baseline_capture.template is None:
-                    self.baseline_capture.build_template()
-                    _LOGGER.info("Baseline schedule captured after %d days", self.baseline_capture.sample_days)
-        except (ValueError, TypeError, KeyError):
-            _LOGGER.warning("Baseline capture failed", exc_info=True)
+            _LOGGER.warning("Energy accounting failed", exc_info=True)
 
         # ── Performance profiler feed ─────────────────────────────
         # The profiler handles hvac_mode="off" internally (sets _previous_*
@@ -1239,12 +1134,12 @@ class HeatPumpOptimizerCoordinator(
             self._last_profiler_status = "error"
             _LOGGER.error("Profiler observation failed", exc_info=True)
 
-        # ── Update accuracy tier ───────────────────────────────────
+        # ── The twin's usual-schedule milestone ─────────────────────
 
         try:
-            self._update_accuracy_tier()
+            self._check_baseline_complete()
         except (ValueError, TypeError, KeyError, AttributeError):
-            _LOGGER.warning("Accuracy tier update failed", exc_info=True)
+            _LOGGER.warning("Baseline milestone check failed", exc_info=True)
 
         # ── Model progress check (repair issue) ──────────────────
 
@@ -1809,14 +1704,6 @@ class HeatPumpOptimizerCoordinator(
                 schedule.optimized_runtime_minutes,
                 schedule.savings_pct,
             )
-            # Update savings tracker with new baseline ratio — only when
-            # the optimizer is actually controlling the thermostat, otherwise
-            # the ratio produces phantom savings during baseline capture.
-            if self.optimizer_is_controlling:
-                self.savings_tracker.set_baseline_ratio(
-                    schedule.baseline_runtime_minutes,
-                    schedule.optimized_runtime_minutes,
-                )
             self._fire_event(
                 EVENT_OPTIMIZATION_COMPLETE,
                 {
@@ -2062,9 +1949,9 @@ class HeatPumpOptimizerCoordinator(
     async def async_reset_model(self) -> None:
         """Reset the learned thermal model and profiler to a fresh state (service call).
 
-        Clears the performance profiler, model tracker, solar adjuster,
-        baseline capture, and counterfactual simulator. Re-runs history
-        bootstrap afterward so the fresh model starts learning immediately.
+        Clears the performance profiler, model tracker and solar adjuster.
+        Re-runs history bootstrap afterward so the fresh model starts learning
+        immediately.
 
         The metered energy baseline is deliberately NOT cleared: it is
         measured history rather than a learned model, and discarding it is
@@ -2094,11 +1981,6 @@ class HeatPumpOptimizerCoordinator(
         self.model_tracker = ModelTracker()
         self.solar_adjuster = SolarAdjuster(latitude=self._get_latitude())
 
-        # Reset baseline capture and counterfactual
-        self.baseline_capture = BaselineCapture()
-        self.counterfactual = CounterfactualSimulator(deadband=self._thermostat_deadband)
-        self._set_counterfactual_capacity()
-
         # The weather-normalized energy baseline is deliberately NOT reset:
         # it is metered history, not a learned thermal model, and throwing it
         # away would be the one thing that makes savings unauditable again.
@@ -2107,7 +1989,6 @@ class HeatPumpOptimizerCoordinator(
         # Reset learning flags
         self._confidence_threshold_reached = False
         self._last_model_alert = False
-        self._last_accuracy_tier = TIER_LEARNING
         self._baseline_complete_fired = False
         self._last_profiler_status = "pending"
 
@@ -2173,15 +2054,7 @@ class HeatPumpOptimizerCoordinator(
             return
         self.sensor_hub.set_thermostat_temp_entities(own)
         if own:
-            _LOGGER.info("Indoor sensors on the thermostat's own device, counted once with it: %s", sorted(own))
-
-    def _set_counterfactual_capacity(self) -> None:
-        """Set rated HVAC capacity on the counterfactual from tonnage config."""
-        if self._hvac_tonnage:
-            self.counterfactual.set_rated_capacity(
-                q_cool=self._hvac_tonnage * 12000.0,
-                q_heat=self._hvac_tonnage * 12000.0 * 1.1,
-            )
+            _LOGGER.info("Indoor sensors on the thermostat's own device, set aside while the fan runs: %s", sorted(own))
 
     async def async_force_reoptimize(self) -> None:
         """Force immediate re-optimization (service call)."""

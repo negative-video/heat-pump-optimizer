@@ -333,7 +333,10 @@ def weighted_mean(values: list[float | None], weights: list[float]) -> float | N
     total = sum(weights)
     if total <= 0:
         return fill
-    return sum((values[h] if h < len(values) and values[h] is not None else fill) * w for h, w in enumerate(weights)) / total
+    return (
+        sum((values[h] if h < len(values) and values[h] is not None else fill) * w for h, w in enumerate(weights))
+        / total
+    )
 
 
 def resolve_watts(

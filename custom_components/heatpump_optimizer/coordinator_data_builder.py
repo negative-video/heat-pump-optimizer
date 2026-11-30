@@ -6,7 +6,7 @@ class focused on orchestration.
 
 The mixin relies on the concrete coordinator providing: hass, strategic,
 estimator, tactical, model_tracker, override_tracker, savings_tracker,
-profiler, baseline_capture, counterfactual, aux_heat_learner, watchdog,
+profiler, aux_heat_learner, watchdog,
 calendar_occupancy, occupancy, appliance_manager, sensor_hub, thermostat,
 _profile_adapter, _precondition_plan, _phase, _active, _monitor_only,
 _departure_detected, _occupancy_timeline, _last_good_forecast,
@@ -26,10 +26,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from homeassistant.util import dt as dt_util
-
 from .const import PHASE_PRECONDITIONING
-from .savings_tracker import TIER_LEARNING, TIER_PROJECTED
 
 
 def _thermal_keys(profile) -> dict[str, Any]:
@@ -149,9 +146,8 @@ class DataBuilderMixin:
         # Override stats
         override_stats = self.override_tracker.get_stats()
 
-        # Savings
-        today_savings = self.savings_tracker.today_report(tz=dt_util.DEFAULT_TIME_ZONE)
-        cumulative = self.savings_tracker.cumulative_totals()
+        # HVAC energy today (the meter)
+        energy_today = self.savings_tracker.today()
 
         # Effective HVAC capacity at current outdoor temp
         _outdoor_info = self.sensor_hub.get_outdoor_temp_info(self.strategic.forecast_snapshot)
@@ -182,16 +178,15 @@ class DataBuilderMixin:
             "override_detected": self.watchdog.is_override_active,
             "baseline_only_mode": not self._baseline_ready_for_control,
             "activation_tier": self._activation_tier,
-            "baseline_ready": self.baseline_capture.is_ready,
+            # The twin knows the household's usual schedule to measure against.
+            "baseline_ready": bool(getattr(self.twin_ledger, "typical", None)),
             "sensor_stale": self._is_sensor_stale(),
             "aux_heat_active": self._is_aux_heat_running(thermo_state),
             # Schedule
             "target_setpoint": current_entry.target_temp if current_entry else None,
             "next_action": self._describe_next_action(next_entry),
             "schedule_entries": len(schedule.entries) if schedule else 0,
-            "savings_pct": (
-                schedule.savings_pct if schedule and self.savings_tracker.accuracy_tier != TIER_LEARNING else None
-            ),
+            "savings_pct": schedule.savings_pct if schedule else None,
             "baseline_runtime": schedule.baseline_runtime_minutes if schedule else None,
             "optimized_runtime": schedule.optimized_runtime_minutes if schedule else None,
             # Which candidate the planner shipped ("flat" on a normal day) and
@@ -241,10 +236,6 @@ class DataBuilderMixin:
             "history_bootstrap_completed": self._history_bootstrap_completed,
             "history_bootstrap_result": self._history_bootstrap_result,
             "bootstrap_retry_count": self._bootstrap_retry_count,
-            # Lifetime ledger reset marker (drives last_reset on the totals)
-            "savings_ledger_reset_at": (
-                self.savings_tracker.ledger_reset_at.isoformat() if self.savings_tracker.ledger_reset_at else None
-            ),
             # What the planner decided about upcoming mornings
             "morning_recovery": self.strategic.recovery_plan,
             "house_thermal_load_btu": self._compute_net_passive_load(),
@@ -270,115 +261,16 @@ class DataBuilderMixin:
                 "thermostat_temperature": _round1(getattr(self, "_thermostat_indoor_temp", None)),
                 "thermostat_offset": _round2(self._thermostat_offset_sample()),
             },
-            # Savings tracking — suppress unreliable values during learning
-            # (tracker still records internally so data is ready when tier upgrades)
-            "savings_kwh_today": (
-                today_savings.total_saved_kwh if self.savings_tracker.accuracy_tier != TIER_LEARNING else None
-            ),
-            "savings_cost_today": (
-                today_savings.total_saved_cost if self.savings_tracker.accuracy_tier != TIER_LEARNING else None
-            ),
-            "savings_co2_today_grams": (
-                today_savings.total_saved_co2_grams if self.savings_tracker.accuracy_tier != TIER_LEARNING else None
-            ),
-            # ── Headline: measured vs weather-normalized baseline ──
-            # Metered kWh against a degree-day regression of the user's own
-            # optimizer-off days. No thermal model on either side.
+            # The savings story is the twin's (learning/twin_ledger.py); the
+            # regression of optimizer-off days is the meter check on it.
             **self._measured_savings_data(),
             **self._twin_sensor_data(),
-            "baseline_kwh_today": today_savings.total_baseline_kwh,
-            "actual_kwh_today": today_savings.total_actual_kwh,
-            "actual_kwh_cumulative": cumulative["kwh_actual"],
-            "worst_case_kwh_today": today_savings.total_worst_case_kwh,
-            "savings_kwh_cumulative": (
-                cumulative["kwh_saved"]
-                if self.savings_tracker.accuracy_tier not in (TIER_LEARNING, TIER_PROJECTED)
-                else 0.0
-                if self.savings_tracker.accuracy_tier == TIER_PROJECTED
-                else None
-            ),
-            "savings_cost_cumulative": (
-                cumulative["cost_saved"]
-                if self.savings_tracker.accuracy_tier not in (TIER_LEARNING, TIER_PROJECTED)
-                else 0.0
-                if self.savings_tracker.accuracy_tier == TIER_PROJECTED
-                else None
-            ),
-            "savings_co2_cumulative_grams": (
-                cumulative["co2_saved_grams"]
-                if self.savings_tracker.accuracy_tier not in (TIER_LEARNING, TIER_PROJECTED)
-                else 0.0
-                if self.savings_tracker.accuracy_tier == TIER_PROJECTED
-                else None
-            ),
-            # Counterfactual digital twin — modeled attribution only.
-            # These explain where the optimizer thinks a difference came from.
-            # They are NOT evidence that it happened: the shadow house runs on
-            # the same thermal model as the optimizer being graded.
-            "modeled_attribution": self.savings_tracker.modeled_attribution(today_savings),
-            "runtime_savings_kwh_today": (
-                today_savings.total_runtime_savings_kwh if self.savings_tracker.accuracy_tier != TIER_LEARNING else None
-            ),
-            "cop_savings_kwh_today": (
-                today_savings.total_cop_savings_kwh if self.savings_tracker.accuracy_tier != TIER_LEARNING else None
-            ),
-            "rate_arbitrage_savings_today": (
-                today_savings.total_rate_arbitrage_savings
-                if self.savings_tracker.accuracy_tier != TIER_LEARNING
-                else None
-            ),
-            "carbon_shift_savings_today": (
-                today_savings.total_saved_co2_grams
-                - sum(h.saved_co2_grams or 0 for h in today_savings.hours if h.runtime_savings_kwh > 0)
-                if today_savings.total_saved_co2_grams and self.savings_tracker.accuracy_tier != TIER_LEARNING
-                else None
-            ),
-            # COP comparison
-            "baseline_avg_cop": (
-                today_savings.avg_baseline_cop if self.savings_tracker.accuracy_tier != TIER_LEARNING else None
-            ),
-            "optimized_avg_cop": today_savings.avg_actual_cop,
-            "cop_improvement_pct": (
-                round(
-                    (today_savings.avg_actual_cop - today_savings.avg_baseline_cop)
-                    / today_savings.avg_baseline_cop
-                    * 100,
-                    1,
-                )
-                if today_savings.avg_actual_cop
-                and today_savings.avg_baseline_cop
-                and today_savings.avg_baseline_cop > 0
-                and self.savings_tracker.accuracy_tier != TIER_LEARNING
-                else None
-            ),
-            # Comfort comparison
-            "comfort_hours_gained": (
-                today_savings.comfort_hours_gained if self.savings_tracker.accuracy_tier != TIER_LEARNING else None
-            ),
-            "baseline_comfort_violations": (
-                today_savings.baseline_comfort_violations
-                if self.savings_tracker.accuracy_tier != TIER_LEARNING
-                else None
-            ),
-            "baseline_avg_indoor_temp": (
-                round(
-                    sum(h.baseline_indoor_temp for h in today_savings.hours if h.baseline_indoor_temp is not None)
-                    / max(1, sum(1 for h in today_savings.hours if h.baseline_indoor_temp is not None)),
-                    1,
-                )
-                if any(h.baseline_indoor_temp is not None for h in today_savings.hours)
-                and self.savings_tracker.accuracy_tier != TIER_LEARNING
-                else None
-            ),
-            # Baseline confidence and accuracy tier
-            "baseline_confidence": round(self.baseline_capture.confidence * 100, 0),
-            "baseline_sample_days": self.baseline_capture.sample_days,
-            "baseline_capture_method": (
-                self.baseline_capture.template.capture_method if self.baseline_capture.template else None
-            ),
-            "baseline_days_remaining": self.baseline_capture.days_remaining,
-            "savings_accuracy_tier": self.savings_tracker.accuracy_tier,
-            "savings_is_projected": self.savings_tracker.accuracy_tier == TIER_PROJECTED,
+            # HVAC energy: today, and a lifetime meter that always counts
+            "actual_kwh_today": energy_today["kwh"],
+            "actual_kwh_cumulative": round(self.savings_tracker.total_kwh, 3),
+            "energy_source_today": energy_today["energy_source"],
+            "measured_savings_kwh_lifetime": self.savings_tracker.measured_total()["kwh"],
+            "measured_savings_days_lifetime": self.savings_tracker.measured_total()["days"],
             # Performance profiler
             "profiler_confidence": round(self.profiler.confidence() * 100, 0),
             # 0-1 form for entities that display a percentage themselves.
@@ -426,8 +318,7 @@ class DataBuilderMixin:
             "aux_heat_learned_hp_watts": (
                 round(self.aux_heat_learner.learned_hp_watts) if self.aux_heat_learner.hp_watts_learned else None
             ),
-            "aux_heat_kwh_today": today_savings.total_aux_heat_kwh,
-            "avoided_aux_heat_kwh_today": today_savings.total_avoided_aux_kwh,
+            "aux_heat_kwh_today": energy_today["aux_kwh"],
             # Profile control
             "profile_control": {
                 "enabled": self._profile_adapter is not None,

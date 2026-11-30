@@ -29,7 +29,6 @@ from .const import (
     DEFAULT_FORECAST_DEVIATION_THRESHOLD,
     DEFAULT_STALE_FORECAST_HOURS,
     DOMAIN,
-    EVENT_ACCURACY_TIER_CHANGED,
     EVENT_BASELINE_COMPLETE,
     EVENT_MODEL_ALERT,
     PHASE_COASTING,
@@ -39,20 +38,8 @@ from .const import (
 )
 from .engine.comfort import derive_effective_comfort_band
 from .engine.data_types import ScheduleEntry
-from .savings_tracker import (
-    TIER_CALIBRATED,
-    TIER_ESTIMATED,
-    TIER_LEARNING,
-    TIER_PROJECTED,
-    TIER_SIMULATED,
-)
 
 LEARNING_PERSIST_INTERVAL_HOURS = 1
-
-# "Calibrated" requires recent forecasts to have held up: at least three hours
-# of five-minute comparisons with a mean absolute error under this.
-ACCURACY_GATE_MIN_SAMPLES = 36
-ACCURACY_GATE_MAE_F = 2.0
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -250,71 +237,21 @@ class HelpersMixin:
         chart["balance_points"] = profile.get("balance_point", {})
         return chart
 
-    def _update_accuracy_tier(self) -> None:
-        """Update the savings accuracy tier based on baseline and model confidence."""
-        baseline_conf = self.baseline_capture.confidence
-        profiler_conf = self.profiler.confidence()
-        model_conf = profiler_conf
+    def _check_baseline_complete(self) -> None:
+        """Fire the baseline-complete event once the twin knows the household's usual schedule.
 
-        if baseline_conf >= 0.7 and model_conf >= 0.5 and not self._forecast_accuracy_poor():
-            tier = TIER_CALIBRATED
-        elif baseline_conf >= 0.3 and model_conf >= 0.3:
-            tier = TIER_SIMULATED
-        elif self.baseline_capture.is_ready:
-            tier = TIER_ESTIMATED
-        elif profiler_conf >= 0.5 or model_conf > 0:
-            tier = TIER_PROJECTED
-        else:
-            tier = TIER_LEARNING
-
-        # Fire events on tier changes and milestones
-        if tier != self._last_accuracy_tier:
-            self._fire_event(
-                EVENT_ACCURACY_TIER_CHANGED,
-                {
-                    "previous_tier": self._last_accuracy_tier,
-                    "new_tier": tier,
-                    "model_confidence": round(model_conf * 100, 1),
-                    "baseline_confidence": round(baseline_conf * 100, 1),
-                },
-            )
-            self._last_accuracy_tier = tier
-
-        if not self._baseline_complete_fired and self.baseline_capture.is_ready:
-            self._baseline_complete_fired = True
-            self._fire_event(
-                EVENT_BASELINE_COMPLETE,
-                {
-                    "sample_days": self.baseline_capture.sample_days,
-                },
-            )
-
-        self.savings_tracker.set_accuracy_tier(tier)
-
-        # Wire counterfactual simulator into savings tracker when ready
-        if tier in (TIER_SIMULATED, TIER_CALIBRATED):
-            self.savings_tracker.set_counterfactual(self.counterfactual)
-
-    def _forecast_accuracy_poor(self) -> bool:
-        """Whether recent indoor-temperature forecasts have been missing badly.
-
-        Confidence measures how much data the model has, not whether its
-        predictions come true. An install once reported 93% confidence and
-        "fully calibrated" on days its forecasts were off by 13-16 F. The
-        "calibrated" label now also requires the forecasts to have been
-        roughly right over the last six hours.
+        That schedule is what the optimizer's effect is measured against
+        (learning/twin_ledger.py), built from about a week of days it did not
+        control.
         """
-        try:
-            errors = self.tactical.get_recent_errors(minutes=360)
-        except (AttributeError, TypeError):
-            return False
-        if not isinstance(errors, list) or len(errors) < ACCURACY_GATE_MIN_SAMPLES:
-            return False
-        return sum(abs(e) for e in errors) / len(errors) > ACCURACY_GATE_MAE_F
+        typical = getattr(self.twin_ledger, "typical", None) or {}
+        if not self._baseline_complete_fired and typical:
+            self._baseline_complete_fired = True
+            self._fire_event(EVENT_BASELINE_COMPLETE, {"seasons": sorted(typical)})
 
     def _check_model_progress(self) -> None:
         """Create or clear a repair issue if the model seems stuck."""
-        days = self.baseline_capture.sample_days
+        days = len(self.twin_ledger.inputs)
         confidence = self.profiler.confidence(raw=True)
         if days >= 7 and confidence < 0.15:
             ir.async_create_issue(

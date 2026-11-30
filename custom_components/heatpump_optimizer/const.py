@@ -129,7 +129,6 @@ EVENT_MODEL_ALERT = f"{DOMAIN}_model_alert"
 EVENT_SAFE_MODE_ENTERED = f"{DOMAIN}_safe_mode_entered"
 EVENT_DISTURBED = f"{DOMAIN}_disturbed"
 EVENT_CONFIDENCE_REACHED = f"{DOMAIN}_confidence_reached"
-EVENT_ACCURACY_TIER_CHANGED = f"{DOMAIN}_accuracy_tier_changed"
 EVENT_BASELINE_COMPLETE = f"{DOMAIN}_baseline_complete"
 
 # Demand response

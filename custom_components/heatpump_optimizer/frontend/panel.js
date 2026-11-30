@@ -426,13 +426,13 @@ function renderSavingsCard(states, hass, isProjected = false) {
   const savingsKwh = findEntity(states, "savings_kwh_today");
   const savingsCost = findEntity(states, "savings_cost_today");
   const savingsCo2 = findEntity(states, "savings_co2_today");
-  const comfortHours = findEntity(states, "comfort_hours_gained");
+  const comfortHours = null /* removed */;
   const baselineKwh = findEntity(states, "baseline_kwh_today");
   const savingsPct = findEntity(states, "estimated_savings");
-  const runtimeSavings = findEntity(states, "runtime_savings_today");
-  const copSavings = findEntity(states, "cop_savings_today");
+  const runtimeSavings = null /* removed */;
+  const copSavings = null /* removed */;
   const rateSavings = findEntity(states, "rate_savings_today");
-  const carbonSavings = findEntity(states, "carbon_shift_savings_today");
+  const carbonSavings = null /* removed */;
   const baselineCop = findEntity(states, "baseline_avg_cop");
   const optimizedCop = findEntity(states, "optimized_avg_cop");
   const copImprovement = findEntity(states, "cop_improvement_pct");
@@ -440,7 +440,7 @@ function renderSavingsCard(states, hass, isProjected = false) {
   const cumulCost = findEntity(states, "savings_cost_cumulative");
   const cumulCo2 = findEntity(states, "savings_co2_cumulative");
   const auxHeatKwh = findEntity(states, "aux_heat_kwh_today");
-  const avoidedAuxKwh = findEntity(states, "avoided_aux_heat_kwh_today");
+  const avoidedAuxKwh = null /* removed */;
 
   const tierVal = tier?.state || "learning";
   const tierInfo = TIER_MAP[tierVal] || TIER_MAP["learning"];
@@ -537,7 +537,7 @@ function renderSavingsCard(states, hass, isProjected = false) {
 function renderHealthCard(states, hass) {
   const confidence = findEntity(states, "model_confidence");
   const progress = findEntity(states, "learning_progress");
-  const baselineConf = findEntity(states, "baseline_confidence");
+  const baselineConf = null /* removed */;
   const sourceHealth = findEntity(states, "source_health");
   const accuracy = findEntity(states, "model_accuracy");
   const learningActive = findBinary(states, "learning_active");
@@ -565,8 +565,8 @@ function renderHealthCard(states, hass) {
   }
 
   // Remaining diagnostics (baseline/comfort — thermal params moved to Building card)
-  const baselineTemp = findEntity(states, "baseline_avg_indoor_temp");
-  const baselineViols = findEntity(states, "baseline_comfort_violations");
+  const baselineTemp = null /* removed */;
+  const baselineViols = null /* removed */;
   const profiler = findEntity(states, "profiler_status") || findEntity(states, "profiler");
 
   let diagnosticsSection = "";
@@ -1419,7 +1419,7 @@ function renderLearningProgressCards(states) {
   const timeConstant = findEntity(states, "thermal_time_constant");
   const coolRate = findEntity(states, "effective_cooling_rate");
   const heatRate = findEntity(states, "effective_heating_rate");
-  const baselineConf = findEntity(states, "baseline_confidence");
+  const baselineConf = null /* removed */;
   const profilerStatus = findEntity(states, "profiler_status") || findEntity(states, "profiler");
 
   // ── Thermal Model card ──
@@ -1666,7 +1666,7 @@ function renderTemperatureProfile(states) {
 
 /** [H] Learning Milestones — onboarding progress checklist. */
 function renderLearningMilestones(states) {
-  const baselineConf = findEntity(states, "baseline_confidence");
+  const baselineConf = null /* removed */;
   const modelConf = findEntity(states, "model_confidence");
   const tier = findEntity(states, "savings_accuracy_tier");
 
@@ -1790,7 +1790,7 @@ function renderSnapshotCard(states, hass) {
 /** [W] Welcome Card -- shown only on fresh installations before any data arrives. */
 function renderWelcomeCard(states) {
   const modelConf = findEntity(states, "model_confidence");
-  const baselineConf = findEntity(states, "baseline_confidence");
+  const baselineConf = null /* removed */;
   const sampleDays = baselineConf?.attributes?.sample_days ?? 0;
   const confPct = hasValue(modelConf) ? Number(modelConf.state) : 0;
 

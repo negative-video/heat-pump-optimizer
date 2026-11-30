@@ -26,30 +26,6 @@ def _run_hour(tracker: SavingsTracker, start: datetime, watts: float) -> None:
         )
 
 
-class TestTodayReportLocalDay:
-    def test_evening_hours_count_toward_the_local_day(self):
-        tracker = SavingsTracker()
-        today = datetime.now(NY).replace(minute=0, second=0, microsecond=0)
-        # 20:00 Eastern is 01:00 UTC the next day
-        evening = today.replace(hour=20).astimezone(UTC)
-        yesterday_evening = (today.replace(hour=20) - timedelta(days=1)).astimezone(UTC)
-        _run_hour(tracker, yesterday_evening, 4500.0)
-        _run_hour(tracker, evening, 4500.0)
-        # Close the evening hour
-        tracker.record_interval(
-            now=evening + timedelta(hours=1),
-            hvac_running=False,
-            interval_minutes=5.0,
-            power_watts=0.0,
-            carbon_intensity=None,
-            electricity_rate=None,
-            mode="off",
-        )
-        report = tracker.today_report(tz=NY)
-        assert [r.hour.astimezone(NY).hour for r in report.hours] == [20]
-        assert report.total_actual_kwh == pytest.approx(4.5, abs=0.01)
-
-
 def _series(days: int, power: float | None):
     start = datetime(2026, 11, 17, tzinfo=UTC)
     grid = [start + timedelta(minutes=5 * i) for i in range(days * 288 + 1)]

@@ -23,7 +23,6 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 
 from ..const import DEFAULT_SENSOR_STALE_MINUTES
 from ..engine.indoor_signal import IndoorSignal
-from .baseline_capture import BaselineCapture
 from .performance_profiler import PerformanceProfiler
 
 _LOGGER = logging.getLogger(__name__)
@@ -77,7 +76,6 @@ class BootstrapResult:
 
     success: bool
     reason: str = ""
-    baseline_observations: int = 0
     profiler_observations: int = 0
     final_confidence: float = 0.0
     signal: IndoorSignal | None = None  # H and b as the replay found them
@@ -104,7 +102,6 @@ async def async_bootstrap_from_history(
     weather_entity_ids: list[str],
     wind_speed_entity: str | None,
     humidity_entities: list[str],
-    baseline_capture: BaselineCapture,
     profiler: PerformanceProfiler,
     max_days: int = 10,
     indoor_temp_entities: list[str] | None = None,
@@ -245,16 +242,12 @@ async def async_bootstrap_from_history(
             reason=f"insufficient_valid_points ({len(valid_points)})",
         )
 
-    # 4. Bootstrap baseline capture
-    baseline_count = _bootstrap_baseline(baseline_capture, data_points)
-
-    # 5. Bootstrap performance profiler
+    # 4. Bootstrap performance profiler
     profiler_count = _bootstrap_profiler(profiler, data_points)
 
     return BootstrapResult(
         success=True,
         reason="ok",
-        baseline_observations=baseline_count,
         profiler_observations=profiler_count,
         final_confidence=profiler.confidence(raw=True),
         signal=signal,
@@ -521,31 +514,6 @@ def _collect_sensor_states(
 
 
 # ── EKF batch feeding ───────────────────────────────────────────────────
-
-
-def _bootstrap_baseline(
-    baseline: BaselineCapture,
-    data_points: list[HistoryDataPoint],
-) -> int:
-    """Feed historical setpoint/mode data into BaselineCapture.
-
-    Returns number of observations recorded.
-    """
-    count = 0
-    for point in data_points:
-        if point.setpoint is not None and point.valid:
-            baseline.record_observation(
-                now=point.timestamp,
-                setpoint=point.setpoint,
-                mode=point.hvac_mode,
-            )
-            count += 1
-
-    # Auto-build template if enough data
-    if baseline.is_ready and baseline.template is None:
-        baseline.build_template()
-
-    return count
 
 
 # ── Profiler bootstrap ──────────────────────────────────────────────────

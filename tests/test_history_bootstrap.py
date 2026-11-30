@@ -82,12 +82,6 @@ data_types_mod = _load(
     os.path.join(CC, "engine", "data_types.py"),
 )
 
-# Load baseline_capture
-bc_mod = _load(
-    "custom_components.heatpump_optimizer.learning.baseline_capture",
-    os.path.join(CC, "learning", "baseline_capture.py"),
-)
-learning.baseline_capture = bc_mod
 
 # Load performance_profiler
 pp_mod = _load(
@@ -103,11 +97,9 @@ hb_mod = _load(
 )
 learning.history_bootstrap = hb_mod
 
-BaselineCapture = bc_mod.BaselineCapture
 PerformanceProfiler = pp_mod.PerformanceProfiler
 HistoryDataPoint = hb_mod.HistoryDataPoint
 BootstrapResult = hb_mod.BootstrapResult
-_bootstrap_baseline = hb_mod._bootstrap_baseline
 _bootstrap_profiler = hb_mod._bootstrap_profiler
 _build_aligned_timeline = hb_mod._build_aligned_timeline
 _interpolate_numeric = hb_mod._interpolate_numeric
@@ -284,61 +276,6 @@ class TestBuildAlignedTimeline:
 
 
 # ── EKF batch feeding tests ─────────────────────────────────────────────
-
-
-class TestBootstrapBaseline:
-    """Test baseline capture from historical data."""
-
-    def test_baseline_populated(self):
-        baseline = BaselineCapture()
-        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)  # Monday
-
-        points = []
-        for i in range(2880):
-            t = start + timedelta(minutes=5 * i)
-            points.append(
-                HistoryDataPoint(
-                    timestamp=t,
-                    indoor_temp=72.0,
-                    outdoor_temp=85.0,
-                    hvac_mode="cool",
-                    hvac_running=False,
-                    hvac_action="idle",
-                    setpoint=74.0,
-                    humidity=None,
-                    wind_speed_mph=None,
-                )
-            )
-
-        count = _bootstrap_baseline(baseline, points)
-
-        assert count == 2880
-        assert baseline.sample_days >= 7
-        assert baseline.is_ready
-
-    def test_baseline_skips_missing_setpoint(self):
-        baseline = BaselineCapture()
-        start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
-
-        points = [
-            HistoryDataPoint(
-                timestamp=start,
-                indoor_temp=72.0,
-                outdoor_temp=85.0,
-                hvac_mode="cool",
-                hvac_running=False,
-                hvac_action="idle",
-                setpoint=None,
-                humidity=None,
-                wind_speed_mph=None,
-            ),
-        ]
-
-        count = _bootstrap_baseline(baseline, points)
-        assert count == 0
-
-
-# ── Profiler bootstrap tests ────────────────────────────────────────────
 
 
 class TestBootstrapProfiler:
@@ -561,7 +498,6 @@ def _bootstrap(monkeypatch, recorder_kwargs, states, profiler=None, baseline=Non
             weather_entity_ids=[],
             wind_speed_entity=None,
             humidity_entities=[],
-            baseline_capture=baseline or BaselineCapture(),
             profiler=profiler or PerformanceProfiler(),
             max_days=1,
         )

@@ -32,7 +32,6 @@ _SOLAR_KEYWORDS = {"solar", "pv", "panel", "inverter", "enphase", "solaredge"}
 _OUTDOOR_AREA_KEYWORDS = {"outdoor", "outside", "porch", "patio", "backyard", "front yard", "garden", "deck", "garage"}
 
 
-
 class EntityDiscovery:
     """Discovers and ranks HA entities relevant to heat pump optimization."""
 
