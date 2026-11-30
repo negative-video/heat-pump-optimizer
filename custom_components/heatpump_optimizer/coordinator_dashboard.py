@@ -77,6 +77,10 @@ def _fill_forward_fresh(series: list[tuple[datetime, Any]], grid: list[datetime]
     return out
 
 
+def _round(value: float | None, digits: int) -> float | None:
+    return None if value is None else round(value, digits)
+
+
 def meter_check(effect: dict | None, measured: dict | None, trial: dict | None) -> dict[str, Any]:
     """Whether the meter agrees with the twin about what the optimizer saved.
 
@@ -238,8 +242,101 @@ class DashboardMixin:
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
             _LOGGER.debug("Meter check failed", exc_info=True)
             payload["meter_check"] = None
+        try:
+            payload.update(self._panel_sections())
+        except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
+            _LOGGER.warning("Panel state failed", exc_info=True)
         payload["generated"] = local_now.strftime("%Y-%m-%dT%H:%M")
         return payload
+
+    def _panel_sections(self) -> dict[str, Any]:
+        """What the panel shows that it used to read from entity attributes.
+
+        Temperatures are °F (the panel converts to the user's unit); energy is
+        kWh; money is in Home Assistant's currency.
+        """
+        d = self.data or {}
+        try:
+            thermo = self.thermostat.read_state()
+        except (AttributeError, TypeError, ValueError):
+            thermo = None
+        today = self.savings_tracker.today()
+        rate = d.get("electricity_rate")
+        typical = getattr(self.twin_ledger, "typical", None) or {}
+        return {
+            "now": {
+                "status": self.status,
+                "indoor": _round(getattr(self, "_model_indoor_temp", None), 2),
+                "house": _round(getattr(self, "_house_temp", None), 2),
+                "thermostat": _round(getattr(self, "_thermostat_indoor_temp", None), 2),
+                "offset": d.get("thermostat_offset_expected"),
+                "outdoor": (d.get("outdoor_temp_info") or {}).get("value"),
+                "outdoor_source": (d.get("outdoor_temp_info") or {}).get("source"),
+                "humidity": d.get("indoor_humidity"),
+                "feels_like": d.get("apparent_temperature"),
+                "hvac_mode": getattr(thermo, "hvac_mode", None),
+                "hvac_action": getattr(thermo, "hvac_action", None),
+                "setpoint": getattr(thermo, "target_temp", None),
+                "setpoint_low": getattr(thermo, "target_temp_low", None),
+                "setpoint_high": getattr(thermo, "target_temp_high", None),
+                "target_setpoint": d.get("target_setpoint"),
+                "next_action": d.get("next_action"),
+                "phase": d.get("phase"),
+                "aux_active": bool(d.get("aux_heat_active")),
+                "monitor_only": bool(d.get("monitor_only")),
+                "paused": bool(d.get("paused")),
+                "override": bool(d.get("override_detected")),
+                "energy_today_kwh": today["kwh"],
+                "energy_source": today["energy_source"],
+                "aux_kwh_today": today["aux_kwh"],
+                "cost_today": None if rate is None else round(today["kwh"] * rate, 2),
+                "rate": rate,
+                "co2_intensity": d.get("co2_intensity"),
+            },
+            "schedule": {
+                "entries": (d.get("schedule_detail") or [])[:24],
+                "forecast": (d.get("forecast_detail") or [])[:24],
+                "weather": (d.get("weather_forecast") or [])[:24],
+                "basis": d.get("forecast_basis", "plan"),
+                "label": d.get("plan_label"),
+                "savings_pct": d.get("savings_pct"),
+            },
+            "model": {
+                "confidence": d.get("profiler_confidence"),
+                "observations": d.get("profiler_observations"),
+                "modes": d.get("profiler_mode_detail"),
+                "chart": d.get("profiler_chart_data"),
+                "time_constant_h": d.get("thermal_time_constant_hours"),
+                "heating_rate": d.get("effective_heating_capacity"),
+                "cooling_rate": d.get("effective_cooling_capacity"),
+                "aux_threshold": d.get("aux_heat_threshold_f"),
+                "aux_threshold_learned": d.get("aux_heat_threshold_learned"),
+                "mae": d.get("model_accuracy_mae"),
+                "bias": d.get("model_bias"),
+                "prediction_error": d.get("prediction_error"),
+                "tactical": {"state": d.get("tactical_state"), "correction": d.get("tactical_correction")},
+            },
+            "learning": {
+                "history_replayed": bool(d.get("history_bootstrap_completed")),
+                "model_pct": d.get("profiler_confidence"),
+                # The thermostat-schedule forecast needs two days of setpoints.
+                "schedule_days": len(self.twin_ledger.inputs),
+                "schedule_days_needed": 2,
+                # The Energy tab's trend lines need ten days in season.
+                "archive_days": len(getattr(self.dashboard_archive, "_days", [])),
+                "archive_days_needed": 10,
+                # The optimizer's effect is measured against the household's usual schedule.
+                "usual_schedule": sorted(typical),
+            },
+            "inputs": {
+                "sources": d.get("source_health"),
+                "indoor": d.get("indoor_temp_info"),
+                "outdoor": d.get("outdoor_temp_info"),
+                "power_entity": getattr(self, "_power_entity_id", None),
+                "rate": rate,
+            },
+            "unit": "F",
+        }
 
     async def _async_recorder_series(
         self, days: int = BACKFILL_DAYS, step_minutes: int = BACKFILL_STEP_MINUTES

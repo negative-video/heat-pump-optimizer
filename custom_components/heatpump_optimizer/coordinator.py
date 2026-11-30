@@ -2094,6 +2094,25 @@ class HeatPumpOptimizerCoordinator(
         self.energy_baseline.add_day_listener(self.savings_tracker.record_measured_day)
 
     @property
+    def status(self) -> str:
+        """One word for what the integration is doing, shared by the Status sensor and the panel.
+
+        ``watching``: monitor-only, it learns and forecasts and writes nothing.
+        ``learning``: control is on but the model needs more data first.
+        ``controlling``: it is writing setpoints. ``paused``: you paused it.
+        ``overridden``: someone changed the thermostat; it is waiting.
+        """
+        if self._monitor_only:
+            return "watching"
+        if self._paused:
+            return "paused"
+        if self.watchdog.is_override_active:
+            return "overridden"
+        if self.optimizer_is_controlling:
+            return "controlling"
+        return "learning"
+
+    @property
     def optimizer_is_controlling(self) -> bool:
         """Whether the optimizer is actually writing setpoints right now.
 
