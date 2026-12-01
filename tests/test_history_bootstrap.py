@@ -808,3 +808,62 @@ class TestClimateUnits:
             end_time=end,
         )
         assert points[0].aux_active is True
+
+
+class TestStripHeatFromDuctProbe:
+    """A thermostat that says nothing about its equipment: the duct probe tells strips apart."""
+
+    START = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+
+    def _climate(self, hours, extra=None):
+        return [
+            MockState(
+                state="heat",
+                attributes={"current_temperature": 62.0, "temperature": 66.0, "hvac_action": "heating", **(extra or {})},
+                last_changed=self.START + timedelta(minutes=5 * i),
+            )
+            for i in range(int(hours * 12) + 1)
+        ]
+
+    def _duct(self, hours, strips_from):
+        """Compressor settles at 79 F; from ``strips_from`` hours in, strips hold 102 F."""
+        out = []
+        for i in range(int(hours * 12) + 1):
+            t = i / 12.0
+            temp = 60.0 + min(19.0, 19.0 * t / 0.25) if t < strips_from else 102.0
+            out.append((self.START + timedelta(minutes=5 * i), temp))
+        return out
+
+    def _points(self, climate, duct):
+        end = self.START + timedelta(hours=3)
+        return _build_aligned_timeline(
+            climate_states=climate,
+            outdoor_states=[(self.START, 30.0), (end, 30.0)],
+            room_timelines={},
+            humidity_states=[],
+            wind_states=[],
+            start_time=self.START,
+            end_time=end,
+            duct_states=duct,
+        )
+
+    def test_strip_minutes_are_marked(self):
+        points = self._points(self._climate(3), self._duct(3, strips_from=2.0))
+        before = [p.aux_active for p in points if p.timestamp < self.START + timedelta(hours=2)]
+        after = [p.aux_active for p in points if p.timestamp >= self.START + timedelta(hours=2, minutes=5)]
+        assert not any(before)
+        assert all(after)
+
+    def test_compressor_only_run_has_no_strips(self):
+        points = self._points(self._climate(3), self._duct(3, strips_from=99.0))
+        assert not any(p.aux_active for p in points)
+
+    def test_the_thermostats_own_report_wins(self):
+        points = self._points(
+            self._climate(3, {"equipment_running": "heatPump"}), self._duct(3, strips_from=2.0)
+        )
+        assert not any(p.aux_active for p in points)
+
+    def test_without_a_probe_nothing_changes(self):
+        points = self._points(self._climate(3), None)
+        assert not any(p.aux_active for p in points)

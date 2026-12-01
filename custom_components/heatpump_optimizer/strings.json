@@ -652,7 +652,7 @@
         "name": "Profiler status"
       },
       "net_hvac_power": {
-        "name": "HVAC power"
+        "name": "Net HVAC power"
       },
       "thermostat_offset": {
         "name": "Thermostat offset"

@@ -35,6 +35,8 @@ Solar condition is night when the sun is below the horizon. In daylight it is cl
 
 On first setup, a history replay runs up to 10 days of recorder data through the profiler, so it can reach initial confidence within hours.
 
+Strip heat is kept out of the compressor's tables. An interval is filed under auxiliary heat when the thermostat, a sensor or the supply duct probe says strips were on, in live measurements and in the replay. A run helped by strips warms the house several times faster than the compressor alone, so mixing the two would make cold-weather warm-ups look quicker than they are.
+
 The recorded rates are net: they include the building's own drift during the same interval. Subtracting the passive drift rate at the same outdoor temperature and solar condition gives the machine's own contribution. [Background](#background) has a worked example.
 
 The profiler rejects outliers: temperature changes greater than 2°F in a 5-minute interval, or rates above 15°F/hr.

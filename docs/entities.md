@@ -6,7 +6,7 @@ All entities belong to one device, named after the entry, on **Settings → Devi
 
 Entities are listed in two groups. Everyday entities are what a dashboard or an automation usually needs. Diagnostics give more detail, and three of them are disabled by default. Enable those on the entity's settings page.
 
-Entities for features that are not set up are not created. An install with only a thermostat and a weather source has 31 entities: 12 everyday and 19 diagnostic. It has 32 if the thermostat reports humidity, and 28 if the auxiliary heat type is `none`, `gas` or `oil`. See [Entities that need a feature](#entities-that-need-a-feature).
+Entities for features that are not set up are not created. An install with only a thermostat and a weather source has 34 entities: 15 everyday and 19 diagnostic. It has 35 if the thermostat reports humidity, and 30 if the auxiliary heat type is `none`, `gas` or `oil`. See [Entities that need a feature](#entities-that-need-a-feature).
 
 Temperatures follow your unit system. Temperature differences and rates (forecast error, the thermostat offset, heating and cooling rates) are published in your unit as differences (1°F = 5/9°C). Money is in Home Assistant's currency.
 
@@ -23,6 +23,9 @@ On upgrade, each entity keeps its entity ID, including where the display name ch
 | **Indoor temperature** | Sensor | The house on the thermostat's scale (H + b), which is the temperature the forecast and the plan use. With no room sensors, the thermostat's own reading. |
 | **Feels-like temperature** | Sensor | Indoor temperature adjusted for indoor humidity (the NWS heat index). With room-aware sensing set to weight occupied rooms, the weighting applies to this entity only. Created with an indoor humidity sensor or a thermostat that reports humidity. |
 | **HVAC energy** | Sensor | All-time HVAC energy in kWh, counted whether control is on or off. Use it in the Energy dashboard. |
+| **Heat pump energy** | Sensor | The same total without strip heat. |
+| **Strip heat energy** | Sensor | All-time strip heat energy in kWh. Created when the auxiliary heat type is electric strip or left at unknown. |
+| **HVAC power** | Sensor | What the system draws now, in watts: a power sensor's reading, else the draw learned from the whole-home meter at the current outdoor temperature, else the rated figure. |
 | **Optimizer savings (30 days)** | Sensor | The twin's figure for the kWh saved by the integration's control over its last 30 usable days. [Details](#the-twins-figures). |
 | **One degree, energy today** | Sensor | The kWh one more degree of comfort costs today (warmer in winter, cooler in summer). |
 | **Cost of one degree today** | Sensor | The same in money. Created with a rate entity or a flat rate. |
@@ -59,6 +62,9 @@ Attributes:
 | **Optimizer savings (30 days)** | `cost`, `co2_g`, `days`, `arm` (`schedule` or `plan`), `band_pct` (the twin's uncertainty), `grade` |
 | **One degree, energy today** | `cost`, `co2_g`, `setback_kwh`, `setback_cost`, `setback_co2_g` (what a degree back saves), `source` (`twin` or `regression`), `season` |
 | **Cost of one degree today** | `kwh`, `co2_g`, `setback_saves`, `setback_kwh`, `setback_co2_g`, `source`, `season` |
+| **HVAC power** | `source` (`measured`, `fitted` or `rated`), `meter`, `meter_lag_hours`, `meter_error`, `hours_recorded`, `fit` (the learned draw by outdoor band, strip size and appliance terms) |
+| **Strip heat energy** | `signal` (what detects strip heat: `thermostat`, `sensor`, `duct` or `none`), `estimated_from_meter_hours` (strip hours the whole-home meter suggests for days nothing was watching; not in the total) |
+| **Aux heat running** | `source`, the same as `signal` above |
 | **Learning progress** | `status`, `observations`, `history_replayed`, `usual_schedule_known`, `twin_grade`, `twin_days`, `meter_check_days_needed`, `activation_tier` |
 
 ## The twin's figures
@@ -100,7 +106,7 @@ Each figure is in kWh, with money and grams of CO₂ as attributes. Every hour's
 
 **Aux heat threshold** and **Strip heat energy today** are created with the auxiliary heat type set to electric strip or left at unknown.
 
-**HVAC energy**, **HVAC energy today** and **Strip heat energy today** are the only entities with the energy device class.
+**HVAC energy**, **Heat pump energy**, **Strip heat energy**, **HVAC energy today** and **Strip heat energy today** are the only entities with the energy device class.
 
 ## Entities that need a feature
 
@@ -108,13 +114,15 @@ Each figure is in kWh, with money and grams of CO₂ as attributes. Every hour's
 |---------|----------|
 | Indoor humidity sensor, or a thermostat that reports humidity | **Feels-like temperature** |
 | Electricity rate entity or flat rate | **Cost of one degree today** |
-| Backup heat electric strip or unknown (the default) | **Aux heat running**, **Aux heat threshold**, **Strip heat energy today** |
+| Backup heat electric strip or unknown (the default) | **Aux heat running**, **Strip heat energy**, **Aux heat threshold**, **Strip heat energy today** |
 | Room temperature sensors | **Thermostat offset** (diagnostic): b, what the thermostat is expected to read above the house at this time of day. Attributes: `reading_now`, `by_hour` (the hourly profile) |
-| HVAC power sensor | **HVAC power** (diagnostic): power draw, net of solar when a solar production sensor is set. Attributes: gross power, solar production |
+| HVAC power sensor | **Net HVAC power** (diagnostic): power draw, net of solar when a solar production sensor is set. Attributes: gross power, solar production |
 | Calendars | **Occupancy forecast** (the occupancy mode, the next transition and the timeline) and **Pre-conditioning** (the plan for the next arrival) |
 | Room-aware sensing | **Occupied rooms** (diagnostic) |
 | Appliances | **Appliance heat** (BTU/hr) and **Active appliances** (diagnostics) |
 
 ## Energy dashboard
 
-Add **HVAC energy** to Home Assistant's Energy dashboard as an individual device. It counts every interval, from the power sensor's reading when there is one and from rated watts for the current mode when there is not. To track weekly, monthly or yearly consumption, wrap it with Home Assistant's [utility_meter](https://www.home-assistant.io/integrations/utility_meter/) integration.
+Add **HVAC energy** to Home Assistant's Energy dashboard as an individual device, with **HVAC power** as its power sensor. To see the compressor and the strips apart, add **Heat pump energy** and **Strip heat energy** instead; together they equal **HVAC energy**, so do not add all three.
+
+Each counts every interval: from a power sensor's reading when there is one, else from the draw learned from your [whole-home meter](configuration.md#learning-the-power-draw-from-a-whole-home-meter), else from rated watts for the current mode. To track weekly, monthly or yearly consumption, wrap it with Home Assistant's [utility_meter](https://www.home-assistant.io/integrations/utility_meter/) integration.

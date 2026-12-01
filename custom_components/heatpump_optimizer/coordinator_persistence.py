@@ -314,6 +314,13 @@ class PersistenceMixin:
             indoor_temp_entities=list(self.sensor_hub._indoor_temp_entities),
             attic_temp_entity=getattr(self.sensor_hub, "_attic_temp_entity", None),
             thermostat_temp_entities=thermostat_sensors,
+            # With no chosen strip sensor, the duct probe says when strips ran.
+            duct_temp_entity=(
+                getattr(self, "_duct_temp_entity", None)
+                if not getattr(self, "_aux_heat_override_entity_id", None)
+                else None
+            ),
+            duct_detector=getattr(self, "duct_strip_detector", None),
         )
 
         self._history_bootstrap_result = result.reason if not result.success else "ok"

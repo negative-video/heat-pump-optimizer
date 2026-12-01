@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.3
+
+### Fixed
+
+- **The model's history replay tells strip heat from the compressor.** With a duct probe and no backup heat sensor, the replay behind Replay history and Reset model now works out when strips ran, so strip-assisted warming is filed under backup heat and not learned as the compressor's rate. It only understood a thermostat's own equipment report before.
+
+### Changed
+
+- The diagnostic that reports power net of solar is now named **Net HVAC power**, so it is not confused with the new **HVAC power** sensor. Its entity ID is unchanged.
+- The README and docs cover the whole-home meter, strip heat detection, backup heat at warm-up and the new sensors.
+
 ## 0.10.2
 
 ### Fixed

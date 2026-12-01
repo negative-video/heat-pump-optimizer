@@ -70,8 +70,22 @@ When the sleep heating minimum is below the daytime heating minimum, **Morning w
 | **Weekend time** | 9:00 AM |
 | **Interim temperature** | Halfway between the sleep and daytime minimums |
 | **Outdoor temperature to finish at** | 35°F |
+| **Avoid backup heat at warm-up** | On |
 
 The times mean "be warm by" in the first mode and "start the final warm-up no later than" in the second. A warm-up that has started is not undone by a later re-plan, and it survives a Home Assistant restart. The current plan is in the `morning_recovery` attribute of the **Plan** diagnostic sensor. Morning warm-up applies to heating only, and only when someone is home.
+
+#### Backup heat at warm-up
+
+A deep night setback can cost more than it saves. The warm-up is a long compressor run in the coldest hour, which is what makes a thermostat bring in strip heat.
+
+With **Warm by a set time** and **Avoid backup heat at warm-up** on, the planner first simulates the night with your sleep heating minimum. If that plan is expected to use strip heat, it also simulates:
+
+- holding the house warmer overnight, halfway to the daytime minimum and at the daytime minimum, never above the sleep heating maximum
+- a warm-up that climbs a little each hour, when your thermostat has been seen to bring strips in at once on a large gap to the setpoint. The step stays half a degree under that gap.
+
+The cheapest plan in kWh is used, and only if it saves at least 0.5 kWh against your configured setback. Turning the option off keeps your setback as configured. The expected strip minutes are still shown.
+
+The planner knows when strips come in from the rule the twin learns from your own strip starts: how long the compressor had run, how warm it can be outside, and the gap to the setpoint. It needs about ten strip starts first. Until then it only expects strips near the balance point.
 
 ## Presence and away
 
@@ -94,8 +108,9 @@ These settings convert runtime to kWh and price the kWh in money and CO₂. Pric
 
 | Field | What it does |
 |-------|--------------|
-| **Solar production sensor** | With solar, HVAC power is reported net of what the panels supply (the **HVAC power** diagnostic). |
-| **HVAC power sensor** | Live power draw in watts. When it reads, it is used in place of every estimate below. |
+| **Solar production sensor** | With solar, HVAC power is reported net of what the panels supply (the **Net HVAC power** diagnostic). |
+| **HVAC power sensor** | A meter on the HVAC system itself, in watts. When it reads, it is used in place of every estimate below. Leave it empty if you have none: a template that estimates the draw is not a meter. |
+| **Whole-home energy statistic** | The statistic your Energy dashboard uses for grid consumption, hourly or finer. The heat pump's draw is learned from it. See [Learning the power draw](#learning-the-power-draw-from-a-whole-home-meter). |
 | **SEER rating** | With tonnage, derives rated power: `W = tons × 12,000 / SEER`. Without SEER, tonnage alone gives 850 W per ton. |
 | **Fallback HVAC power** | Overrides that derivation. With none of the above, 3,500 W. |
 | **Cooling power (W)** | Measured watts while cooling. Overrides the fallback for cooling. |
@@ -111,10 +126,35 @@ These settings convert runtime to kWh and price the kWh in money and CO₂. Pric
 |---|---|
 | Cooling | Cooling power draw (configured, or the fallback) |
 | Heating with the compressor | Heating power draw (configured, or 115% of cooling) |
-| Strip (aux or emergency) heat | Strip heat size (kW) from [HVAC system](#hvac-system), or the fallback without one |
+| Strip (aux or emergency) heat | The heating draw above, plus the strip heat size (kW) from [HVAC system](#hvac-system). Strips run on top of the compressor |
 | Idle or off | 0 W |
 
-A live power sensor always takes precedence. The twin uses its own watt figures. Once it has 10 hours of compressor running with a power reading in a mode (over the last 30 days), it uses the measured average for that mode in place of the rated figure.
+Each figure is taken from the first source that has one:
+
+| | First | Then | Last |
+|---|---|---|---|
+| Compressor, heating or cooling | A power sensor on the unit | The draw learned from your whole-home meter | The rated figure above |
+| Strip heat | The size learned from your whole-home meter | Strip heat size (kW) | 10 kW |
+
+The twin needs 10 hours of compressor running with a power reading in a mode (over the last 30 days) before it uses the sensor's average for that mode. Stored days are re-priced when any of these change, and each time the integration starts.
+
+### Learning the power draw from a whole-home meter
+
+A whole-home meter sees everything in the house, so one hour says little. Over many hours, the hours the compressor ran use more than the hours it did not, and that difference is its draw.
+
+Set **Whole-home energy statistic** to the statistic ID your Energy dashboard uses for grid consumption. It can be an energy sensor (`sensor.grid_energy`) or a utility integration's own statistic (`provider:meter_consumption`). It must have hourly values.
+
+- **What is learned:** the compressor's draw in each outdoor temperature band, for heating and cooling; the strip heat size; and a term for each [appliance](#appliances) you have configured, so its use is not counted as the heat pump's.
+- **How long it takes:** about a week, and 30 hours of the system running. A band with little running is combined with its neighbour.
+- **Late and revised meters:** the meter is checked hourly and its last seven days are re-read each time. A day is used once its readings stop changing, so a utility that publishes a day late or corrects an hour afterwards is handled. Days with missing or zero-padded hours are left out.
+- **Meter clocks:** if a month's readings line up with the runtime better an hour earlier or later, that month is shifted.
+- **What it cannot separate:** a large load with no entity, such as a clothes dryer, is averaged out over many hours but can blur a single one.
+
+The result is on the **Power draw** card of the Energy tab and in the attributes of the **HVAC power** sensor.
+
+#### Strip heat nobody saw
+
+When nothing can say whether strips ran (no thermostat report, no sensor, no duct probe, or a probe that was down), cold heating hours are left out of the fit. They are then estimated: an hour that used clearly more than the day's baseline plus the compressor is credited with strip time. The estimate is the `estimated_from_meter_hours` attribute of **Strip heat energy**. It is not added to any total, and a large appliance running in a cold hour can be mistaken for strips.
 
 ### Electricity rate and time-of-use
 
@@ -158,15 +198,25 @@ The intensity is kept hour by hour like the rate, and the twin's CO₂ figures w
 | **Home size (sq ft)** | Listing, property tax record or floor plan | Seeds the thermal mass, and the envelope loss figure derived from it, reported with the **Thermal time constant** diagnostic |
 | **Heat pump size (tons)** | Outdoor unit nameplate, permit, or installer paperwork | Derives rated power draw (see [Energy, price and carbon](#energy-price-and-carbon)) |
 | **Backup heat** | Thermostat wiring label (`W2`/`E`), air handler label | `electric_strip` (or the default `unknown`) creates the strip heat entities. `none`, `gas` or `oil` leaves them out |
-| **Strip heat size (kW)** | Air handler nameplate (for example a "10 kW" strip kit) | The watts used for strip heat without a power sensor, and by the twin |
+| **Strip heat size (kW)** | Air handler nameplate (for example a "10 kW" strip kit) | The strips alone, not the compressor with them. Used until a size is learned from a whole-home meter |
 | **Strip heat sensor** | A binary sensor or `input_boolean` you provide | Says when strip heat runs, for thermostats that do not report it |
-| **Supply duct temperature sensor** | A temperature sensor in the supply duct | Detects strip heat from hot supply air: above 110°F, or above 100°F and rising faster than 3°F a minute. Heat pump supply air is typically 90–105°F |
+| **Supply duct temperature sensor** | A temperature sensor in the supply duct | Detects strip heat from the supply air. See below |
 | **Reference heat setpoint (°F)** | Your choice (default 72°F) | The fixed heat setpoint the twin compares your house against |
 | **Reference cool setpoint (°F)** | Your choice (default 72°F) | The fixed cool setpoint the twin compares your house against |
 
 Every field can be left blank. The profiler learns from observed temperatures whatever is entered here. The specs mainly set the energy figures.
 
-Strip heat is detected from the first source available: the override sensor, then the duct sensor, then the thermostat's `hvac_action` (`aux_heating` or `emergency_heating`), then an `aux_heat` attribute on the thermostat. Intervals with strip heat are learned as their own mode. See [Aux heat learner](math.md#aux-heat-learner).
+Strip heat is detected from the first source that answers:
+
+1. **The thermostat**, if it reports its running equipment. The Ecobee cloud integration does (`equipment_running`); HomeKit and most Z-Wave thermostats do not. Home Assistant's climate model has no strip heat state of its own.
+2. **The strip heat sensor** you chose.
+3. **The supply duct sensor.**
+
+The **Aux heat running** sensor's `source` attribute says which one is in use.
+
+The duct sensor works by learning the supply temperature with the compressor alone, separately for each 10°F of outdoor temperature. Strips are reported while the duct sits 12°F or more above that, until it falls back. Where the probe sits decides the absolute numbers, so there are no fixed thresholds: on the development house the compressor alone gives about 79°F and strips hold about 102°F. The level is learned from the first few heating runs. Readings outside 20 to 160°F are treated as a failed probe.
+
+Intervals with strip heat are learned as their own mode, in live measurements and in the history replay. See [Aux heat learner](math.md#aux-heat-learner).
 
 Changing the reference setpoints re-runs the twin's reference comparison on the days it still has inputs for.
 
@@ -267,13 +317,15 @@ Equipment that heats or cools the living space, such as a heat pump water heater
 | Field | What it is |
 |-------|------------|
 | **Name** | A short name for the appliance |
-| **State entity** | Anything that says whether it is running (binary sensor, switch, water heater, sensor) |
+| **State entity** | Anything that says whether it is running: a binary sensor, switch, water heater, sensor, or a `select` such as a mini-split's mode |
 | **Active states** | The state values that mean running (for example `on`, `compressor_running`) |
 | **Power draw (W)** | The main input. Thermal impact is worked out from it |
 | **Thermal factor (BTU/W)** | 3.412 for an appliance fully inside the house (all of its electricity becomes heat), negative for one that cools the room (about −9.14 for a heat pump water heater). Presets fill this in. |
 | **Power sensor** (optional) | A live reading, for example from a smart plug |
 
 Configured appliances get two diagnostics, **Appliance heat** (BTU/hr) and **Active appliances**. Their heat is not subtracted from what the model learns. An appliance's state over the next day cannot be forecast, so its average effect stays in the measured drift.
+
+With a [whole-home energy statistic](#learning-the-power-draw-from-a-whole-home-meter) set, each appliance also gets its own term when the heat pump's draw is learned. That makes it worth listing a large load outside the house too, such as a workshop mini-split, with a thermal factor of 0.
 
 Strip heat is not an appliance and needs no entry here. See [HVAC system](#hvac-system).
 

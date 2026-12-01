@@ -19,7 +19,9 @@ The screenshots on this page use sample data.
 - Learns from the average of your room temperature sensors if you add them.
 - Fits a twin of the house to its own history and replays each day under other schedules. The twin reports what control saved, what your setpoints save against holding a fixed temperature, and what one degree costs in each direction, in kWh, money and CO₂.
 - Shows runtime by outdoor temperature, hour and month, and how much strip heat ran.
+- Learns what the heat pump and its strip heat draw from your whole-home meter, so energy, cost and CO₂ are in real kWh without a power sensor on the unit.
 - With control on, holds your comfort range, shapes the morning warm-up around the forecast, widens the range when nobody is home, and pauses when someone changes the thermostat by hand.
+- Weighs strip heat when it plans the night: if the morning warm-up is expected to need it, a shallower setback or a stepped warm-up is used when that takes less energy in total.
 
 ## Who it fits
 
@@ -70,6 +72,7 @@ To change the thermostat or weather source later, use **Reconfigure** in the thr
 | First two weeks | Model coverage fills in for the weather you get. The Energy tab's trend lines need 10 days. |
 | About a month | The twin starts reporting on the Home and Savings tabs. It is fitted on about four weeks of your days and graded against your real runtime before it shows a figure. |
 | Once control is on | The effect of control is measured against your usual schedule, and the meter check compares metered energy on those days with the days control was off. |
+| A week after you add a whole-home meter | The first learned power draw appears on the Energy tab. It needs about 30 hours of running. See [Learning the power draw](docs/configuration.md#learning-the-power-draw-from-a-whole-home-meter). |
 | A new season | Heating and cooling are learned separately. The first cold snap or heat wave fills in temperatures the model has not seen yet. |
 
 ## The dashboard
@@ -79,7 +82,7 @@ To change the thermostat or weather source later, use **Reconfigure** in the thr
 | **Home** | What the integration is doing, today's energy and cost, the twin's three figures, and learning progress. |
 | **Today** | The last 24 hours and the forecast for the next 24, with setpoints and when the system ran or is expected to run. |
 | **House** | The measured rate of temperature change at each outdoor temperature, and how much data backs each degree. |
-| **Energy** | Heating hours against outdoor temperature, runtime by month and by hour of day, morning warm-up times, and days when strip heat ran. A **Meter check** card says whether your metered energy agrees with the twin. |
+| **Energy** | Heating hours against outdoor temperature, runtime by month and by hour of day, morning warm-up times, and days when strip heat ran. A **Meter check** card says whether your metered energy agrees with the twin, and a **Power draw** card shows what the heat pump draws at each outdoor temperature. |
 | **Savings** | The twin in detail: each day replayed under your real setpoints, your usual schedule, the plan, a fixed reference temperature, and a degree either side. |
 
 ![The Today tab: the last 24 hours and the forecast for the next 24](docs/images/today.png)
@@ -96,7 +99,7 @@ If you have a [Beestat](https://beestat.io/) export, the [`import_thermostat_his
 
 No savings figures are shown while the twin's accuracy grade is poor. See [How it works](docs/how-it-works.md#how-the-twin-reports-savings).
 
-The integration also creates entities for your own dashboards and automations. A bare install (thermostat and weather only) has 31, or 32 if the thermostat reports humidity. See the [entity reference](docs/entities.md).
+The integration also creates entities for your own dashboards and automations. A bare install (thermostat and weather only) has 34, or 35 if the thermostat reports humidity. See the [entity reference](docs/entities.md).
 
 ## Room sensors
 

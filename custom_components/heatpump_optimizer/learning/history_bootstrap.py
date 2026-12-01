@@ -24,6 +24,7 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 from ..const import DEFAULT_SENSOR_STALE_MINUTES
 from ..engine.indoor_signal import IndoorSignal
 from .performance_profiler import PerformanceProfiler
+from .strip_signal import DuctStripDetector, replay_duct_strips
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,7 +63,8 @@ class HistoryDataPoint:
     # The step since the previous point is not the house changing temperature
     # (a sensor joined, left or jumped, or the fan moved the thermostat).
     moved_alone: bool = False
-    aux_active: bool = False  # strip heat running, from the thermostat's equipment report
+    # Strip heat running: from the thermostat's equipment report, else the duct probe.
+    aux_active: bool = False
 
     @property
     def valid(self) -> bool:
@@ -107,6 +109,8 @@ async def async_bootstrap_from_history(
     indoor_temp_entities: list[str] | None = None,
     attic_temp_entity: str | None = None,
     thermostat_temp_entities: set[str] | None = None,
+    duct_temp_entity: str | None = None,
+    duct_detector: DuctStripDetector | None = None,
 ) -> BootstrapResult:
     """Bootstrap learning subsystems from Home Assistant recorder history.
 
@@ -142,6 +146,8 @@ async def async_bootstrap_from_history(
         entity_ids.extend(indoor_temp_entities)
     if attic_temp_entity:
         entity_ids.append(attic_temp_entity)
+    if duct_temp_entity:
+        entity_ids.append(duct_temp_entity)
 
     # De-duplicate
     entity_ids = list(dict.fromkeys(entity_ids))
@@ -222,6 +228,8 @@ async def async_bootstrap_from_history(
         thermostat_sensors=set(thermostat_temp_entities or ()),
         signal=signal,
         climate_celsius=celsius,
+        duct_states=_collect_temperature_states(states, duct_temp_entity) if duct_temp_entity else None,
+        duct_detector=duct_detector,
     )
 
     valid_points = [p for p in data_points if p.valid]
@@ -271,11 +279,17 @@ def _build_aligned_timeline(
     thermostat_sensors: set[str] | None = None,
     signal: IndoorSignal | None = None,
     climate_celsius: bool = False,
+    duct_states: list[tuple[datetime, float]] | None = None,
+    duct_detector: DuctStripDetector | None = None,
 ) -> list[HistoryDataPoint]:
     """Build a 5-minute aligned timeline from raw recorder states.
 
     ``climate_celsius``: the climate entity reports in °C. Its attributes
     carry no unit of their own; they follow the system's unit.
+
+    ``duct_states``: supply duct temperatures in °F. When the thermostat
+    does not report its running equipment, strip heat is worked out from
+    these, so strip-assisted heating is not learned as the compressor's.
     """
     signal = signal or IndoorSignal()
 
@@ -422,6 +436,22 @@ def _build_aligned_timeline(
             )
         )
 
+    if duct_states and not aux_timeline:
+        strips = replay_duct_strips(
+            [
+                (
+                    p.timestamp.timestamp(),
+                    _interpolate_numeric(duct_states, p.timestamp, MAX_TEMP_GAP_MINUTES),
+                    p.hvac_action == "heating",
+                    p.outdoor_temp,
+                )
+                for p in data_points
+            ],
+            duct_detector,
+        )
+        for point, on in zip(data_points, strips, strict=True):
+            point.aux_active = on
+
     return data_points
 
 
@@ -490,6 +520,22 @@ def _collect_indoor_temp_timelines(
             timeline.sort(key=lambda x: x[0])
             timelines[entity_id] = timeline
     return timelines
+
+
+def _collect_temperature_states(states: dict[str, list], entity_id: str) -> list[tuple[datetime, float]]:
+    """One temperature sensor's readings in °F, whatever unit it reports in."""
+    timeline: list[tuple[datetime, float]] = []
+    for state in states.get(entity_id, []):
+        ts = _state_timestamp(state)
+        val = _state_value(state)
+        if ts is None or val is None:
+            continue
+        try:
+            timeline.append((ts, _to_fahrenheit(float(val), _state_attributes(state))))
+        except (ValueError, TypeError):
+            continue
+    timeline.sort(key=lambda x: x[0])
+    return timeline
 
 
 def _collect_sensor_states(
