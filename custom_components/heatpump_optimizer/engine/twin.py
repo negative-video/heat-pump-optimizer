@@ -280,9 +280,9 @@ class Watts:
     heat: float
     cool: float
     aux: float
-    heat_source: str = "rated"  # "measured" | "rated"
+    heat_source: str = "rated"  # "measured" | "fitted" | "rated"
     cool_source: str = "rated"
-    aux_source: str = "assumed"  # "configured" | "assumed"
+    aux_source: str = "assumed"  # "fitted" | "configured" | "assumed"
 
 
 # ── Energy from runtime (section 3.4) ──────────────────────────────
@@ -349,21 +349,33 @@ def resolve_watts(
     measured_cool_h: float = 0.0,
     aux_kw_configured: float | None = None,
     model_aux_watts: float = 10000.0,
+    fitted_heat: float | None = None,
+    fitted_cool: float | None = None,
+    fitted_aux: float | None = None,
 ) -> Watts:
     """Pick watt constants per the first-choice / fallback table in 3.4.
 
     The measured sums are over the last 30 days of compressor-on, aux-off
-    cycles in that mode with a real power reading.
+    cycles in that mode with a real power reading. The fitted values come
+    from the whole-home meter fit (learning/power_fit.py): a power sensor on
+    the unit beats them, a nameplate figure does not. For strip heat the fit
+    beats the configured size, which is usually a guess.
     """
     if measured_heat_h >= MEASURED_WATTS_MIN_H:
         heat, heat_src = measured_heat_kwh * 1000.0 / measured_heat_h, "measured"
+    elif fitted_heat:
+        heat, heat_src = float(fitted_heat), "fitted"
     else:
         heat, heat_src = float(rated_heat), "rated"
     if measured_cool_h >= MEASURED_WATTS_MIN_H:
         cool, cool_src = measured_cool_kwh * 1000.0 / measured_cool_h, "measured"
+    elif fitted_cool:
+        cool, cool_src = float(fitted_cool), "fitted"
     else:
         cool, cool_src = float(rated_cool), "rated"
-    if aux_kw_configured:
+    if fitted_aux:
+        aux, aux_src = float(fitted_aux), "fitted"
+    elif aux_kw_configured:
         aux, aux_src = float(aux_kw_configured) * 1000.0, "configured"
     else:
         aux, aux_src = float(model_aux_watts), "assumed"

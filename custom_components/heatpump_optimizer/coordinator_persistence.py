@@ -26,6 +26,7 @@ from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
 from .learning.performance_profiler import PerformanceProfiler
 from .learning.solar_adjuster import SolarAdjuster
+from .learning.strip_signal import DuctStripDetector
 from .learning.twin_ledger import TwinLedger
 from .savings_tracker import SavingsTracker
 
@@ -40,7 +41,7 @@ class PersistenceMixin:
 
     Concrete class is expected to provide: hass, _store, strategic, occupancy,
     model_tracker, solar_adjuster, override_tracker, savings_tracker,
-    profiler, aux_heat_learner, sensor_hub, climate_entity_id,
+    profiler, aux_heat_learner, duct_strip_detector, sensor_hub, climate_entity_id,
     _weather_entity_ids, _power_default_watts, _phase, _active,
     _history_bootstrap_completed, _bootstrap_retry_count,
     _bootstrap_retry_unsub, _history_bootstrap_result.
@@ -91,6 +92,7 @@ class PersistenceMixin:
             "ab_trial_paused": self._ab_trial_paused,
             "performance_profiler": self.profiler.to_dict(),
             "aux_heat_learner": self.aux_heat_learner.to_dict(),
+            "duct_strip_detector": self.duct_strip_detector.to_dict(),
             "_history_bootstrap_completed": self._history_bootstrap_completed,
             "_bootstrap_retry_count": self._bootstrap_retry_count,
             "indoor_signal": self.indoor_signal.to_dict(),
@@ -225,6 +227,11 @@ class PersistenceMixin:
                 )
             except (KeyError, ValueError, TypeError, AttributeError):
                 _LOGGER.warning("Failed to restore aux heat learner — using fresh state", exc_info=True)
+        if "duct_strip_detector" in stored:
+            try:
+                self.duct_strip_detector = DuctStripDetector.from_dict(stored["duct_strip_detector"])
+            except (KeyError, ValueError, TypeError, AttributeError):
+                _LOGGER.warning("Failed to restore duct strip detector — using fresh state", exc_info=True)
 
     def _restore_tactical_history(self, raw: list | None) -> None:
         """Reload recent forecast errors, dropping anything older than a day."""

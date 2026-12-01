@@ -102,6 +102,7 @@ from .const import (
     CONF_TWIN_REFERENCE_HEAT_F,
     CONF_WEATHER_ENTITIES,
     CONF_WEATHER_ENTITY,
+    CONF_WHOLE_HOME_ENERGY_STAT,
     CONF_WIND_SPEED_ENTITY,
     DEFAULT_AGGRESSIVENESS,
     DEFAULT_ARRIVAL_SLEEP_CUTOFF,
@@ -167,6 +168,7 @@ from .config_flow_helpers import (  # noqa: E402
     _f_to_display,
     _validate_comfort_ranges,
     _validate_model_import,
+    merge_step_answers,
 )
 
 # ─────────────────────────────────────────────────────────────────────
@@ -627,6 +629,10 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
         """Remove keys with empty string values so optional EntitySelectors don't reject them."""
         return {k: v for k, v in user_input.items() if v != ""}
 
+    def _update_options(self, user_input: dict[str, Any], clearable: tuple[str, ...] = ()) -> None:
+        """Store a step's answers; see ``merge_step_answers``."""
+        merge_step_answers(self._options, user_input, clearable)
+
     # ── Menu ─────────────────────────────────────────────────────────
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -692,7 +698,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                     user_input[CONF_HVAC_TONNAGE] = float(user_input[CONF_HVAC_TONNAGE])
                 except (ValueError, TypeError):
                     user_input.pop(CONF_HVAC_TONNAGE, None)
-            self._options.update(user_input)
+            self._update_options(user_input, (CONF_AUX_HEAT_OVERRIDE_ENTITY, CONF_DUCT_TEMP_ENTITY))
             return self.async_create_entry(title="", data=self._options)
 
         # Read current values — options take precedence over initial setup data
@@ -708,13 +714,23 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
 
         tonnage_options = ["1.5", "2.0", "2.5", "3.0", "3.5", "4.0", "5.0", "unknown"]
 
+        # A thermostat that reports strip heat itself needs no sensor. Otherwise
+        # offer one that looks like it, if the user has not picked their own.
+        strip_sensor = self._options.get(CONF_AUX_HEAT_OVERRIDE_ENTITY)
+        if CONF_AUX_HEAT_OVERRIDE_ENTITY not in self._options:
+            discovery = EntityDiscovery(self.hass)
+            climate_id = self._options.get(CONF_CLIMATE_ENTITY, data.get(CONF_CLIMATE_ENTITY))
+            if not discovery.thermostat_reports_strip_heat(climate_id):
+                found = [s for s in discovery.discover_strip_heat_sensors(climate_id) if s.confidence == "high"]
+                strip_sensor = found[0].entity_id if found else None
+
         return self.async_show_form(
             step_id="equipment",
             data_schema=vol.Schema(
                 {
                     vol.Optional(
                         CONF_AUX_HEAT_OVERRIDE_ENTITY,
-                        description={"suggested_value": self._options.get(CONF_AUX_HEAT_OVERRIDE_ENTITY)},
+                        description={"suggested_value": strip_sensor},
                     ): selector.EntitySelector(
                         selector.EntitySelectorConfig(
                             domain=["binary_sensor", "input_boolean", "switch"],
@@ -902,7 +918,16 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
         if user_input is not None:
             user_input = self._strip_empty_strings(user_input)
             if not errors:
-                self._options.update(user_input)
+                self._update_options(
+                    user_input,
+                    (
+                        CONF_HVAC_POWER_ENTITY,
+                        CONF_WHOLE_HOME_ENERGY_STAT,
+                        CONF_SOLAR_PRODUCTION_ENTITY,
+                        CONF_CO2_ENTITY,
+                        CONF_ELECTRICITY_RATE_ENTITY,
+                    ),
+                )
                 return self.async_create_entry(title="", data=self._options)
 
         # Discover power, solar, CO2, and rate sensors for smart defaults
@@ -911,9 +936,8 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
 
         def _suggest_single(conf_key, suggestions):
             """Return first discovered entity_id if user hasn't configured one."""
-            existing = self._options.get(conf_key)
-            if existing:
-                return existing
+            if conf_key in self._options:
+                return self._options[conf_key]  # chosen, or cleared on purpose (None)
             return suggestions[0].entity_id if suggestions else None
 
         power_default = _suggest_single(CONF_HVAC_POWER_ENTITY, discovery.discover_power_sensors())
@@ -939,6 +963,10 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             exclude_entities=exclude,
                         ),
                     ),
+                    vol.Optional(
+                        CONF_WHOLE_HOME_ENERGY_STAT,
+                        description={"suggested_value": self._options.get(CONF_WHOLE_HOME_ENERGY_STAT)},
+                    ): selector.TextSelector(),
                     vol.Optional(
                         CONF_HVAC_SEER,
                         description={"suggested_value": self._options.get(CONF_HVAC_SEER)},

@@ -30,6 +30,9 @@ CONF_ELECTRICITY_RATE_ENTITY = "electricity_rate_entity"
 CONF_ELECTRICITY_FLAT_RATE = "electricity_flat_rate"
 CONF_HVAC_POWER_ENTITY = "hvac_power_entity"
 CONF_HVAC_POWER_DEFAULT_WATTS = "hvac_power_default_watts"
+# Whole-home energy statistic (a utility meter's long-term statistic, or an
+# energy sensor). The heat pump's draw is learned from it; see learning/power_fit.py.
+CONF_WHOLE_HOME_ENERGY_STAT = "whole_home_energy_statistic"
 
 # HVAC system physical specs (user-provided priors for cold-start)
 CONF_HOME_SQFT = "home_sqft"
@@ -156,9 +159,6 @@ CONF_AUX_HEAT_OVERRIDE_ENTITY = "aux_heat_override_entity"
 
 # Duct-based aux heat detection (optional — supply air temp sensor)
 CONF_DUCT_TEMP_ENTITY = "duct_temp_entity"
-DEFAULT_DUCT_AUX_THRESHOLD_F = 110.0  # absolute supply temp = aux heat
-DEFAULT_DUCT_AUX_RATE_THRESHOLD_F = 100.0  # supply temp requiring rate check
-DEFAULT_DUCT_AUX_RATE_MIN = 3.0  # F/min rise rate = aux heat
 
 # Occupancy (multi-entity, replaces singular CONF_OCCUPANCY_ENTITY)
 CONF_OCCUPANCY_ENTITIES = "occupancy_entities"

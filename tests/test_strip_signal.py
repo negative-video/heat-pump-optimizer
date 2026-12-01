@@ -1,0 +1,154 @@
+"""Strip heat detection: the duct probe detector and thermostat attributes."""
+
+from __future__ import annotations
+
+import os
+
+from conftest import CC, load_module
+
+mod = load_module(
+    "custom_components.heatpump_optimizer.learning.strip_signal",
+    os.path.join(CC, "learning", "strip_signal.py"),
+)
+DuctStripDetector = mod.DuctStripDetector
+strip_from_thermostat = mod.strip_from_thermostat
+thermostat_strip_attribute = mod.thermostat_strip_attribute
+
+STEP = 300.0  # the coordinator samples every five minutes
+
+
+def _run(det, start, temps, outdoor=33.0, heating=True):
+    """Feed one heating run; returns the answers."""
+    return [det.update(start + i * STEP, t, heating, outdoor) for i, t in enumerate(temps)]
+
+
+def _teach(det, level=79.0, outdoor=33.0, runs=4):
+    """Several compressor-only runs settle the learned level."""
+    t = 0.0
+    for _ in range(runs):
+        _run(det, t, [60.0, 74.0, level - 1, level, level, level + 0.5, level], outdoor)
+        t += 7 * STEP
+        det.update(t, 62.0, False, outdoor)
+        t += 3600.0
+    return t
+
+
+class TestDuctDetector:
+    def test_reference_house_morning(self):
+        """Compressor at 79 F, strips lift the duct to 102 F and hold it there."""
+        det = DuctStripDetector()
+        t = _teach(det)
+        assert det.is_learned
+        assert abs(det.compressor_level_f(33.0) - 79.0) < 1.5
+        answers = _run(det, t, [58.0, 75.0, 78.0, 79.0, 79.5, 95.0, 102.0, 103.0, 102.5, 103.0])
+        assert answers[:5] == [False] * 5
+        # On from the first sample above the level, and still on once the rise has stopped.
+        assert answers[5:] == [True] * 5
+
+    def test_old_thresholds_would_have_missed_it(self):
+        """Strips that hold 102 F never reach 110 F; the level is what gives them away."""
+        det = DuctStripDetector()
+        t = _teach(det)
+        answers = _run(det, t, [79.0, 79.0, 102.0, 102.0, 102.0, 102.0])
+        assert sum(1 for a in answers if a) == 4
+
+    def test_turns_off_when_duct_falls_back(self):
+        det = DuctStripDetector()
+        t = _teach(det)
+        answers = _run(det, t, [79.0, 79.0, 103.0, 103.0, 88.0, 80.0, 79.0])
+        assert answers == [False, False, True, True, True, False, False]
+
+    def test_not_heating_is_never_strips(self):
+        det = DuctStripDetector()
+        t = _teach(det)
+        assert det.update(t, 120.0, False, 33.0) is False
+
+    def test_dead_probe_gives_no_answer(self):
+        det = DuctStripDetector()
+        t = _teach(det)
+        assert det.update(t, -558.0, True, 33.0) is None
+        assert det.update(t + STEP, None, True, 33.0) is None
+        # And a dead reading never becomes part of the learned level.
+        assert abs(det.compressor_level_f(33.0) - 79.0) < 1.5
+
+    def test_unlearned_uses_the_run_itself(self):
+        """Before anything is learned, a step up within a settled run still counts."""
+        det = DuctStripDetector()
+        answers = _run(det, 0.0, [58.0, 75.0, 78.0, 78.5, 79.0, 101.0, 103.0])
+        assert answers[0] is None  # nothing to compare with yet
+        assert answers[-2:] == [True, True]
+
+    def test_very_hot_duct_counts_without_learning(self):
+        det = DuctStripDetector()
+        assert det.update(0.0, 120.0, True, 20.0) is True
+
+    def test_same_timestamp_is_not_counted_twice(self):
+        det = DuctStripDetector()
+        t = _teach(det)
+        first = det.update(t, 79.0, True, 33.0)
+        before = det.to_dict()
+        assert det.update(t, 110.0, True, 33.0) is first
+        assert det.to_dict() == before
+
+    def test_level_is_kept_per_outdoor_band(self):
+        """Warmer weather gives warmer compressor-only air; that is not strips."""
+        det = DuctStripDetector()
+        t = _teach(det, level=76.0, outdoor=22.0)
+        t = _teach_from(det, t, level=88.0, outdoor=52.0)
+        assert abs(det.compressor_level_f(22.0) - 76.0) < 1.5
+        assert abs(det.compressor_level_f(52.0) - 88.0) < 1.5
+        # 88 F on a mild day is the compressor; 100 F on a cold one is strips.
+        assert _run(det, t, [88.0, 88.0, 88.5], outdoor=52.0)[-1] is False
+        assert _run(det, t + 7200.0, [76.0, 76.0, 100.0], outdoor=22.0)[-1] is True
+
+    def test_roundtrip(self):
+        det = DuctStripDetector()
+        _teach(det)
+        again = DuctStripDetector.from_dict(det.to_dict())
+        assert again.is_learned
+        assert again.compressor_level_f(33.0) == det.compressor_level_f(33.0)
+
+    def test_from_dict_tolerates_junk(self):
+        assert not DuctStripDetector.from_dict(None).is_learned
+        assert not DuctStripDetector.from_dict({"bands": {"x": [1, 2]}}).is_learned
+        assert not DuctStripDetector.from_dict({"bands": {"3": [-558.0] * 20}}).is_learned
+
+
+def _teach_from(det, t, level, outdoor, runs=4):
+    """Like _teach, but the level drifts up a few degrees per run, as a season does."""
+    for _ in range(runs):
+        _run(det, t, [60.0, 74.0, level - 1, level, level, level + 0.5, level], outdoor)
+        t += 7 * STEP
+        det.update(t, 62.0, False, outdoor)
+        t += 3600.0
+    return t
+
+
+class TestThermostatAttributes:
+    def test_ecobee_equipment_list(self):
+        assert strip_from_thermostat({"equipment_running": "auxHeat1,fan"}) is True
+        assert strip_from_thermostat({"equipment_running": "compHeat1,fan"}) is False
+        assert strip_from_thermostat({"equipment_running": ""}) is False
+
+    def test_equipment_list_beats_the_stale_flag(self):
+        """The cloud Ecobee left aux_heat "off" while auxHeat1 ran."""
+        assert strip_from_thermostat({"equipment_running": "auxHeat1", "aux_heat": "off"}) is True
+
+    def test_bool_attribute(self):
+        assert strip_from_thermostat({"aux": True}) is True
+        assert strip_from_thermostat({"aux": False}) is False
+
+    def test_legacy_flags_only_say_yes(self):
+        assert strip_from_thermostat({"aux_heat": "on"}) is True
+        assert strip_from_thermostat({"aux_heat": "off"}) is None
+        assert strip_from_thermostat({"hvac_action": "emergency_heating"}) is True
+
+    def test_plain_thermostat_says_nothing(self):
+        attrs = {"hvac_action": "heating", "current_temperature": 63}
+        assert strip_from_thermostat(attrs) is None
+        assert thermostat_strip_attribute(attrs) is None
+        assert strip_from_thermostat(None) is None
+
+    def test_names_the_attribute(self):
+        assert thermostat_strip_attribute({"equipment_running": "fan"}) == "equipment_running"
+        assert thermostat_strip_attribute({"aux": False}) == "aux"

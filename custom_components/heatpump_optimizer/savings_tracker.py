@@ -34,6 +34,7 @@ class SavingsTracker:
         self._today_measured_kwh = 0.0
         self._today_aux_kwh = 0.0
         self._total_kwh = 0.0
+        self._total_aux_kwh = 0.0  # the strip-heat part of the total
         self._energy_baseline: EnergyBaseline | None = None
         # The regression's verdict summed over the days the optimizer ran.
         self._measured_saved_kwh = 0.0
@@ -67,7 +68,9 @@ class SavingsTracker:
         if power_measured:
             self._today_measured_kwh += kwh
         if aux_heat_active and power_watts > hp_baseline_watts:
-            self._today_aux_kwh += (power_watts - hp_baseline_watts) * interval_minutes / 60.0 / 1000.0
+            aux_kwh = (power_watts - hp_baseline_watts) * interval_minutes / 60.0 / 1000.0
+            self._today_aux_kwh += aux_kwh
+            self._total_aux_kwh += aux_kwh
 
     def today(self) -> dict[str, Any]:
         measured = self._today_measured_kwh
@@ -88,6 +91,15 @@ class SavingsTracker:
     @property
     def total_kwh(self) -> float:
         return self._total_kwh
+
+    @property
+    def total_aux_kwh(self) -> float:
+        """Lifetime strip-heat energy, the part of ``total_kwh`` above the compressor's draw."""
+        return self._total_aux_kwh
+
+    @property
+    def total_compressor_kwh(self) -> float:
+        return max(0.0, self._total_kwh - self._total_aux_kwh)
 
     # ── The meter check ─────────────────────────────────────────────
 
@@ -127,6 +139,7 @@ class SavingsTracker:
             "today_measured_kwh": self._today_measured_kwh,
             "today_aux_kwh": self._today_aux_kwh,
             "total_kwh": self._total_kwh,
+            "total_aux_kwh": self._total_aux_kwh,
             "measured_saved_kwh": self._measured_saved_kwh,
             "measured_days": self._measured_days,
         }
@@ -141,6 +154,7 @@ class SavingsTracker:
         # Earlier versions kept the lifetime meter as cumulative_kwh_actual,
         # and their measured lifetime saving as cumulative_kwh_saved.
         tracker._total_kwh = float(data.get("total_kwh", data.get("cumulative_kwh_actual", 0.0)))
+        tracker._total_aux_kwh = float(data.get("total_aux_kwh", 0.0))
         tracker._measured_saved_kwh = float(data.get("measured_saved_kwh", data.get("cumulative_kwh_saved", 0.0)))
         tracker._measured_days = int(data.get("measured_days", 0))
         return tracker

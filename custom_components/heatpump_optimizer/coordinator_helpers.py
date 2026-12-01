@@ -23,9 +23,6 @@ from .const import (
     ACTIVATION_TIER_STANDARD,
     CONSERVATIVE_DRIFT_CONFIDENCE,
     CONSERVATIVE_MIN_MODE_OBS,
-    DEFAULT_DUCT_AUX_RATE_MIN,
-    DEFAULT_DUCT_AUX_RATE_THRESHOLD_F,
-    DEFAULT_DUCT_AUX_THRESHOLD_F,
     DEFAULT_FORECAST_DEVIATION_THRESHOLD,
     DEFAULT_STALE_FORECAST_HOURS,
     DOMAIN,
@@ -38,6 +35,7 @@ from .const import (
 )
 from .engine.comfort import derive_effective_comfort_band
 from .engine.data_types import ScheduleEntry
+from .learning.strip_signal import strip_from_thermostat
 
 LEARNING_PERSIST_INTERVAL_HOURS = 1
 
@@ -416,68 +414,57 @@ class HelpersMixin:
         return mode is not None and mode not in ("off", "fan_only")
 
     def _is_aux_heat_running(self, thermo_state) -> bool:
-        """Check if auxiliary/emergency heat is currently running."""
-        # Priority 1: User-provided override entity
+        """Whether strip (auxiliary or emergency) heat is running.
+
+        Asks the best signal this home has, in order: the thermostat's own
+        report, a sensor the user chose, the supply duct probe. The one that
+        answered is kept in ``_aux_signal_source``.
+        """
+        # 1. The thermostat says so itself (few do; see learning/strip_signal.py).
+        climate = self.hass.states.get(self.climate_entity_id) if self.climate_entity_id else None
+        if climate is not None and climate.state not in ("unavailable", "unknown"):
+            reported = strip_from_thermostat(dict(climate.attributes))
+            if reported is not None:
+                self._aux_signal_source = "thermostat"
+                return reported
+
+        # 2. A sensor the user chose.
         if self._aux_heat_override_entity_id:
             state = self.hass.states.get(self._aux_heat_override_entity_id)
             if state and state.state not in ("unavailable", "unknown"):
+                self._aux_signal_source = "sensor"
                 return state.state == "on"
-            # Override unavailable — fall through
+            # Unavailable: fall through.
 
-        # Priority 2: Native duct temperature detection
+        # 3. The supply duct probe.
         if self._duct_temp_entity:
-            is_heating = (
-                thermo_state is not None
-                and thermo_state.available
-                and getattr(thermo_state, "hvac_action", None) == "heating"
-            )
-            if is_heating:
-                duct_result = self._detect_aux_heat_from_duct()
-                if duct_result is not None:
-                    return duct_result
+            duct_result = self._detect_aux_heat_from_duct(thermo_state)
+            if duct_result is not None:
+                self._aux_signal_source = "duct"
+                return duct_result
 
-        # Priority 3: Thermostat hvac_action
-        if thermo_state is None or not thermo_state.available:
-            return False
-        action = getattr(thermo_state, "hvac_action", None)
-        if action:
-            return action in ("aux_heating", "emergency_heating")
-        # Priority 4: Thermostat aux_heat attribute
-        attrs = getattr(thermo_state, "attributes", {})
-        return bool(attrs.get("aux_heat", False))
+        self._aux_signal_source = "none"
+        return False
 
-    def _detect_aux_heat_from_duct(self) -> bool | None:
-        """Detect aux heat from supply duct temperature and rate of change.
-
-        Returns True if aux heat is likely running, False if not,
-        None if insufficient data or sensor unavailable.
-        """
+    def _detect_aux_heat_from_duct(self, thermo_state) -> bool | None:
+        """Strip heat from the supply duct probe; None when it cannot tell."""
         reading = self.sensor_hub.read_duct_temp()
         if reading is None or reading.stale:
             return None
-
-        now_ts = reading.timestamp.timestamp()
-        duct_temp = reading.value
-
-        # Append to ring buffer, trim to last 5 readings
-        self._duct_temp_buffer.append((now_ts, duct_temp))
-        if len(self._duct_temp_buffer) > 5:
-            self._duct_temp_buffer = self._duct_temp_buffer[-5:]
-
-        # High absolute temperature = almost certainly resistive heat
-        if duct_temp >= DEFAULT_DUCT_AUX_THRESHOLD_F:
-            return True
-
-        # Moderate temperature + rapid rise = aux heat starting up
-        if duct_temp >= DEFAULT_DUCT_AUX_RATE_THRESHOLD_F and len(self._duct_temp_buffer) >= 2:
-            oldest_ts, oldest_temp = self._duct_temp_buffer[0]
-            elapsed_min = (now_ts - oldest_ts) / 60.0
-            if elapsed_min > 0:
-                rate = (duct_temp - oldest_temp) / elapsed_min
-                if rate >= DEFAULT_DUCT_AUX_RATE_MIN:
-                    return True
-
-        return False
+        heating = (
+            thermo_state is not None
+            and thermo_state.available
+            and getattr(thermo_state, "hvac_action", None) == "heating"
+        )
+        # The cycle has already read outdoor temperature; reading it again would smooth it twice.
+        last_outdoor = getattr(self.sensor_hub, "_last_outdoor_temp", None)
+        outdoor = last_outdoor.value if last_outdoor is not None else None
+        return self.duct_strip_detector.update(
+            reading.timestamp.timestamp(),
+            reading.value,
+            heating,
+            outdoor,
+        )
 
     # ── Diagnostic helpers ─────────────────────────────────────────
 

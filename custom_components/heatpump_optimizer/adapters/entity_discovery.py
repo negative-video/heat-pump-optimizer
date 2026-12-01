@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 from ..engine.data_types import EntitySuggestion
+from ..learning.strip_signal import thermostat_strip_attribute
 from .sensor_hub import co2_to_g_per_kwh
 
 _LOGGER = logging.getLogger(__name__)
@@ -24,6 +25,10 @@ _INDOOR_KEYWORDS = {"indoor", "inside", "living", "bedroom", "kitchen", "bathroo
 
 # Keywords for HVAC-related power sensors
 _HVAC_KEYWORDS = {"hvac", "heat pump", "heat_pump", "heatpump", "air conditioner", "ac", "furnace", "compressor"}
+
+# Keywords for entities that report strip (auxiliary or emergency) heat running
+_STRIP_WORDS = {"aux", "auxiliary"}
+_STRIP_PHRASES = ("emergency heat", "strip heat", "equipment running")
 
 # Keywords for solar power sensors
 _SOLAR_KEYWORDS = {"solar", "pv", "panel", "inverter", "enphase", "solaredge"}
@@ -301,6 +306,65 @@ class EntityDiscovery:
 
         results.sort(key=lambda s: {"high": 0, "medium": 1, "low": 2}[s.confidence])
         return results
+
+    def thermostat_reports_strip_heat(self, climate_entity_id: str | None) -> str | None:
+        """The climate attribute this thermostat reports strip heat in, or None.
+
+        Home Assistant's climate model has no strip-heat state, so only some
+        integrations say (the Ecobee cloud integration does; HomeKit does not).
+        """
+        if not climate_entity_id:
+            return None
+        state = self._hass.states.get(climate_entity_id)
+        if state is None:
+            return None
+        return thermostat_strip_attribute(dict(state.attributes))
+
+    def discover_strip_heat_sensors(self, climate_entity_id: str | None = None) -> list[EntitySuggestion]:
+        """Find on/off entities that say strip heat is running.
+
+        One on the thermostat's own device ranks first.
+        """
+        _, entity_reg = self._get_registries()
+        own_device = next(
+            (e.device_id for e in entity_reg.entities.values() if e.entity_id == climate_entity_id),
+            None,
+        )
+        own_ids = set(self._get_own_ids(entity_reg))
+        results: list[EntitySuggestion] = []
+
+        for entry in entity_reg.entities.values():
+            if entry.domain not in ("binary_sensor", "input_boolean") or entry.disabled:
+                continue
+            if entry.entity_id in own_ids:
+                continue
+            name = self._entity_name(entry)
+            haystack = f"{name} {entry.entity_id}".lower().replace("_", " ")
+            if not (
+                _STRIP_WORDS & set(haystack.replace(".", " ").split()) or any(p in haystack for p in _STRIP_PHRASES)
+            ):
+                continue
+            # "aux" alone also matches audio inputs; ask for a heat word unless it is the thermostat's device.
+            same_device = own_device is not None and entry.device_id == own_device
+            if not same_device and "heat" not in haystack and "equipment" not in haystack:
+                continue
+            results.append(
+                EntitySuggestion(
+                    entity_id=entry.entity_id,
+                    friendly_name=name,
+                    confidence="high" if same_device else "medium",
+                    reason="On the thermostat's device" if same_device else "Name matches strip heat",
+                )
+            )
+
+        results.sort(key=lambda s: {"high": 0, "medium": 1, "low": 2}[s.confidence])
+        return results
+
+    def _get_own_ids(self, entity_reg) -> list[str]:
+        """This integration's own entities, which must never be suggested back to it."""
+        return [
+            e.entity_id for e in entity_reg.entities.values() if getattr(e, "platform", None) == "heatpump_optimizer"
+        ]
 
     def discover_solar_sensors(self) -> list[EntitySuggestion]:
         """Find solar production power sensors."""

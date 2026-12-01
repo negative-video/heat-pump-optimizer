@@ -77,6 +77,7 @@ HEAT_BALANCE_RANGE = range(45, 71)
 COOL_BALANCE_RANGE = range(60, 81)
 
 WATTS_WINDOW_DAYS = 30
+_SUM_KEYS = ("heat_wh", "heat_h", "cool_wh", "cool_h")
 CYCLE_MAX_GAP_MIN = 15.0
 # Season to date counts from this month (July 1: a whole winter, then a
 # whole summer up to the next July).
@@ -324,6 +325,45 @@ class _LiveDay:
             if hasattr(out, k):
                 setattr(out, k, v)
         return out
+
+
+# ── Fitted watts for one day ─────────────────────────────────────────
+
+
+def fitted_watts(
+    power_fit: Any, inputs: DayInputs | None, outdoor_mean: float | None = None
+) -> tuple[float | None, float | None, float | None]:
+    """``(heat, cool, strip)`` watts from the whole-home meter fit for one day.
+
+    The compressor's draw moves with outdoor temperature, so a day's figure
+    is weighted by the hours it actually ran in. A day with no runtime in a
+    mode (its arms may still have some) takes the draw at its mean outdoor
+    temperature. All None without a fit.
+    """
+    if power_fit is None:
+        return None, None, None
+    if inputs is not None and outdoor_mean is None:
+        outdoor_mean = inputs.outdoor_mean
+    out: list[float | None] = []
+    for mode in ("heat", "cool"):
+        minutes = (inputs.heat_min if mode == "heat" else inputs.cool_min) if inputs is not None else []
+        if any(m > 0 for m in minutes):
+            out.append(power_fit.day_watts(mode, minutes, inputs.outdoor))
+        else:
+            at_mean = power_fit.watts(mode, outdoor_mean) if outdoor_mean is not None else None
+            out.append(at_mean if at_mean is not None else power_fit.watts(mode, None))
+    return out[0], out[1], power_fit.strip_watts
+
+
+def _watts_dict(watts: Watts) -> dict:
+    return {
+        "heat": round(watts.heat, 1),
+        "cool": round(watts.cool, 1),
+        "aux": round(watts.aux, 1),
+        "heat_source": watts.heat_source,
+        "cool_source": watts.cool_source,
+        "aux_source": watts.aux_source,
+    }
 
 
 # ── Per-day record helpers ───────────────────────────────────────────
@@ -589,7 +629,7 @@ class TwinLedger:
 
     def _measured_watt_sums(self, before: str) -> dict[str, float]:
         cutoff = date.fromisoformat(before) - timedelta(days=WATTS_WINDOW_DAYS)
-        sums = {"heat_wh": 0.0, "heat_h": 0.0, "cool_wh": 0.0, "cool_h": 0.0}
+        sums = dict.fromkeys(_SUM_KEYS, 0.0)
         for d, rec in self.records.items():
             if cutoff <= date.fromisoformat(d) <= date.fromisoformat(before):
                 for k, v in (rec.get("metered") or {}).items():
@@ -611,17 +651,25 @@ class TwinLedger:
         aux_threshold: float | None = None,
         watt_sums: dict[str, float] | None = None,
         arms: tuple[str, ...] | None = None,
+        power_fit: Any = None,
+        use_metered: bool = True,
     ) -> dict:
-        """Fold a finished day into the fit, simulate its arms, store a record."""
+        """Fold a finished day into the fit, simulate its arms, store a record.
+
+        ``power_fit`` is the whole-home meter fit, if there is one.
+        ``use_metered`` is False when no power sensor is configured, so sums
+        an earlier sensor left behind are not taken for measurements.
+        """
         prev = self.inputs.get((date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat())
         self.inputs[inputs.date] = inputs
         self.fit.add_day(inputs, prev, next_top)
         if watt_sums is None:
             watt_sums = self._pending_watts.pop(inputs.date, None)
-        sums = self._measured_watt_sums(inputs.date)
-        if watt_sums:
+        sums = self._measured_watt_sums(inputs.date) if use_metered else dict.fromkeys(_SUM_KEYS, 0.0)
+        if watt_sums and use_metered:
             for k, v in watt_sums.items():
                 sums[k] = sums.get(k, 0.0) + v
+        fit_heat, fit_cool, fit_aux = fitted_watts(power_fit, inputs)
         watts = resolve_watts(
             rated_heat=rated_heat,
             rated_cool=rated_cool,
@@ -631,6 +679,9 @@ class TwinLedger:
             measured_cool_h=sums["cool_h"],
             aux_kw_configured=aux_kw,
             model_aux_watts=getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0,
+            fitted_heat=fit_heat,
+            fitted_cool=fit_cool,
+            fitted_aux=fit_aux,
         )
         typical = self._typical_for(inputs)
         rec = self._simulate(inputs, prev, base_model, watts, ref_heat, ref_cool, aux_threshold, typical, arms)
@@ -743,6 +794,8 @@ class TwinLedger:
         rated_heat: float = 3500.0,
         rated_cool: float = 3500.0,
         aux_kw: float | None = None,
+        power_fit: Any = None,
+        use_metered: bool = True,
         **_ignored: Any,
     ) -> int:
         """Give stored days the metered watt sums they were closed without.
@@ -767,10 +820,44 @@ class TwinLedger:
             rec["metered"] = {k: round(v, 3) for k, v in sums.items()}
             filled += 1
         if filled:
-            model_aux = getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0
-            for d in sorted(self.records):
-                sums = self._measured_watt_sums(d)
-                watts = resolve_watts(
+            self.reprice(
+                base_model=base_model,
+                rated_heat=rated_heat,
+                rated_cool=rated_cool,
+                aux_kw=aux_kw,
+                power_fit=power_fit,
+                use_metered=use_metered,
+            )
+        return filled
+
+    def reprice(
+        self,
+        *,
+        base_model: Any = None,
+        rated_heat: float = 3500.0,
+        rated_cool: float = 3500.0,
+        aux_kw: float | None = None,
+        power_fit: Any = None,
+        use_metered: bool = True,
+        **_ignored: Any,
+    ) -> int:
+        """Re-resolve every stored day's watt constants, in date order.
+
+        Runtime hours are what a record keeps; energy, cost and carbon are
+        worked out from them with these constants when read. So a new power
+        fit, a changed strip size or a removed power sensor re-prices history
+        without re-simulating anything. Returns how many days changed.
+        """
+        model_aux = getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0
+        changed = 0
+        for d in sorted(self.records):
+            rec = self.records[d]
+            sums = self._measured_watt_sums(d) if use_metered else dict.fromkeys(_SUM_KEYS, 0.0)
+            fit_heat, fit_cool, fit_aux = fitted_watts(
+                power_fit, self.inputs.get(d), (rec.get("actual") or {}).get("out")
+            )
+            new = _watts_dict(
+                resolve_watts(
                     rated_heat=rated_heat,
                     rated_cool=rated_cool,
                     measured_heat_kwh=sums["heat_wh"] / 1000.0,
@@ -779,17 +866,17 @@ class TwinLedger:
                     measured_cool_h=sums["cool_h"],
                     aux_kw_configured=aux_kw,
                     model_aux_watts=model_aux,
+                    fitted_heat=fit_heat,
+                    fitted_cool=fit_cool,
+                    fitted_aux=fit_aux,
                 )
-                self.records[d]["watts"] = {
-                    "heat": round(watts.heat, 1),
-                    "cool": round(watts.cool, 1),
-                    "aux": round(watts.aux, 1),
-                    "heat_source": watts.heat_source,
-                    "cool_source": watts.cool_source,
-                    "aux_source": watts.aux_source,
-                }
+            )
+            if rec.get("watts") != new:
+                rec["watts"] = new
+                changed += 1
+        if changed:
             self._today_cache = None
-        return filled
+        return changed
 
     def add_imported(
         self,
@@ -802,6 +889,8 @@ class TwinLedger:
         ref_heat: float = DEFAULT_REFERENCE_HEAT_F,
         ref_cool: float = DEFAULT_REFERENCE_COOL_F,
         aux_threshold: float | None = None,
+        power_fit: Any = None,
+        use_metered: bool = True,
     ) -> dict[str, int]:
         """Merge imported days (section 7). Never replaces a live or recorder day.
 
@@ -814,15 +903,20 @@ class TwinLedger:
         new = sorted((d for d in house_days if d.date not in self.records), key=lambda d: d.date)
         skipped = len(house_days) - len(new)
         self.fit.add_days(new)
-        watts = resolve_watts(
-            rated_heat=rated_heat,
-            rated_cool=rated_cool,
-            aux_kw_configured=aux_kw,
-            model_aux_watts=getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0,
-        )
+        model_aux = getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0
         simulated = 0
         prev: DayInputs | None = None
         for d in new:
+            fit_heat, fit_cool, fit_aux = fitted_watts(power_fit, d)
+            watts = resolve_watts(
+                rated_heat=rated_heat,
+                rated_cool=rated_cool,
+                aux_kw_configured=aux_kw,
+                model_aux_watts=model_aux,
+                fitted_heat=fit_heat,
+                fitted_cool=fit_cool,
+                fitted_aux=fit_aux,
+            )
             link = (
                 prev
                 if prev is not None and (date.fromisoformat(d.date) - date.fromisoformat(prev.date)).days == 1

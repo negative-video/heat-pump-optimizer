@@ -120,3 +120,8 @@ class AuxHeatActiveSensor(_OptimizerBinarySensor):
 
     def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry, "aux_heat_active")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | None]:
+        """Which signal this comes from: thermostat, sensor, duct or none."""
+        return {"source": (self.coordinator.data or {}).get("aux_signal_source")}

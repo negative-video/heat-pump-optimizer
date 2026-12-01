@@ -140,3 +140,17 @@ def _validate_model_import(data_str: str) -> str | None:
     except (json.JSONDecodeError, TypeError) as err:
         return f"Invalid JSON: {err}"
     return None
+
+
+def merge_step_answers(options: dict[str, Any], user_input: dict[str, Any], clearable: tuple[str, ...] = ()) -> None:
+    """Store one options step's answers; a clearable field left empty becomes None.
+
+    Home Assistant leaves an emptied optional field out of the answers, so
+    without this an entity once chosen could never be removed. None (rather
+    than dropping the key) also tells the form not to suggest a discovered
+    entity for it again.
+    """
+    options.update(user_input)
+    for key in clearable:
+        if key not in user_input:
+            options[key] = None

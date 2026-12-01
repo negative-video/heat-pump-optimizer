@@ -175,6 +175,8 @@ class SensorHub:
         self._cooling_watts = cooling_watts or power_default_watts
         self._heating_watts = heating_watts or (cooling_watts * 1.15 if cooling_watts else power_default_watts * 1.15)
         self._aux_heat_kw = aux_heat_kw
+        # Whole-home meter fit (learning/power_fit.py), when one has been learned.
+        self._power_fit: Any = None
         self._co2_entity = co2_entity
         self._co2_fixed = co2_fixed  # g/kWh when there is no intensity sensor
         self._rate_entity = rate_entity
@@ -843,6 +845,19 @@ class SensorHub:
 
     # ── Migrated sensor reads (from coordinator) ──────────────────────
 
+    def set_power_fit(self, fit: Any) -> None:
+        """Use the whole-home meter fit for power estimates (None reverts to rated watts)."""
+        self._power_fit = fit
+
+    def _fitted_watts(self, mode: str) -> float | None:
+        """Compressor draw from the fit at the current outdoor temperature, None without one."""
+        fit = self._power_fit
+        if fit is None:
+            return None
+        outdoor = self._last_outdoor_temp.value if self._last_outdoor_temp is not None else None
+        watts = fit.watts(mode, outdoor) if outdoor is not None else None
+        return watts if watts is not None else fit.watts(mode, None)
+
     def read_power_draw(
         self,
         hvac_action: str | None = None,
@@ -886,13 +901,18 @@ class SensorHub:
         # Mode-aware estimation when hvac_action is provided
         if hvac_action is not None:
             if aux_heat_active or hvac_action in ("aux_heating", "emergency_heating"):
-                if self._aux_heat_kw:
-                    return self._aux_heat_kw * 1000.0, False
-                return self._power_default_watts, False  # no aux spec, general default
+                fit = self._power_fit
+                strip = fit.strip_watts if fit is not None else None
+                if strip is None and self._aux_heat_kw:
+                    strip = self._aux_heat_kw * 1000.0
+                if strip is None:
+                    return self._power_default_watts, False  # no strip size known, general default
+                # Strips run on top of the compressor, not instead of it.
+                return (self._fitted_watts("heat") or self._heating_watts) + strip, False
             if hvac_action == "cooling":
-                return self._cooling_watts, False
+                return self._fitted_watts("cool") or self._cooling_watts, False
             if hvac_action == "heating":
-                return self._heating_watts, False
+                return self._fitted_watts("heat") or self._heating_watts, False
             if hvac_action in ("fan", "fan_only"):
                 return float(DEFAULT_FAN_ONLY_WATTS), False
             if hvac_action in ("idle", "off"):

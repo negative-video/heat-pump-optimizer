@@ -1081,17 +1081,47 @@ class TestModeAwarePowerDraw:
         hub = _make_hub(_make_hass({}))
         assert hub.read_power_draw(hvac_action="fan") == pytest.approx(300.0)
 
-    def test_aux_heating_uses_aux_kw(self):
+    def test_aux_heating_adds_strips_to_the_compressor(self):
+        """``aux_heat_kw`` is the strips alone; they run on top of the compressor."""
         hass = _make_hass({})
-        hub = _make_hub(hass, aux_heat_kw=15.0)
-        assert hub.read_power_draw(hvac_action="aux_heating") == pytest.approx(15000.0)
+        hub = _make_hub(hass, aux_heat_kw=15.0, heating_watts=4000.0)
+        assert hub.read_power_draw(hvac_action="aux_heating") == pytest.approx(19000.0)
 
     def test_aux_heat_active_flag_overrides_action(self):
-        """aux_heat_active=True uses aux watts even if action is 'heating'."""
+        """aux_heat_active=True adds the strips even if action is 'heating'."""
         hass = _make_hass({})
-        hub = _make_hub(hass, aux_heat_kw=17.0, heating_watts=4000.0)
+        hub = _make_hub(hass, aux_heat_kw=9.0, heating_watts=4000.0)
         result = hub.read_power_draw(hvac_action="heating", aux_heat_active=True)
-        assert result == pytest.approx(17000.0)
+        assert result == pytest.approx(13000.0)
+
+    def test_power_fit_replaces_rated_watts(self):
+        """With a whole-home meter fit, estimates follow it at the current outdoor temperature."""
+        from types import SimpleNamespace
+
+        hass = _make_hass({})
+        hub = _make_hub(hass, aux_heat_kw=12.5, heating_watts=4500.0, cooling_watts=3480.0)
+        fit = SimpleNamespace(
+            strip_watts=9000.0,
+            watts=lambda mode, outdoor: {"heat": 3400.0, "cool": 2700.0 if (outdoor or 0) < 85 else 4300.0}[mode],
+        )
+        hub.set_power_fit(fit)
+        hub._last_outdoor_temp = SimpleNamespace(value=30.0)
+        assert hub.read_power_draw(hvac_action="heating") == pytest.approx(3400.0)
+        # The fitted strip size wins over the configured one.
+        assert hub.read_power_draw(hvac_action="heating", aux_heat_active=True) == pytest.approx(12400.0)
+        hub._last_outdoor_temp = SimpleNamespace(value=93.0)
+        assert hub.read_power_draw(hvac_action="cooling") == pytest.approx(4300.0)
+        assert hub.read_power_draw(hvac_action="idle") == pytest.approx(0.0)
+        hub.set_power_fit(None)
+        assert hub.read_power_draw(hvac_action="cooling") == pytest.approx(3480.0)
+
+    def test_power_fit_with_an_unfitted_mode_falls_back(self):
+        from types import SimpleNamespace
+
+        hub = _make_hub(_make_hass({}), heating_watts=4500.0, cooling_watts=3480.0)
+        hub.set_power_fit(SimpleNamespace(strip_watts=None, watts=lambda mode, outdoor: None))
+        assert hub.read_power_draw(hvac_action="heating") == pytest.approx(4500.0)
+        assert hub.read_power_draw(hvac_action="cooling") == pytest.approx(3480.0)
 
     def test_entity_overrides_mode(self):
         """When a power entity is configured and available, mode is ignored."""

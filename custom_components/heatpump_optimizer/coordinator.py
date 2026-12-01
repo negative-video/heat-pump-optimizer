@@ -99,6 +99,7 @@ from .const import (
     CONF_SUN_ENTITY,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
+    CONF_WHOLE_HOME_ENERGY_STAT,
     CONF_WIND_SPEED_ENTITY,
     DEFAULT_ARRIVAL_SLEEP_CUTOFF,
     DEFAULT_CALENDAR_AWAY_KEYWORDS,
@@ -150,6 +151,7 @@ from .coordinator_dashboard import DashboardMixin
 from .coordinator_data_builder import DataBuilderMixin
 from .coordinator_helpers import HelpersMixin
 from .coordinator_persistence import PersistenceMixin
+from .coordinator_power import PowerFitMixin
 from .coordinator_twin import TwinMixin, twin_location
 from .dashboard_archive import DashboardArchive
 from .engine.comfort import (
@@ -187,6 +189,7 @@ from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
 from .learning.performance_profiler import PerformanceProfiler
 from .learning.solar_adjuster import SolarAdjuster
+from .learning.strip_signal import DuctStripDetector
 from .learning.thermal_profile import derive_thermal_profile, thermal_mass_for
 from .learning.twin_ledger import TwinLedger
 from .savings_tracker import SavingsTracker
@@ -217,6 +220,7 @@ class HeatPumpOptimizerCoordinator(
     PersistenceMixin,
     DashboardMixin,
     TwinMixin,
+    PowerFitMixin,
     DataUpdateCoordinator,
 ):
     """Coordinator that manages the full optimization lifecycle."""
@@ -280,9 +284,12 @@ class HeatPumpOptimizerCoordinator(
         self._rate_entity_id: str | None = opts.get(CONF_ELECTRICITY_RATE_ENTITY) or None
         self._flat_rate: float | None = opts.get(CONF_ELECTRICITY_FLAT_RATE) or None
         self._power_entity_id: str | None = opts.get(CONF_HVAC_POWER_ENTITY) or None
+        self._whole_home_stat_id: str | None = (opts.get(CONF_WHOLE_HOME_ENERGY_STAT) or "").strip() or None
         self._aux_heat_override_entity_id: str | None = opts.get(CONF_AUX_HEAT_OVERRIDE_ENTITY) or None
         self._duct_temp_entity: str | None = opts.get(CONF_DUCT_TEMP_ENTITY) or None
-        self._duct_temp_buffer: list[tuple[float, float]] = []  # (timestamp_s, temp_f)
+        self.duct_strip_detector = DuctStripDetector()
+        # Which signal last answered "is strip heat on": thermostat, sensor, duct or none.
+        self._aux_signal_source: str = "none"
 
         # Physical system specs — merged into opts by __init__.py
         # (onboarding data merged first, options flow overrides second)
@@ -606,6 +613,7 @@ class HeatPumpOptimizerCoordinator(
 
         # Storage
         self._store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._init_power_fit()
         self._unsub_state_listener = None
         self._unsub_occupancy_listener = None
 
@@ -620,6 +628,7 @@ class HeatPumpOptimizerCoordinator(
             # Track whether a previous bootstrap succeeded (persisted flag)
             self._history_bootstrap_completed = stored.get("_history_bootstrap_completed", False)
             self._bootstrap_retry_count = stored.get("_bootstrap_retry_count", 0)
+        await self._async_load_power_fit()
 
         # NOTE: History bootstrap moved to async_at_started callback
         # (called from __init__.py) where the recorder is guaranteed ready.
@@ -680,6 +689,8 @@ class HeatPumpOptimizerCoordinator(
 
         # Persist everything
         await self._persist_state()
+        if self._whole_home_stat_id:
+            await self._async_save_power_fit()
 
     # ── Main update loop (Layer 2: every 5 minutes) ─────────────────
 
@@ -1032,6 +1043,16 @@ class HeatPumpOptimizerCoordinator(
             )
         except (ValueError, TypeError, ZeroDivisionError, KeyError):
             _LOGGER.warning("Energy accounting failed", exc_info=True)
+
+        self._last_hvac_power_watts = power_watts
+
+        # ── Hourly record for the whole-home meter power fit ──────
+
+        try:
+            self._record_power_cycle(now, thermo_state, aux_heat_active, outdoor_temp)
+            await self._async_refresh_power_fit(now)
+        except Exception:  # noqa: BLE001 - learning the draw must never stop the control cycle
+            _LOGGER.warning("Power fit update failed", exc_info=True)
 
         # ── Performance profiler feed ─────────────────────────────
         # The profiler handles hvac_mode="off" internally (sets _previous_*
@@ -2567,6 +2588,6 @@ class HeatPumpOptimizerCoordinator(
         """
         profiler_model = self.profiler.to_performance_model()
         if profiler_model is not None:
-            return profiler_model
+            return self._apply_power_fit(profiler_model)
 
-        return self.model
+        return self._apply_power_fit(self.model)

@@ -121,7 +121,14 @@ class TestWhatIsCreated:
     def test_energy_class_only_for_consumption(self):
         _, added = _setup(_coordinator(aux="electric_strip"))
         energy = {e._attr_translation_key for e in added if getattr(e, "_attr_device_class", None) == "energy"}
-        assert energy == {"hvac_energy_cumulative", "hvac_energy_today", "aux_heat_kwh_today"}
+        assert energy == {
+            "hvac_energy_cumulative",
+            "hvac_energy_today",
+            "aux_heat_kwh_today",
+            # The lifetime meter split in two, for the Energy dashboard.
+            "compressor_energy_cumulative",
+            "strip_energy_cumulative",
+        }
 
     def test_obsolete_keys_cover_what_was_removed(self):
         for key in ("current_phase", "model_confidence", "weighted_indoor_temp", "measured_savings_30d", "savings_kwh_today"):

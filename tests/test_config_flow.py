@@ -217,3 +217,27 @@ class TestSuggestMultiFiltering:
     def test_empty_suggestions_returns_empty(self):
         result = self._suggest_multi([], [])
         assert result == []
+
+
+# ── Clearing an optional entity in the options flow ─────────────────
+
+
+class TestClearableOptions:
+    def _merge(self, options, user_input, clearable):
+        from custom_components.heatpump_optimizer.config_flow_helpers import merge_step_answers
+
+        merge_step_answers(options, user_input, clearable)
+        return options
+
+    def test_emptied_field_is_stored_as_none(self):
+        """Home Assistant omits an emptied optional field; it must not keep its old value."""
+        options = {"hvac_power_entity": "sensor.hvac_power_draw", "hvac_seer": 14}
+        self._merge(options, {"hvac_seer": 15}, ("hvac_power_entity", "co2_entity"))
+        assert options["hvac_power_entity"] is None
+        assert options["hvac_seer"] == 15
+        # Present as None, so the form does not suggest a discovered sensor again.
+        assert "co2_entity" in options
+
+    def test_answered_field_is_kept(self):
+        options = self._merge({}, {"hvac_power_entity": "sensor.real_meter"}, ("hvac_power_entity",))
+        assert options["hvac_power_entity"] == "sensor.real_meter"

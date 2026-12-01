@@ -65,6 +65,10 @@ class TwinMixin:
             "rated_heat": float(getattr(hub, "_heating_watts", 3500.0) or 3500.0),
             "rated_cool": float(getattr(hub, "_cooling_watts", 3500.0) or 3500.0),
             "aux_kw": getattr(self, "_aux_heat_kw", None),
+            # The whole-home meter fit, when there is one, and whether stored
+            # power-sensor sums still mean anything (no sensor: they do not).
+            "power_fit": getattr(self, "power_fit", None),
+            "use_metered": bool(getattr(self, "_power_entity_id", None)),
             "ref_heat": ref_heat,
             "ref_cool": ref_cool,
             "aux_threshold": learner.threshold_f if learner is not None and learner.is_learned else None,

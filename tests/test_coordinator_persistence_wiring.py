@@ -57,6 +57,9 @@ REQUIRED_STATE_KEYS = [
     # carried a random walk across restarts rather than knowledge.
     "performance_profiler",
     "aux_heat_learner",
+    # The learned compressor-only duct level: without it strip heat goes
+    # undetected again after every restart until a few runs have settled.
+    "duct_strip_detector",
 ]
 
 
@@ -101,7 +104,7 @@ class _StubCoordinator(PersistenceMixin):
         for name in (
             "model_tracker", "solar_adjuster", "override_tracker",
             "savings_tracker", "estimator", "baseline_capture",
-            "counterfactual", "profiler", "aux_heat_learner",
+            "counterfactual", "profiler", "aux_heat_learner", "duct_strip_detector",
         ):
             setattr(self, name, MagicMock())
             getattr(self, name).to_dict.return_value = {}

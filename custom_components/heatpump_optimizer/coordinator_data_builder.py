@@ -183,6 +183,7 @@ class DataBuilderMixin:
             "baseline_ready": bool(getattr(self.twin_ledger, "typical", None)),
             "sensor_stale": self._is_sensor_stale(),
             "aux_heat_active": self._is_aux_heat_running(thermo_state),
+            "aux_signal_source": self._aux_signal_source,
             # Schedule
             "target_setpoint": current_entry.target_temp if current_entry else None,
             "next_action": self._describe_next_action(next_entry),
@@ -269,6 +270,12 @@ class DataBuilderMixin:
             # HVAC energy: today, and a lifetime meter that always counts
             "actual_kwh_today": energy_today["kwh"],
             "actual_kwh_cumulative": round(self.savings_tracker.total_kwh, 3),
+            # The same meter split in two, and the draw right now, for the Energy dashboard.
+            "compressor_kwh_cumulative": round(self.savings_tracker.total_compressor_kwh, 3),
+            "strip_kwh_cumulative": round(self.savings_tracker.total_aux_kwh, 3),
+            "hvac_power_watts": getattr(self, "_last_hvac_power_watts", None),
+            "hvac_power_measured": bool(getattr(self, "_power_is_measured", False)),
+            **self._power_fit_data(datetime.now(UTC)),
             "energy_source_today": energy_today["energy_source"],
             "measured_savings_kwh_lifetime": self.savings_tracker.measured_total()["kwh"],
             "measured_savings_days_lifetime": self.savings_tracker.measured_total()["days"],

@@ -164,6 +164,7 @@
         "description": "Power, electricity price and carbon intensity. These turn the energy figures into cost and CO₂.",
         "data": {
           "hvac_power_entity": "HVAC power sensor",
+          "whole_home_energy_statistic": "Whole-home energy statistic",
           "hvac_seer": "SEER rating",
           "hvac_power_default_watts": "Fallback HVAC power (W)",
           "cooling_watts": "Cooling power (W)",
@@ -175,7 +176,8 @@
           "solar_production_entity": "Solar production sensor"
         },
         "data_description": {
-          "hvac_power_entity": "Power drawn by the HVAC system, in watts.",
+          "hvac_power_entity": "A meter on the HVAC system itself, in watts. Leave empty if you have none: an estimate is not a meter.",
+          "whole_home_energy_statistic": "Optional. The statistic your Energy dashboard uses for grid consumption, hourly or finer. The heat pump's draw is learned from it.",
           "hvac_seer": "SEER, not SEER2. To convert, multiply SEER2 by 1.04.",
           "hvac_power_default_watts": "Used when there is no power sensor.",
           "cooling_watts": "Measured draw while cooling. Empty: estimated from tonnage and SEER.",
@@ -563,6 +565,15 @@
       },
       "hvac_energy_cumulative": {
         "name": "HVAC energy"
+      },
+      "hvac_power": {
+        "name": "HVAC power"
+      },
+      "compressor_energy_cumulative": {
+        "name": "Heat pump energy"
+      },
+      "strip_energy_cumulative": {
+        "name": "Strip heat energy"
       },
       "twin_plan_effect_30d": {
         "name": "Optimizer savings (30 days)"

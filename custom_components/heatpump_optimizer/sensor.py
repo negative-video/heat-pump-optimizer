@@ -55,6 +55,8 @@ async def async_setup_entry(
         NextActionSensor(coordinator, entry),
         IndoorTempSourceSensor(coordinator, entry),
         HvacEnergyCumulativeSensor(coordinator, entry),
+        HvacPowerSensor(coordinator, entry),
+        CompressorEnergySensor(coordinator, entry),
         TwinPlanEffect30dSensor(coordinator, entry),
         CostOfADegreeSensor(coordinator, entry),
         LearningProgressSensor(coordinator, entry),
@@ -95,7 +97,11 @@ async def async_setup_entry(
     if getattr(getattr(coordinator, "appliance_manager", None), "_configs", None):
         entities += [ApplianceThermalLoadSensor(coordinator, entry), ActiveAppliancesSensor(coordinator, entry)]
     if has_aux:
-        entities += [AuxHeatThresholdSensor(coordinator, entry), AuxHeatKwhTodaySensor(coordinator, entry)]
+        entities += [
+            AuxHeatThresholdSensor(coordinator, entry),
+            AuxHeatKwhTodaySensor(coordinator, entry),
+            StripEnergySensor(coordinator, entry),
+        ]
     _remove_obsolete_entities(hass, entry)
     async_add_entities(entities)
 
@@ -692,6 +698,83 @@ class HvacEnergyCumulativeSensor(OptimizerBaseSensor):
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.get("actual_kwh_cumulative")
+
+
+class HvacPowerSensor(OptimizerBaseSensor):
+    """What the HVAC system is drawing now (W).
+
+    A reading from the power sensor when one is configured. Otherwise an
+    estimate: the draw learned from the whole-home meter at the current
+    outdoor temperature, or the rated figure until that is learned. Made for
+    the Energy dashboard's power field beside HVAC energy.
+    """
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, "hvac_power", "HVAC Power")
+        self._attr_device_class = SensorDeviceClass.POWER
+        self._attr_native_unit_of_measurement = "W"
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_suggested_display_precision = 0
+        self._attr_icon = "mdi:flash"
+
+    @property
+    def native_value(self) -> float | None:
+        if self.coordinator.data is None:
+            return None
+        return self.coordinator.data.get("hvac_power_watts")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        data = self.coordinator.data or {}
+        fit = data.get("power_fit")
+        if data.get("hvac_power_measured"):
+            source = "measured"
+        else:
+            source = "fitted" if fit else "rated"
+        return {
+            "source": source,
+            "meter": data.get("power_fit_meter"),
+            "meter_lag_hours": data.get("power_fit_meter_lag_hours"),
+            "meter_error": data.get("power_fit_meter_error"),
+            "hours_recorded": data.get("power_fit_hours_recorded"),
+            "fit": fit,
+        }
+
+
+class CompressorEnergySensor(OptimizerBaseSensor):
+    """All-time heat pump energy without strip heat (kWh), for the Energy dashboard."""
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, "compressor_energy_cumulative", "Heat Pump Energy")
+        self._attr_device_class = SensorDeviceClass.ENERGY
+        self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+        self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+        self._attr_suggested_display_precision = 1
+        self._attr_icon = "mdi:heat-pump"
+
+    @property
+    def native_value(self) -> float | None:
+        if self.coordinator.data is None:
+            return None
+        return self.coordinator.data.get("compressor_kwh_cumulative")
+
+
+class StripEnergySensor(OptimizerBaseSensor):
+    """All-time strip heat energy (kWh), for the Energy dashboard."""
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, "strip_energy_cumulative", "Strip Heat Energy")
+        self._attr_device_class = SensorDeviceClass.ENERGY
+        self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+        self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+        self._attr_suggested_display_precision = 1
+        self._attr_icon = "mdi:radiator"
+
+    @property
+    def native_value(self) -> float | None:
+        if self.coordinator.data is None:
+            return None
+        return self.coordinator.data.get("strip_kwh_cumulative")
 
 
 # ── Calendar Occupancy / Pre-conditioning ──────────────────────────

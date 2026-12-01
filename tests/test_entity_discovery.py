@@ -385,3 +385,56 @@ class TestDiscoverHumiditySensors:
         results = d.discover_humidity_sensors(outdoor=False)
         assert len(results) == 1
         assert results[0].confidence == "high"
+
+
+# ── Strip heat signal discovery ─────────────────────────────────────
+
+
+class TestStripHeatDiscovery:
+    def _entity(self, entity_id, name, device_id=None, platform="generic"):
+        entry = _make_entity(entity_id, name=name, platform=platform)
+        entry.device_id = device_id
+        return entry
+
+    def test_sensor_on_the_thermostats_device_ranks_first(self):
+        discovery = _make_discovery(
+            [
+                self._entity("climate.upstairs", "Upstairs", device_id="dev1"),
+                self._entity("binary_sensor.strip_heat_garage", "Strip heat relay"),
+                self._entity("binary_sensor.upstairs_aux", "Upstairs Aux", device_id="dev1"),
+            ]
+        )
+        found = discovery.discover_strip_heat_sensors("climate.upstairs")
+        assert [s.entity_id for s in found] == ["binary_sensor.upstairs_aux", "binary_sensor.strip_heat_garage"]
+        assert found[0].confidence == "high"
+        assert found[1].confidence == "medium"
+
+    def test_audio_aux_inputs_are_not_strip_heat(self):
+        discovery = _make_discovery(
+            [
+                self._entity("climate.upstairs", "Upstairs", device_id="dev1"),
+                self._entity("binary_sensor.receiver_aux", "Receiver Aux", device_id="dev9"),
+            ]
+        )
+        assert discovery.discover_strip_heat_sensors("climate.upstairs") == []
+
+    def test_own_entities_are_never_suggested(self):
+        discovery = _make_discovery(
+            [
+                self._entity(
+                    "binary_sensor.heat_pump_optimizer_aux_heat_active",
+                    "Aux heat active",
+                    platform="heatpump_optimizer",
+                ),
+            ]
+        )
+        assert discovery.discover_strip_heat_sensors(None) == []
+
+    def test_thermostat_that_reports_it(self):
+        discovery = _make_discovery([])
+        state = SimpleNamespace(attributes={"equipment_running": "compHeat1,fan"})
+        discovery._hass.states.get.return_value = state
+        assert discovery.thermostat_reports_strip_heat("climate.ecobee") == "equipment_running"
+        state.attributes = {"hvac_action": "heating"}
+        assert discovery.thermostat_reports_strip_heat("climate.ecobee") is None
+        assert discovery.thermostat_reports_strip_heat(None) is None
