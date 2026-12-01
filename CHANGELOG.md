@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.1
+
+### Added
+
+- **Power draw card on the Energy tab.** The heat pump's learned draw by outdoor temperature, the backup heat size, the terms for your appliances, and how far behind the meter is. Before the first result it says how many hours are recorded.
+- **Warm-ups can climb in steps.** If your thermostat is seen to bring in backup heat at once when the room is far below the setpoint, the planner also tries raising the setpoint a little each hour, staying under that gap, and uses it when it saves at least 0.5 kWh.
+
+### Changed
+
+- **History replay reads the duct probe.** On a new install with a duct probe and no backup heat sensor, the replayed days now show when strip heat ran.
+
+### Fixed
+
+- An appliance's running state can be a `select` or `input_select`, such as a mini-split's mode. The form refused them.
+
 ## 0.10.0
 
 ### Added

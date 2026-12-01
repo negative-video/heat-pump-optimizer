@@ -198,6 +198,29 @@ class DuctStripDetector:
         return det
 
 
+def replay_duct_strips(
+    samples: list[tuple[float, float | None, bool, float | None]],
+    learned: DuctStripDetector | None = None,
+) -> list[bool]:
+    """Strip heat over a stretch of history, from the duct probe.
+
+    ``samples`` are ``(epoch seconds, duct F, heating, outdoor F)`` in time
+    order. With a detector that has already learned the compressor-only
+    level, its level is used throughout. Otherwise the history is read
+    twice: once to learn the level, once to apply it from the first sample,
+    so the early runs are not missed. Samples it cannot judge count as off.
+    """
+    if learned is not None and learned.is_learned:
+        seed = learned.to_dict()
+    else:
+        first = DuctStripDetector()
+        for ts, duct, heating, outdoor in samples:
+            first.update(ts, duct, heating, outdoor)
+        seed = first.to_dict()
+    detector = DuctStripDetector.from_dict(seed)
+    return [bool(detector.update(ts, duct, heating, outdoor)) for ts, duct, heating, outdoor in samples]
+
+
 # ── What the thermostat itself reports ──────────────────────────────
 
 # Home Assistant's climate model has no "strip heat is running" state, so

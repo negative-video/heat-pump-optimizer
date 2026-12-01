@@ -7,6 +7,7 @@ shoulder day handling, and comfort range adjustments.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
@@ -99,6 +100,7 @@ class StrategicPlanner:
     # Recovery start already decided for a morning, keyed by its deadline.
     # Once a recovery has begun it is not un-begun by a later re-plan.
     _recovery_starts: dict[str, datetime] = field(default_factory=dict)
+    _recovery_steps: dict[str, float | None] = field(default_factory=dict)
     _recovery_plan: list[dict] = field(default_factory=list)
 
     def should_reoptimize(
@@ -783,6 +785,7 @@ class StrategicPlanner:
                 continue
             remembered = self._recovery_starts.get(window.key)
             strips: dict[str, float | None] = {}
+            step = self._recovery_steps.get(window.key)
             if remembered is not None and remembered <= now_hour:
                 # Already under way. A later, more optimistic simulation does
                 # not get to drop the setpoint back and start over.
@@ -790,7 +793,7 @@ class StrategicPlanner:
             elif config.mode == RECOVERY_WAIT_FOR_WARMTH:
                 start = wait_for_warmth_start(window, config)
             else:
-                start, window, strips = self._search_recovery(
+                start, window, strips, step = self._search_recovery(
                     window,
                     config,
                     bands,
@@ -802,8 +805,9 @@ class StrategicPlanner:
                     sleep_ceiling=self._clamp_to_safety(sleep["comfort_heat"])[1],
                 )
             self._recovery_starts[window.key] = start
+            self._recovery_steps[window.key] = step
             self._apply_night_floor(bands, window, now_hour)
-            self._apply_recovery(bands, window, config, start)
+            self._apply_recovery(bands, window, config, start, step)
             self._recovery_plan.append(
                 {
                     "mode": config.mode,
@@ -811,6 +815,8 @@ class StrategicPlanner:
                     "recovery_start": start.isoformat(),
                     "night_floor": window.night_floor,
                     "day_floor": window.day_floor,
+                    # Degrees per hour the setpoint climbs, when it climbs in steps.
+                    "ramp_step": step,
                     **strips,
                 }
             )
@@ -826,6 +832,9 @@ class StrategicPlanner:
         # Forget mornings that are over
         cutoff = (now - timedelta(hours=12)).isoformat()
         self._recovery_starts = {key: value for key, value in self._recovery_starts.items() if key >= cutoff}
+        self._recovery_steps = {
+            key: value for key, value in self._recovery_steps.items() if key in self._recovery_starts
+        }
 
     @staticmethod
     def _apply_recovery(
@@ -833,6 +842,7 @@ class StrategicPlanner:
         window: MorningWindow,
         config: MorningRecoveryConfig,
         start: datetime,
+        step: float | None = None,
     ) -> None:
         """Write one morning's recovery into the hour bands.
 
@@ -844,7 +854,7 @@ class StrategicPlanner:
         from the recovery start, so the thermostat is already on its way.
         """
         held = hold_floor(window, config)
-        setpoints = recovery_floors(window, config, start)
+        setpoints = recovery_floors(window, config, start, step)
         for hour in window.hold_hours:
             band = bands.get(hour)
             if band is None:
@@ -888,8 +898,8 @@ class StrategicPlanner:
         dual: bool,
         now_hour: datetime,
         sleep_ceiling: float,
-    ) -> tuple[datetime, MorningWindow, dict[str, float | None]]:
-        """Recovery start, and how deep a setback the night can afford.
+    ) -> tuple[datetime, MorningWindow, dict[str, float | None], float | None]:
+        """Recovery start, how deep a setback the night can afford, and whether to climb in steps.
 
         A deep setback saves a little overnight and can cost a lot at dawn:
         the recovery is a long compressor run in the coldest hour, which is
@@ -900,41 +910,64 @@ class StrategicPlanner:
         setback has to beat the configured one by a clear margin: the
         occupant chose that floor.
 
-        Returns the start, the window with the chosen night floor, and what
-        the plan record says about strips.
+        A thermostat may also bring strips in at once when the room is far
+        below the setpoint. Where the learned staging rule has such a gap, a
+        recovery that climbs in steps smaller than it is simulated as well,
+        for each floor.
+
+        Returns the start, the window with the chosen night floor, what the
+        plan record says about strips, and the step (None for one jump).
         """
         simulator = self.optimizer.simulator
 
-        def trial(floor: float) -> tuple[datetime, MorningWindow, float | None, float | None]:
+        def trial(floor: float, ramp: float | None) -> tuple[datetime, MorningWindow, float | None, float | None]:
             win = replace(window, night_floor=floor)
             trial_bands = {hour: dict(band) for hour, band in bands.items()}
             self._apply_night_floor(trial_bands, win, now_hour)
             start, simulation = self._search_warm_by_start(
-                win, config, trial_bands, forecast, indoor_temp, mode, dual, now_hour
+                win, config, trial_bands, forecast, indoor_temp, mode, dual, now_hour, ramp
             )
             if simulation is None:
                 return start, win, None, None
             return start, win, simulator.total_energy_kwh(simulation), simulator.total_aux_runtime(simulation)
 
-        start, chosen, energy, strip_min = trial(window.night_floor)
+        start, chosen, energy, strip_min = trial(window.night_floor, None)
+        step: float | None = None
         info: dict[str, float | None] = {
             "strip_minutes": None if strip_min is None else round(strip_min, 0),
             "energy_kwh": None if energy is None else round(energy, 2),
         }
         if energy is None or not strip_min or not config.avoid_strips:
-            return start, chosen, info
+            return start, chosen, info, step
 
-        # Strips are expected. Would a shallower setback be cheaper overall?
+        # Strips are expected. Would a shallower setback, or a stepped climb, be cheaper overall?
         top = min(window.day_floor, sleep_ceiling)
         base_energy, base_strip = energy, strip_min
-        for floor in sorted({round(window.night_floor + (top - window.night_floor) * f, 1) for f in (0.5, 1.0)}):
-            if floor <= window.night_floor + 0.25:
-                continue
-            t_start, t_window, t_energy, t_strip = trial(floor)
-            if t_energy is None:
-                continue
-            if t_energy < energy - STRIP_AVOIDANCE_MIN_SAVING_KWH:
-                start, chosen, energy, strip_min = t_start, t_window, t_energy, t_strip
+        floors = [window.night_floor] + [
+            floor
+            for floor in sorted({round(window.night_floor + (top - window.night_floor) * f, 1) for f in (0.5, 1.0)})
+            if floor > window.night_floor + 0.25
+        ]
+        ramp = self._ramp_step()
+        for floor in floors:
+            for trial_ramp in [None] + ([ramp] if ramp else []):
+                if trial_ramp is None and floor == window.night_floor:
+                    continue  # already simulated above
+                if trial_ramp is not None and window.day_floor - floor <= trial_ramp:
+                    continue  # one step covers it: the same as a jump
+                t_start, t_window, t_energy, t_strip = trial(floor, trial_ramp)
+                if t_energy is None:
+                    continue
+                if t_energy < energy - STRIP_AVOIDANCE_MIN_SAVING_KWH:
+                    start, chosen, energy, strip_min, step = t_start, t_window, t_energy, t_strip, trial_ramp
+        if step is not None and chosen.night_floor == window.night_floor:
+            info = {
+                "strip_minutes": round(strip_min or 0.0, 0),
+                "energy_kwh": round(energy, 2),
+                # What one jump to the daytime floor would have done instead.
+                "configured_strip_minutes": round(base_strip, 0),
+                "configured_energy_kwh": round(base_energy, 2),
+            }
         if chosen.night_floor > window.night_floor:
             info = {
                 "strip_minutes": round(strip_min or 0.0, 0),
@@ -951,7 +984,19 @@ class StrategicPlanner:
                 base_energy - energy,
                 base_strip - (strip_min or 0.0),
             )
-        return start, chosen, info
+        return start, chosen, info, step
+
+    def _ramp_step(self) -> float | None:
+        """Degrees per hour a stepped recovery climbs, from the learned setpoint gap.
+
+        None when the thermostat is not known to bring strips in on a gap.
+        The step stays half a degree under the gap, and is at least one degree.
+        """
+        rule = getattr(self.optimizer.simulator.model, "aux_rule", None)
+        gap = rule.get("gap_f") if isinstance(rule, dict) else None
+        if gap is None or gap <= 1.0:
+            return None
+        return max(1.0, math.floor((gap - 0.5) * 2.0) / 2.0)
 
     def _recovery_entries(
         self,
@@ -994,6 +1039,7 @@ class StrategicPlanner:
         mode: str,
         dual: bool,
         now_hour: datetime,
+        step: float | None = None,
     ) -> tuple[datetime, list | None]:
         """Latest recovery start that is simulated to be warm by the target.
 
@@ -1012,7 +1058,7 @@ class StrategicPlanner:
 
         for start in candidates:  # latest first
             trial = {hour: dict(band) for hour, band in bands.items()}
-            self._apply_recovery(trial, window, config, start)
+            self._apply_recovery(trial, window, config, start, step)
             entries = self._recovery_entries(trial, forecast, mode, dual)
             simulation = simulator.simulate(indoor_temp, forecast, entries)
             if self._simulated_temp_at(simulation, window.deadline) is None:

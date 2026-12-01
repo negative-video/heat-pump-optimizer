@@ -484,3 +484,54 @@ def test_a_big_setpoint_gap_brings_strips_in_at_once():
     assert engaged(rule, 45.0, 59.0, 63.0, 60.0) is False  # too warm outside
     assert engaged(rule, 30.0, 63.0, 63.0, 60.0) is False  # already there
     assert engaged({"runtime_min": 30.0, "lockout_f": 40.0}, 30.0, 59.0, 63.0, 0.0) is False
+
+
+# ── Climbing in steps under a learned setpoint gap ──────────────────
+
+
+def _gap_planner() -> StrategicPlanner:
+    """A thermostat that brings strips in at once when 1.5 F or more below its setpoint."""
+    planner = _strip_planner()
+    planner.optimizer.simulator.model.aux_rule = {"runtime_min": 600.0, "lockout_f": 40.0, "gap_f": 1.5}
+    return planner
+
+
+class TestSteppedRecovery:
+    def test_floors_climb_by_the_step(self):
+        window = find_morning_windows(_facts(), 59.0, parse_time("06:00", None), MorningRecoveryConfig())[0]
+        config = MorningRecoveryConfig()
+        start = _hour(6)
+        jump = recovery_floors(window, config, start)
+        stepped = recovery_floors(window, config, start, step=1.5)
+        assert jump[_hour(6)] == 63.0
+        assert [stepped[_hour(h)] for h in (6, 7, 8)] == [60.5, 62.0, 63.0]
+
+    def test_a_gap_thermostat_gets_a_stepped_climb_or_a_shallower_setback(self):
+        planner = _gap_planner()
+        _optimize(planner, _forecast(30.0, start=EVENING), indoor=63.0, now=EVENING)
+        plan = planner.recovery_plan[0]
+        # One 4 F jump would have run strips from the first minute.
+        assert plan["configured_strip_minutes"] > 0
+        assert plan["strip_minutes"] < plan["configured_strip_minutes"]
+        assert plan["ramp_step"] == 1.0 or plan["night_floor"] > 59.0
+
+    def test_step_is_just_under_the_gap(self):
+        planner = _gap_planner()
+        assert planner._ramp_step() == 1.0
+        planner.optimizer.simulator.model.aux_rule = {"runtime_min": 30.0, "lockout_f": 40.0, "gap_f": 3.0}
+        assert planner._ramp_step() == 2.5
+        planner.optimizer.simulator.model.aux_rule = {"runtime_min": 30.0, "lockout_f": 40.0}
+        assert planner._ramp_step() is None  # no gap learned: nothing to step under
+        planner.optimizer.simulator.model.aux_rule = {"runtime_min": 30.0, "lockout_f": 40.0, "gap_f": 1.2}
+        assert planner._ramp_step() == 1.0
+
+    def test_stepped_setpoints_reach_the_schedule(self):
+        planner = _gap_planner()
+        planner.morning_recovery = MorningRecoveryConfig(mode=RECOVERY_WARM_BY)
+        schedule = _optimize(planner, _forecast(30.0, start=EVENING), indoor=63.0, now=EVENING)
+        plan = planner.recovery_plan[0]
+        if plan["ramp_step"] is None:
+            pytest.skip("the planner chose a shallower setback here")
+        start = datetime.fromisoformat(plan["recovery_start"])
+        first = [e for e in schedule.entries if e.start_time == start][0]
+        assert first.target_temp == pytest.approx(plan["night_floor"] + plan["ramp_step"])

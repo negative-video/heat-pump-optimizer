@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from .const import DEFAULT_SENSOR_STALE_MINUTES
 from .dashboard_archive import DashboardArchive
 from .engine.indoor_signal import IndoorSignal
+from .learning.strip_signal import replay_duct_strips
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -253,6 +254,16 @@ class DashboardMixin:
             "optimized_days": diagnostics["optimized_days"],
             "days_until_fit": diagnostics["days_until_measured_fit"],
         }
+        # What the heat pump draws, learned from the whole-home meter (coordinator_power.py).
+        power = self._power_fit_data(now) if hasattr(self, "_power_fit_data") else {}
+        payload["power"] = {
+            "fit": power.get("power_fit"),
+            "meter": power.get("power_fit_meter"),
+            "meter_lag_hours": power.get("power_fit_meter_lag_hours"),
+            "meter_error": power.get("power_fit_meter_error"),
+            "hours_recorded": power.get("power_fit_hours_recorded", 0),
+            "strip_hours_estimated": power.get("strip_hours_estimated") or {},
+        }
         payload["plan"] = {
             "recovery": [
                 {
@@ -423,6 +434,10 @@ class DashboardMixin:
         power_id = getattr(self, "_power_entity_id", None)
         if power_id:
             entity_ids.append(power_id)
+        # With no chosen strip sensor, the duct probe says when strips ran.
+        duct_id = getattr(self, "_duct_temp_entity", None) if not aux_id else None
+        if duct_id and duct_id not in entity_ids:
+            entity_ids.append(duct_id)
         # Grid carbon intensity and price, so backfilled twin days are priced hour by hour.
         co2_id = getattr(self, "_co2_entity_id", None)
         rate_id = getattr(self, "_rate_entity_id", None)
@@ -586,15 +601,40 @@ class DashboardMixin:
                 indoor.append(step.house + live_signal.offset_at(instant))
             else:
                 indoor.append(step.house)
+        outdoor_f = _fill_forward(outdoor, grid)
+        aux_f = _fill_forward(aux, grid)
+        reports_equipment = any("equipment_running" in (state.attributes or {}) for _when, state in climate)
+        if duct_id and not reports_equipment:
+            duct_f = _fill_forward_fresh(
+                [
+                    (
+                        when,
+                        _number(
+                            state.state, str((state.attributes or {}).get("unit_of_measurement", "")).endswith("C")
+                        ),
+                    )
+                    for state in states.get(duct_id, [])
+                    if (when := _stamp(state)) is not None
+                ],
+                grid,
+                max_age,
+            )
+            aux_f = replay_duct_strips(
+                [
+                    (instant.timestamp(), duct_f[i], action_f[i] == "heating", outdoor_f[i])
+                    for i, instant in enumerate(grid)
+                ],
+                getattr(self, "duct_strip_detector", None),
+            )
         return {
             "grid": grid,
             "indoor": indoor,
             "house": house,
             "offset": offset,
             "thermostat_indoor": thermostat_f,
-            "outdoor": _fill_forward(outdoor, grid),
+            "outdoor": outdoor_f,
             "action": action_f,
-            "aux": _fill_forward(aux, grid),
+            "aux": aux_f,
             "heat_setpoint": _fill_forward(setpoints, grid),
             "mode": _fill_forward([(when, state.state) for when, state in climate], grid),
             "temperature": _fill_forward(_temps("temperature"), grid),

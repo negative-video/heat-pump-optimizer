@@ -186,6 +186,26 @@ function build(scenario) {
       days: energyDays, source: mature ? "measured" : "profile_seed", kwh_per_hdd: mature ? 1.12 : 0, kwh_per_cdd: mature ? 0.84 : 0,
       baseline_days: mature ? 55 : 0, optimized_days: mature ? 59 : 0, days_until_fit: mature ? 0 : 14,
     },
+    // The whole-home meter fit: learned on a mature install, not set up on a fresh one.
+    power: mature
+      ? {
+          meter: "utility:grid_consumption", meter_lag_hours: 10.4, meter_error: null, hours_recorded: 1440,
+          strip_hours_estimated: { [date(now - 2 * 24 * H)]: 0.6 },
+          fit: {
+            heat: [
+              { lo: null, hi: 15, mean_temp: null, hours: 0, kw: 3.62, se: null, source: "borrowed" },
+              { lo: 15, hi: 25, mean_temp: 21.3, hours: 96, kw: 3.62, se: 0.11, source: "fitted" },
+              { lo: 25, hi: 35, mean_temp: 30.4, hours: 212, kw: 3.48, se: 0.08, source: "fitted" },
+              { lo: 35, hi: 45, mean_temp: 39.6, hours: 180, kw: 3.36, se: 0.09, source: "merged" },
+              { lo: 45, hi: 55, mean_temp: 48.1, hours: 14, kw: 3.36, se: 0.09, source: "merged" },
+              { lo: 55, hi: null, mean_temp: null, hours: 0, kw: null, se: null, source: null },
+            ],
+            cool: [0, 1, 2, 3, 4].map(() => ({ lo: null, hi: null, mean_temp: null, hours: 0, kw: null, se: null, source: null })),
+            strip_kw: 8.9, strip_se: 0.3, strip_hours: 41, side: { mini_split: { kw: 1.18, se: 0.1, hours: 120 } },
+            hours: 1380, days: 58, r2: 0.81, shifts: {},
+          },
+        }
+      : { meter: null, meter_lag_hours: null, meter_error: null, hours_recorded: 0, strip_hours_estimated: {}, fit: null },
     plan: {
       recovery: [{ mode: "heat", start: stamp(rec), deadline: stamp(rec + 1.5 * H), night_floor: 66, day_floor: 68, strip_minutes: 15, energy_kwh: 24.2, configured_night_floor: 64, configured_strip_minutes: 45, configured_energy_kwh: 26.0 }],
       controlling: mature, monitor_only: !mature, forecast_basis: mature ? "plan" : "thermostat",

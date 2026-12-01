@@ -2075,6 +2075,9 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                                 "water_heater",
                                 "fan",
                                 "climate",
+                                # A mode selector: running is any state but its "off" one.
+                                "select",
+                                "input_select",
                             ],
                             exclude_entities=own_eids,
                         ),

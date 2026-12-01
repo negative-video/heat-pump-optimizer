@@ -152,3 +152,37 @@ class TestThermostatAttributes:
     def test_names_the_attribute(self):
         assert thermostat_strip_attribute({"equipment_running": "fan"}) == "equipment_running"
         assert thermostat_strip_attribute({"aux": False}) == "aux"
+
+
+class TestReplay:
+    def _history(self):
+        """Three mornings: compressor at 79 F, then strips to 102 F on the first and third."""
+        samples = []
+        t = 0.0
+        for day in range(3):
+            temps = [58.0, 75.0, 78.0, 79.0, 79.0, 79.5] + ([96.0, 102.0, 102.5, 102.0] if day != 1 else [79.0, 79.5, 79.0, 79.0])
+            for duct in temps:
+                samples.append((t, duct, True, 33.0))
+                t += STEP
+            for _ in range(6):
+                samples.append((t, 62.0, False, 33.0))
+                t += STEP
+        return samples
+
+    def test_first_morning_is_found_without_a_learned_level(self):
+        """Read twice: the level learned from the whole stretch applies from the start."""
+        replay = mod.replay_duct_strips(self._history())
+        per_day = [sum(replay[i * 16 : i * 16 + 16]) for i in range(3)]
+        assert per_day == [4, 0, 4]
+
+    def test_a_learned_detector_is_used_and_not_changed(self):
+        det = DuctStripDetector()
+        _teach(det)
+        before = det.to_dict()
+        replay = mod.replay_duct_strips(self._history(), det)
+        assert sum(replay) == 8
+        assert det.to_dict() == before
+
+    def test_dead_probe_counts_as_off(self):
+        samples = [(i * STEP, -558.0, True, 33.0) for i in range(10)]
+        assert mod.replay_duct_strips(samples) == [False] * 10

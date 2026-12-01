@@ -1497,6 +1497,34 @@ function energyScatter(d, W) {
   );
 }
 
+/** What the heat pump draws at each outdoor temperature, learned from the whole-home meter. */
+function powerFit(d) {
+  const p = d.power || {};
+  if (!p.meter) return empty("Set a whole-home energy statistic under Energy, price & carbon to learn what the heat pump draws.");
+  const behind = num(p.meter_lag_hours) == null ? "" : `meter ${fmt(p.meter_lag_hours, 0)} h behind`;
+  const trouble = p.meter_error === "no_data" ? "the statistic has no hourly data" : p.meter_error ? "the meter could not be read" : "";
+  const f = p.fit;
+  if (!f) {
+    const have = `${plural(p.hours_recorded || 0, "hour", "hours")} recorded`;
+    return note(`Learning. It takes about a week and 30 running hours. ${esc([have, trouble || behind].filter(Boolean).join(", "))}.`);
+  }
+  const band = (b) => (b.lo == null ? `below ${temp(b.hi, 0)}` : b.hi == null ? `${temp(b.lo, 0)} and up` : `${temp(b.lo, 0)} to ${temp(b.hi, 0)}`);
+  const draw = (b) => `${fmt(b.kw, 2)} kW${num(b.se) != null ? ` ± ${fmt(2 * b.se, 2)}` : ""}${b.source === "borrowed" ? `<span class="cell-sub">from the nearest band</span>` : ""}`;
+  const rows = [];
+  for (const [label, bins] of [["Heating", f.heat || []], ["Cooling", f.cool || []]]) {
+    for (const b of bins) if (num(b.kw) != null && (b.hours > 0 || b.source === "borrowed")) rows.push([label, band(b), draw(b), b.hours > 0 ? fmt(b.hours, 0) : NONE]);
+  }
+  if (!rows.length) return note("The meter has not shown a usable draw yet.");
+  const facts = [];
+  if (num(f.strip_kw) != null) facts.push(`<span>backup heat ${fmt(f.strip_kw, 1)} kW${num(f.strip_se) != null ? ` ± ${fmt(2 * f.strip_se, 1)}` : ""}, from ${fmt(f.strip_hours, 0)} h</span>`);
+  for (const [name, s] of Object.entries(f.side || {})) if (num(s.kw) != null) facts.push(`<span>${esc(name.replace(/_/g, " "))} ${fmt(s.kw, 2)} kW</span>`);
+  facts.push(`<span>${plural(f.days || 0, "day", "days")} of meter data</span>`);
+  if (trouble || behind) facts.push(`<span>${esc(trouble || behind)}</span>`);
+  const guessed = Object.values(p.strip_hours_estimated || {}).reduce((a, b) => a + b, 0);
+  if (guessed > 0.05) facts.push(`<span>${fmt(guessed, 1)} h of backup heat estimated from the meter</span>`);
+  return table(["Mode", "Outdoor", ["Draw while running", "num wide"], ["Hours", "num"]], rows) + `<div class="statline">${facts.join("")}</div>`;
+}
+
 function meterCheck(d) {
   const m = d.meter_check;
   const E = d.energy || {};
@@ -1562,6 +1590,11 @@ function renderEnergy(d, L) {
     ${card("Meter check", meterCheck(d), {
       help: "Compares metered energy on days with control against a weather-adjusted baseline from days without it, and checks the result against the twin. An A/B trial is a stronger check.",
       docs: true,
+    })}
+  </div>
+  <div class="row">
+    ${card("Power draw", powerFit(d), {
+      help: "What the heat pump draws while running, worked out from your whole-home meter and the hours it ran. The ± is a rough 95% range. Energy, cost and CO₂ use these figures once they exist.",
     })}
   </div>`;
 }

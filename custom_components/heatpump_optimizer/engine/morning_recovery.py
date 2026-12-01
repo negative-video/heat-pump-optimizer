@@ -218,15 +218,29 @@ def recovery_floors(
     window: MorningWindow,
     config: MorningRecoveryConfig,
     start: datetime,
+    step: float | None = None,
 ) -> dict[datetime, float]:
-    """Heat floor for every hour of the window, given the recovery start."""
+    """Heat floor for every hour of the window, given the recovery start.
+
+    With ``step``, the floor climbs by that much each hour from the start
+    rather than jumping to the daytime floor. A thermostat that brings in
+    strip heat when the room is far below the setpoint is never shown a gap
+    that large.
+    """
     held = hold_floor(window, config)
+
+    def target(hour: datetime) -> float:
+        if step is None or step <= 0:
+            return window.day_floor
+        hours_in = int((hour - start).total_seconds() // 3600) + 1
+        return min(window.day_floor, held + step * hours_in)
+
     floors: dict[datetime, float] = {}
     for hour in window.hold_hours:
-        floors[hour] = window.day_floor if hour >= start else held
+        floors[hour] = target(hour) if hour >= start else held
     for hour in window.early_hours:
         # Still inside the sleep window: keep the night floor until recovery
         # begins, then lift it early so the house arrives on time.
         if hour >= start:
-            floors[hour] = window.day_floor
+            floors[hour] = target(hour)
     return floors
