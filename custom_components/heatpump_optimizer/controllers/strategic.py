@@ -7,7 +7,7 @@ shoulder day handling, and comfort range adjustments.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 
@@ -55,6 +55,11 @@ MODE_TIEBREAK_HOURS = 3
 # Lead used for a warm-by recovery whose deadline lies beyond the simulated
 # horizon, where there is nothing to size it against yet.
 DEFAULT_RECOVERY_LEAD_HOURS = 2
+# Sleep hours this far before a morning's target belong to that night.
+NIGHT_LOOKBACK_HOURS = 14
+# A shallower setback than the occupant configured has to save at least this
+# much simulated energy before the planner holds the house warmer overnight.
+STRIP_AVOIDANCE_MIN_SAVING_KWH = 0.5
 
 
 def _hour_key(time: datetime) -> datetime:
@@ -777,6 +782,7 @@ class StrategicPlanner:
             if window.deadline <= now:
                 continue
             remembered = self._recovery_starts.get(window.key)
+            strips: dict[str, float | None] = {}
             if remembered is not None and remembered <= now_hour:
                 # Already under way. A later, more optimistic simulation does
                 # not get to drop the setpoint back and start over.
@@ -784,7 +790,7 @@ class StrategicPlanner:
             elif config.mode == RECOVERY_WAIT_FOR_WARMTH:
                 start = wait_for_warmth_start(window, config)
             else:
-                start = self._search_warm_by_start(
+                start, window, strips = self._search_recovery(
                     window,
                     config,
                     bands,
@@ -793,8 +799,10 @@ class StrategicPlanner:
                     mode,
                     dual,
                     now_hour,
+                    sleep_ceiling=self._clamp_to_safety(sleep["comfort_heat"])[1],
                 )
             self._recovery_starts[window.key] = start
+            self._apply_night_floor(bands, window, now_hour)
             self._apply_recovery(bands, window, config, start)
             self._recovery_plan.append(
                 {
@@ -803,6 +811,7 @@ class StrategicPlanner:
                     "recovery_start": start.isoformat(),
                     "night_floor": window.night_floor,
                     "day_floor": window.day_floor,
+                    **strips,
                 }
             )
             _LOGGER.debug(
@@ -851,6 +860,99 @@ class StrategicPlanner:
             band["heat"] = (band["heat"][0], max(band["heat"][1], target))
             band["heat_target"] = target if target > band["heat"][0] + 1e-6 else None
 
+    @staticmethod
+    def _apply_night_floor(bands: dict[datetime, dict], window: MorningWindow, now_hour: datetime) -> None:
+        """Hold the window's night floor through the sleep hours before it.
+
+        A no-op for the configured floor. When the search chose a shallower
+        setback, this is where the night's bands are lifted to it.
+        """
+        night_start = window.deadline - timedelta(hours=NIGHT_LOOKBACK_HOURS)
+        for hour, band in bands.items():
+            if not band.get("sleep") or not band.get("home"):
+                continue
+            if hour < now_hour or hour < night_start or hour >= window.deadline:
+                continue
+            low, high = band["heat"]
+            if low < window.night_floor:
+                band["heat"] = (window.night_floor, max(high, window.night_floor))
+
+    def _search_recovery(
+        self,
+        window: MorningWindow,
+        config: MorningRecoveryConfig,
+        bands: dict[datetime, dict],
+        forecast: list[ForecastPoint],
+        indoor_temp: float,
+        mode: str,
+        dual: bool,
+        now_hour: datetime,
+        sleep_ceiling: float,
+    ) -> tuple[datetime, MorningWindow, dict[str, float | None]]:
+        """Recovery start, and how deep a setback the night can afford.
+
+        A deep setback saves a little overnight and can cost a lot at dawn:
+        the recovery is a long compressor run in the coldest hour, which is
+        exactly what makes a thermostat bring in strip heat. So when the
+        plan with the configured night floor is simulated to use strips,
+        shallower setbacks (never above the sleep band's own ceiling) are
+        simulated too, and the cheapest plan in kWh wins. A shallower
+        setback has to beat the configured one by a clear margin: the
+        occupant chose that floor.
+
+        Returns the start, the window with the chosen night floor, and what
+        the plan record says about strips.
+        """
+        simulator = self.optimizer.simulator
+
+        def trial(floor: float) -> tuple[datetime, MorningWindow, float | None, float | None]:
+            win = replace(window, night_floor=floor)
+            trial_bands = {hour: dict(band) for hour, band in bands.items()}
+            self._apply_night_floor(trial_bands, win, now_hour)
+            start, simulation = self._search_warm_by_start(
+                win, config, trial_bands, forecast, indoor_temp, mode, dual, now_hour
+            )
+            if simulation is None:
+                return start, win, None, None
+            return start, win, simulator.total_energy_kwh(simulation), simulator.total_aux_runtime(simulation)
+
+        start, chosen, energy, strip_min = trial(window.night_floor)
+        info: dict[str, float | None] = {
+            "strip_minutes": None if strip_min is None else round(strip_min, 0),
+            "energy_kwh": None if energy is None else round(energy, 2),
+        }
+        if energy is None or not strip_min:
+            return start, chosen, info
+
+        # Strips are expected. Would a shallower setback be cheaper overall?
+        top = min(window.day_floor, sleep_ceiling)
+        base_energy, base_strip = energy, strip_min
+        for floor in sorted({round(window.night_floor + (top - window.night_floor) * f, 1) for f in (0.5, 1.0)}):
+            if floor <= window.night_floor + 0.25:
+                continue
+            t_start, t_window, t_energy, t_strip = trial(floor)
+            if t_energy is None:
+                continue
+            if t_energy < energy - STRIP_AVOIDANCE_MIN_SAVING_KWH:
+                start, chosen, energy, strip_min = t_start, t_window, t_energy, t_strip
+        if chosen.night_floor > window.night_floor:
+            info = {
+                "strip_minutes": round(strip_min or 0.0, 0),
+                "energy_kwh": round(energy, 2),
+                # What the configured setback would have done instead.
+                "configured_night_floor": window.night_floor,
+                "configured_strip_minutes": round(base_strip, 0),
+                "configured_energy_kwh": round(base_energy, 2),
+            }
+            _LOGGER.info(
+                "Night floor held at %.1fF instead of %.1fF: %.1f kWh less, %d fewer strip minutes at recovery",
+                chosen.night_floor,
+                window.night_floor,
+                base_energy - energy,
+                base_strip - (strip_min or 0.0),
+            )
+        return start, chosen, info
+
     def _recovery_entries(
         self,
         bands: dict[datetime, dict],
@@ -892,18 +994,21 @@ class StrategicPlanner:
         mode: str,
         dual: bool,
         now_hour: datetime,
-    ) -> datetime:
+    ) -> tuple[datetime, list | None]:
         """Latest recovery start that is simulated to be warm by the target.
 
         Just in time, because every earlier hour of recovery is an hour spent
-        holding a warmer house through the coldest part of the day.
+        holding a warmer house through the coldest part of the day. Returns
+        the start and the simulation it was chosen on (None when nothing
+        could be simulated against the target).
         """
         candidates = warm_by_candidates(window, config, now_hour)
         if not candidates:
-            return now_hour
+            return now_hour, None
 
         simulator = self.optimizer.simulator
         earliest = candidates[-1]
+        simulation = None
 
         for start in candidates:  # latest first
             trial = {hour: dict(band) for hour, band in bands.items()}
@@ -914,7 +1019,7 @@ class StrategicPlanner:
                 # Target beyond the simulated horizon: nothing to size
                 # against yet, so use a plain lead and refine on a later run.
                 fallback = window.deadline - timedelta(hours=DEFAULT_RECOVERY_LEAD_HOURS)
-                return min(candidates, key=lambda h: abs((h - fallback).total_seconds()))
+                return min(candidates, key=lambda h: abs((h - fallback).total_seconds())), None
             # Arrival is the warmest the house gets between the start and the
             # target. Reading the temperature at the target instant instead
             # would need the thermostat differential as slack (a warm house
@@ -922,7 +1027,7 @@ class StrategicPlanner:
             # that was still a degree short count as on time.
             arrived = self._simulated_peak_between(simulation, start, window.deadline)
             if arrived is not None and arrived >= window.day_floor - RECOVERY_TOLERANCE_F:
-                return start
+                return start, simulation
 
         # Nothing arrives on time: start as early as allowed and say so.
         _LOGGER.info(
@@ -931,7 +1036,7 @@ class StrategicPlanner:
             window.deadline.isoformat(),
             earliest.isoformat(),
         )
-        return earliest
+        return earliest, simulation
 
     @staticmethod
     def _simulated_temp_at(simulation, when: datetime) -> float | None:

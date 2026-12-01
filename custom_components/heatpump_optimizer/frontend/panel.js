@@ -1455,7 +1455,15 @@ function recoveriesTable(d, short) {
     const bar = r.minutes == null ? "not reached" : r.minutes === 0 ? "already warm" : `<span class="inbar"><i style="width:${Math.min(100, (r.minutes / longest) * 100).toFixed(1)}%"></i></span>${fmt(r.minutes, 0)}${backup}`;
     return [dayLabel(r.start.slice(0, 10)), hm(r.start), temp(r.out, 0), temp(r.in, 1), hm(r.arrived), bar, late];
   });
-  for (const p of planned) rows.push({ cls: "planrow", cells: [dayLabel(p.start.slice(0, 10)), hm(p.start), "", "", `due ${hm(p.deadline)}`, "planned", ""] });
+  for (const p of planned) {
+    // What the plan expects of backup heat, and what a shallower setback is saving.
+    let note = "planned";
+    if (p.strip_minutes > 0.5) note += `<span class="cell-sub">about ${fmt(p.strip_minutes, 0)} min of backup heat</span>`;
+    if (p.configured_night_floor != null && p.configured_energy_kwh != null && p.energy_kwh != null) {
+      note += `<span class="cell-sub">holding ${setpoint(p.night_floor)} overnight, not ${setpoint(p.configured_night_floor)}: ${kwh(p.configured_energy_kwh - p.energy_kwh, 1)} less</span>`;
+    }
+    rows.push({ cls: "planrow", cells: [dayLabel(p.start.slice(0, 10)), hm(p.start), "", "", `due ${hm(p.deadline)}`, note, ""] });
+  }
   return table(["Day", "Started", ["Outdoor", "num wide"], ["Indoor", "num wide"], "Warm at", ["Minutes", "wrap"], "Deadline"], rows);
 }
 
@@ -1665,11 +1673,13 @@ function auxDays(tw, W) {
   });
   const c = win.classes || {};
   const k = win.kwh || {};
+  const cost = win.cost || {};
+  const paid = (v) => (v == null || !(v > 0) ? "" : `, ${money(v)}`);
   const share = num(win.share);
   return (
     legend([["k-box k-hatch", "Warming up after a setback"], ["k-box k-aux", "Cold weather"], ["k-box k-drift", "Other"]]) +
     stackedBars({ key: "aux-days", W, h: 130, unit: "Hours per day", label: "Backup heat hours by day and cause", rows, slots: 10, maxBar: 18 }) +
-    `<div class="statline"><span>warming up ${fmt(c.recovery, 1)} h, ${kwh(k.recovery, 0)}</span><span>cold ${fmt(c.cold, 1)} h, ${kwh(k.cold, 0)}</span><span>other ${fmt(c.other, 1)} h</span>${share == null ? "" : `<span>${fmt(share * 100, 0)}% of heating energy${aux.kwh_label === "assumed" ? " (assumed watts)" : ""}</span>`}</div>`
+    `<div class="statline"><span>warming up ${fmt(c.recovery, 1)} h, ${kwh(k.recovery, 0)}${paid(cost.recovery)}</span><span>cold ${fmt(c.cold, 1)} h, ${kwh(k.cold, 0)}${paid(cost.cold)}</span><span>other ${fmt(c.other, 1)} h</span>${share == null ? "" : `<span>${fmt(share * 100, 0)}% of heating energy${aux.kwh_label === "assumed" ? " (assumed watts)" : ""}</span>`}</div>`
   );
 }
 

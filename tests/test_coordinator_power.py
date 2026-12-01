@@ -316,6 +316,22 @@ class TestMixin:
         assert model.hvac_power_watts("heat", 10.0, aux_active=True) == pytest.approx(3600.0 + 9000.0)
         assert c._apply_power_fit(None) is None
 
+    def test_planner_gets_the_learned_strip_rule(self):
+        c = _Coordinator()
+        c._aux_heat_type = "electric_strip"
+        model = PerformanceModel.from_defaults()
+        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda: None))
+        assert not hasattr(c._apply_strip_rule(model), "aux_rule")  # not learned yet
+        rule = {"runtime_min": 35.0, "lockout_f": 38.0}
+        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda: rule))
+        assert c._apply_strip_rule(model).aux_rule == rule
+
+    def test_no_strip_rule_for_a_gas_furnace(self):
+        c = _Coordinator()
+        c._aux_heat_type = "gas"
+        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda: {"runtime_min": 35.0, "lockout_f": 38.0}))
+        assert not hasattr(c._apply_strip_rule(PerformanceModel.from_defaults()), "aux_rule")
+
     def test_data_for_entities(self):
         c = _Coordinator()
         data = c._power_fit_data(datetime(2026, 1, 5, tzinfo=UTC))

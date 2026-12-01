@@ -1295,6 +1295,10 @@ class TwinLedger:
         def block(recs: list[dict]) -> dict:
             classes = {"recovery": 0.0, "cold": 0.0, "other": 0.0}
             kwh = dict.fromkeys(classes, 0.0)
+            # Money and carbon by cause, at each day's own price and intensity.
+            # None once any day with strip heat lacks one.
+            cost: dict[str, float | None] = dict.fromkeys(classes, 0.0)
+            co2: dict[str, float | None] = dict.fromkeys(classes, 0.0)
             aux_kwh = e_total = 0.0
             bins: dict[int, float] = defaultdict(float)
             days_with = 0
@@ -1304,6 +1308,11 @@ class TwinLedger:
                     h = r.get("aux", {}).get(c, 0.0)
                     classes[c] += h
                     kwh[c] += h * w.aux / 1000.0
+                    if h > 0:
+                        for totals, key in ((cost, "price_w"), (co2, "co2_w")):
+                            rate = r["actual"].get(key)
+                            if totals[c] is not None:
+                                totals[c] = None if rate is None else totals[c] + h * w.aux / 1000.0 * rate
                 aux_kwh += r["actual"]["aux_h"] * w.aux / 1000.0
                 e_total += actual_e(r)
                 for b, h in (r.get("aux_bins") or {}).items():
@@ -1312,6 +1321,8 @@ class TwinLedger:
             return {
                 "classes": {c: round(v, 2) for c, v in classes.items()},
                 "kwh": {c: round(v, 1) for c, v in kwh.items()},
+                "cost": {c: _r(v, 2) for c, v in cost.items()},
+                "co2_g": {c: _r(v, 0) for c, v in co2.items()},
                 "share": round(aux_kwh / e_total, 3) if e_total > 0 else None,
                 "bins": [{"bin": b, "hours": round(h, 2)} for b, h in sorted(bins.items())],
                 "days_with_aux": days_with,
@@ -1320,11 +1331,13 @@ class TwinLedger:
         replay_aux = sum(r["arms"]["replay"]["aux_h"] for r in win)
         actual_aux = sum(r["actual"]["aux_h"] for r in win)
         plan_recs = [r for r in win if "plan" in r["arms"]]
-        assumed = any((r.get("watts") or {}).get("aux_source") == "assumed" for r in win)
+        sources = {(r.get("watts") or {}).get("aux_source") for r in win}
+        assumed = "assumed" in sources
         return {
             "window": block(win),
             "season": block(season),
-            "kwh_label": "assumed" if assumed else "configured",
+            # "fitted": the strip size was learned from the whole-home meter.
+            "kwh_label": "assumed" if assumed else ("fitted" if sources == {"fitted"} else "configured"),
             "days": [
                 {"d": r["date"], **{c: round(r.get("aux", {}).get(c, 0.0), 2) for c in ("recovery", "cold", "other")}}
                 for r in win

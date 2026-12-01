@@ -190,6 +190,22 @@ class PowerFitMixin:
             model.aux_power_watts = fit.strip_watts
         return model
 
+    def _apply_strip_rule(self, model: Any) -> Any:
+        """Give a performance model the learned rule for when strips come on.
+
+        The twin learns it from real strip starts: how long the compressor
+        had run, and how warm it can be outside and still happen. Without it
+        the planner only expects strips near the balance point, and misses
+        the ones a long morning recovery brings in on a merely cold day.
+        """
+        if model is None or getattr(self, "_aux_heat_type", "unknown") not in ("electric_strip", "unknown"):
+            return model
+        twin_fit = getattr(getattr(self, "twin_ledger", None), "fit", None)
+        rule = twin_fit.aux_rule() if twin_fit is not None and hasattr(twin_fit, "aux_rule") else None
+        if isinstance(rule, dict) and rule.get("runtime_min") is not None and rule.get("lockout_f") is not None:
+            model.aux_rule = rule
+        return model
+
     def _power_fit_data(self, now: datetime | None = None) -> dict[str, Any]:
         """What the entities and the panel show about the fit."""
         fit = getattr(self, "power_fit", None)

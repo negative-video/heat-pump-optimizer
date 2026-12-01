@@ -467,3 +467,35 @@ class TestPersistence:
         acc = accuracy(recs)
         assert acc["indoor_mae"] == pytest.approx(0.5)
         assert actual_e(recs[0]) == pytest.approx(30.0)
+
+
+class TestStripCostByCause:
+    def _days(self, price=0.18, co2=400.0, aux_source="fitted"):
+        recs = []
+        for i, d in enumerate(_days(10)):
+            rec = _rec(d, act=(10.0, 0.0, 1.0 if i < 4 else 0.0))
+            rec["watts"] = {**rec["watts"], "aux": 9000.0, "aux_source": aux_source}
+            if price is not None:
+                rec["actual"]["price_w"] = price
+            if co2 is not None:
+                rec["actual"]["co2_w"] = co2
+            recs.append(rec)
+        return _ledger_with(recs)
+
+    def test_recovery_strips_priced_at_each_days_rate(self):
+        win = self._days().aux_stats("2026-01-10")["window"]
+        # Four mornings, an hour of 9 kW strips each.
+        assert win["kwh"]["recovery"] == 36.0
+        assert win["cost"]["recovery"] == pytest.approx(36.0 * 0.18)
+        assert win["co2_g"]["recovery"] == pytest.approx(36.0 * 400.0)
+        assert win["cost"]["cold"] == 0.0
+
+    def test_no_price_means_no_cost_not_a_guess(self):
+        win = self._days(price=None).aux_stats("2026-01-10")["window"]
+        assert win["cost"]["recovery"] is None
+        assert win["kwh"]["recovery"] == 36.0
+
+    def test_label_says_where_the_strip_size_came_from(self):
+        assert self._days().aux_stats("2026-01-10")["kwh_label"] == "fitted"
+        assert self._days(aux_source="configured").aux_stats("2026-01-10")["kwh_label"] == "configured"
+        assert self._days(aux_source="assumed").aux_stats("2026-01-10")["kwh_label"] == "assumed"

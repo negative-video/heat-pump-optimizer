@@ -2587,7 +2587,5 @@ class HeatPumpOptimizerCoordinator(
         predictable, conservative direction rather than an unpredictable one.
         """
         profiler_model = self.profiler.to_performance_model()
-        if profiler_model is not None:
-            return self._apply_power_fit(profiler_model)
-
-        return self._apply_power_fit(self.model)
+        model = profiler_model if profiler_model is not None else self.model
+        return self._apply_strip_rule(self._apply_power_fit(model))

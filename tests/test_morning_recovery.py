@@ -397,3 +397,69 @@ def test_warm_by_reaches_the_floor_not_a_degree_short(outdoor):
     start = datetime.fromisoformat(planner.recovery_plan[0]["recovery_start"])
     climb = [p.indoor_temp for p in schedule.simulation if start <= p.time <= _hour(9)]
     assert max(climb) >= 63.0 - 0.5
+
+
+# ── Strip heat and how deep a setback the night can afford ──────────
+
+EVENING = NOW - timedelta(hours=5)  # Tuesday 21:00, an hour before the sleep window
+
+
+def _strip_planner(sleep_ceiling: float = 64.0, lockout_f: float = 40.0) -> StrategicPlanner:
+    """A house whose thermostat brings in strips on a long run in the cold.
+
+    Compressor: +1.5 F/hr at 30 F outdoor. Strips: +4 F/hr, 9 kW on top.
+    """
+    model = _model()
+    heat = (0.04, 0.3)
+    model._heat_deltas = {int(k): v for k, v in _bins(10, 55, *heat).items()}
+    model._heat_trendline = {"slope": heat[0], "intercept": heat[1]}
+    model._aux_heat_deltas = dict.fromkeys(range(10, 56), 4.0)
+    model._aux_heat_trendline = {"slope": 0.0, "intercept": 4.0}
+    model.aux_power_watts = 9000.0
+    model.aux_rule = {"runtime_min": 30.0, "lockout_f": lockout_f}
+    sleep = dict(SLEEP)
+    sleep["comfort_heat"] = (59.0, sleep_ceiling)
+    return StrategicPlanner(
+        optimizer=ScheduleOptimizer(model, ThermalSimulator(model)),
+        resist_balance_point=50.0,
+        sleep_config=sleep,
+        safety_limits=(58.0, 81.0),
+        morning_recovery=MorningRecoveryConfig(mode=RECOVERY_WARM_BY),
+    )
+
+
+class TestStripAvoidance:
+    def test_cold_night_holds_a_shallower_setback(self):
+        """Recovering 4 F at dawn brings in strips; holding the house warmer is cheaper."""
+        planner = _strip_planner()
+        schedule = _optimize(planner, _forecast(30.0, start=EVENING), indoor=63.0, now=EVENING)
+        plan = planner.recovery_plan[0]
+        assert plan["configured_night_floor"] == 59.0
+        assert plan["night_floor"] > 59.0
+        assert plan["configured_strip_minutes"] > 0
+        assert plan["strip_minutes"] < plan["configured_strip_minutes"]
+        assert plan["energy_kwh"] < plan["configured_energy_kwh"] - 0.5
+        # The night's setpoints are the held floor, not the configured one.
+        overnight = [e for e in schedule.entries if _hour(0) <= e.start_time < _hour(5)]
+        assert overnight and all(e.target_temp >= plan["night_floor"] for e in overnight)
+
+    def test_mild_night_keeps_the_configured_setback(self):
+        """Above the lockout no strips are expected, so the occupant's floor stands."""
+        planner = _strip_planner()
+        _optimize(planner, _forecast(45.0, start=EVENING), indoor=63.0, now=EVENING)
+        plan = planner.recovery_plan[0]
+        assert plan["night_floor"] == 59.0
+        assert not plan["strip_minutes"]
+        assert "configured_night_floor" not in plan
+
+    def test_never_warmer_than_the_sleep_band_allows(self):
+        planner = _strip_planner(sleep_ceiling=61.0)
+        _optimize(planner, _forecast(30.0, start=EVENING), indoor=63.0, now=EVENING)
+        assert planner.recovery_plan[0]["night_floor"] <= 61.0
+
+    def test_plan_without_strips_reports_none_expected(self):
+        planner = _planner(MorningRecoveryConfig(mode=RECOVERY_WARM_BY))
+        _optimize(planner, _forecast(40.0))
+        plan = planner.recovery_plan[0]
+        assert plan["strip_minutes"] == 0
+        assert plan["energy_kwh"] > 0

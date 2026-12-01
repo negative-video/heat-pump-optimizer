@@ -261,6 +261,12 @@ class DashboardMixin:
                     "deadline": _local_stamp(plan.get("target_time")),
                     "night_floor": plan.get("night_floor"),
                     "day_floor": plan.get("day_floor"),
+                    # Strip heat the plan expects, and what the configured setback would have cost.
+                    "strip_minutes": plan.get("strip_minutes"),
+                    "energy_kwh": plan.get("energy_kwh"),
+                    "configured_night_floor": plan.get("configured_night_floor"),
+                    "configured_strip_minutes": plan.get("configured_strip_minutes"),
+                    "configured_energy_kwh": plan.get("configured_energy_kwh"),
                 }
                 for plan in self.strategic.recovery_plan
             ],
