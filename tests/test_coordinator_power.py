@@ -295,7 +295,8 @@ class TestMixin:
         assert fresh.power_fit.to_dict() == c.power_fit.to_dict()
         assert len(fresh.power_hours.hours) == len(c.power_hours.hours)
         fresh.sensor_hub.set_power_fit.assert_called_once()
-        fresh.twin_ledger.reprice.assert_not_called()  # the ledger was saved already re-priced
+        # Setup always re-prices once, so a changed option reaches history without waiting for a fit.
+        fresh.twin_ledger.reprice.assert_called_once()
 
     def test_thermostat_unavailable_is_not_runtime(self):
         c = _Coordinator()
@@ -317,6 +318,19 @@ class TestMixin:
         assert model.hvac_power_watts("heat", 40.0) == pytest.approx(3300.0)
         assert model.hvac_power_watts("heat", 10.0, aux_active=True) == pytest.approx(3600.0 + 9000.0)
         assert c._apply_power_fit(None) is None
+
+    def test_setup_reprices_history_even_with_nothing_stored(self):
+        """A cleared power sensor or a new strip size must not wait a week for the first fit."""
+        c = _Coordinator()
+        _run(c._async_load_power_fit())
+        c.twin_ledger.reprice.assert_called_once()
+        assert c._twin_summary_cache is None
+
+    def test_a_failed_reprice_does_not_stop_setup(self):
+        c = _Coordinator()
+        c.twin_ledger.reprice.side_effect = RuntimeError("boom")
+        _run(c._async_load_power_fit())
+        assert c._twin_summary_cache == "stale"
 
     def test_planner_gets_the_learned_strip_rule(self):
         c = _Coordinator()

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.2
+
+### Fixed
+
+- Past days are re-priced when the integration starts, so removing the HVAC power sensor or changing the strip heat size takes effect on history at once. It used to wait for the next power fit.
+
 ## 0.10.1
 
 ### Added

@@ -50,19 +50,35 @@ class PowerFitMixin:
         return self._power_store
 
     async def _async_load_power_fit(self) -> None:
-        """Restore the hourly record and the last fit."""
+        """Restore the hourly record and the last fit, then re-price stored days."""
         try:
             stored = await self._power_storage().async_load()
         except Exception:  # noqa: BLE001 - a bad file must not stop setup
             _LOGGER.warning("Could not load the power fit store; starting fresh", exc_info=True)
+            stored = None
+        if stored:
+            self.power_hours = PowerHourStore.from_dict(stored.get("hours"), self.hass.config.time_zone or "UTC")
+            self._install_power_fit(PowerFit.from_dict(stored.get("fit")), reprice=False)
+            estimates = stored.get("strip_estimates")
+            if isinstance(estimates, dict):
+                self.strip_estimates = {str(k): float(v) for k, v in estimates.items() if isinstance(v, (int, float))}
+        self._reprice_stored_days()
+
+    def _reprice_stored_days(self) -> None:
+        """Bring stored days' watt constants in line with the options as they are now.
+
+        Setup runs on every start and after every options change, so a
+        removed power sensor or a corrected strip size reaches history at
+        once, without waiting for the next power fit.
+        """
+        try:
+            changed = self.twin_ledger.reprice(base_model=self._get_active_model(), **self._twin_close_kwargs())
+        except Exception:  # noqa: BLE001 - history keeps its old figures; setup must go on
+            _LOGGER.warning("Re-pricing stored days failed", exc_info=True)
             return
-        if not stored:
-            return
-        self.power_hours = PowerHourStore.from_dict(stored.get("hours"), self.hass.config.time_zone or "UTC")
-        self._install_power_fit(PowerFit.from_dict(stored.get("fit")), reprice=False)
-        estimates = stored.get("strip_estimates")
-        if isinstance(estimates, dict):
-            self.strip_estimates = {str(k): float(v) for k, v in estimates.items() if isinstance(v, (int, float))}
+        if changed:
+            self._twin_summary_cache = None
+            _LOGGER.info("Re-priced %d stored days with the current power settings", changed)
 
     async def _async_save_power_fit(self) -> None:
         await self._power_storage().async_save(
@@ -192,13 +208,7 @@ class PowerFitMixin:
         if hub is not None:
             hub.set_power_fit(fit)
         if reprice:
-            try:
-                changed = self.twin_ledger.reprice(base_model=self._get_active_model(), **self._twin_close_kwargs())
-            except (KeyError, ValueError, TypeError, AttributeError):
-                _LOGGER.warning("Re-pricing stored days with the new power fit failed", exc_info=True)
-            else:
-                if changed:
-                    self._twin_summary_cache = None
+            self._reprice_stored_days()
 
     def _apply_power_fit(self, model: Any) -> Any:
         """Give a performance model the fitted draw, so plans are costed with it."""
