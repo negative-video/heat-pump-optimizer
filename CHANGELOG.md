@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.10.0
+
+### Added
+
+- **The heat pump's draw is learned from a whole-home meter.** Set **Whole-home energy statistic** under Energy, price & carbon to the statistic your Energy dashboard uses for grid consumption. The integration then works out what the compressor draws at each outdoor temperature and how big the strip heat is, from the hours each ran. It needs about a week and 30 hours of running before the first result.
+  - The meter is checked hourly and its last seven days are re-read each time, so it works with meters that publish late or revise hours. A day is used once its readings stop changing.
+  - Appliances you have configured each get their own term, so they are not counted as the heat pump.
+  - Energy, cost and CO₂ use the learned figures once they exist, and stored days are re-priced. A power sensor on the unit itself still takes priority.
+- **Three sensors for the Energy dashboard:** HVAC power, Heat pump energy and Strip heat energy.
+- **Strip heat is weighed when the night is planned.** With Warm by a set time, if the morning warm-up is expected to need strip heat, the planner checks whether holding the house warmer overnight uses less energy in total, and does that when it saves at least 0.5 kWh. It never goes above the sleep heating maximum. **Avoid backup heat at warm-up** in Sleep schedule turns this off.
+- The planned morning on the Energy tab shows the backup heat it expects. The Backup heat card on Savings shows cost by cause.
+- **Strip heat no signal saw is estimated from the meter.** For homes with no way to detect strip heat, or hours when the probe was down. The estimate is an attribute of Strip heat energy and is not added to any total. A large appliance running in a cold hour can be mistaken for strips.
+
+### Changed
+
+- **Strip heat detection from a duct probe is rebuilt.** It learns the supply temperature with the compressor alone and reports strips while the duct sits well above that. The old fixed thresholds (110°F, or 100°F and rising) missed strips that held a steady temperature below them.
+- A thermostat that reports its running equipment is used first, then the sensor you chose, then the duct probe. The Aux heat running sensor says which one answered.
+- The planner now uses the rule the twin learns for when your thermostat brings in strips, including a large gap to the setpoint.
+- **The power estimate during strip heat is compressor plus strips.** It was the strip size alone. Strip heat size means the strips only.
+
+### Fixed
+
+- Clearing an entity under Energy, price & carbon or HVAC system now removes it. The old value was kept, and a discovered sensor was suggested again.
+
 ## 0.9.0
 
 ### Changed
