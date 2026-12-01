@@ -457,9 +457,30 @@ class TestStripAvoidance:
         _optimize(planner, _forecast(30.0, start=EVENING), indoor=63.0, now=EVENING)
         assert planner.recovery_plan[0]["night_floor"] <= 61.0
 
+    def test_switched_off_keeps_the_configured_setback_and_still_reports(self):
+        planner = _strip_planner()
+        planner.morning_recovery = MorningRecoveryConfig(mode=RECOVERY_WARM_BY, avoid_strips=False)
+        _optimize(planner, _forecast(30.0, start=EVENING), indoor=63.0, now=EVENING)
+        plan = planner.recovery_plan[0]
+        assert plan["night_floor"] == 59.0
+        assert plan["strip_minutes"] > 0  # the expectation is still shown
+        assert "configured_night_floor" not in plan
+
     def test_plan_without_strips_reports_none_expected(self):
         planner = _planner(MorningRecoveryConfig(mode=RECOVERY_WARM_BY))
         _optimize(planner, _forecast(40.0))
         plan = planner.recovery_plan[0]
         assert plan["strip_minutes"] == 0
         assert plan["energy_kwh"] > 0
+
+
+def test_a_big_setpoint_gap_brings_strips_in_at_once():
+    """With a learned gap rule, the simulator does not wait out the runtime."""
+    engaged = ThermalSimulator._aux_runtime_engaged
+    rule = {"runtime_min": 30.0, "lockout_f": 40.0, "gap_f": 3.0}
+    assert engaged(rule, 30.0, 59.0, 63.0, 0.0) is True  # 4 F below, no runtime yet
+    assert engaged(rule, 30.0, 61.0, 63.0, 5.0) is False  # 2 F below, short run
+    assert engaged(rule, 30.0, 61.0, 63.0, 30.0) is True  # the runtime still does it
+    assert engaged(rule, 45.0, 59.0, 63.0, 60.0) is False  # too warm outside
+    assert engaged(rule, 30.0, 63.0, 63.0, 60.0) is False  # already there
+    assert engaged({"runtime_min": 30.0, "lockout_f": 40.0}, 30.0, 59.0, 63.0, 0.0) is False

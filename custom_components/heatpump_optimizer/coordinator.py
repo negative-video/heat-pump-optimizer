@@ -2570,6 +2570,7 @@ class HeatPumpOptimizerCoordinator(
             weekend_time=parse_time(raw.get("weekend_time"), defaults.weekend_time),
             hold_temp=hold,
             warm_outdoor_temp=warm if warm is not None else defaults.warm_outdoor_temp,
+            avoid_strips=bool(raw.get("avoid_strips", defaults.avoid_strips)),
         )
 
     def _get_active_model(self):

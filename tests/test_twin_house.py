@@ -274,7 +274,14 @@ class TestTwinFit:
         d = _blank_day("2026-01-10", [20.0] * 24, aux_runs=[[300, 330, 18.0, 30.0], [400, 410, 25.0]])
         fit = TwinFit(LAT, LON)
         fit.add_day(d)
-        assert fit.aux_starts == [[30.0, 18.0]]
+        # Rows recorded before the gap was kept have none.
+        assert fit.aux_starts == [[30.0, 18.0, None]]
+
+    def test_aux_starts_keep_the_setpoint_gap(self):
+        d = _blank_day("2026-01-10", [20.0] * 24, aux_runs=[[300, 330, 18.0, 2.0, 3.5]])
+        fit = TwinFit(LAT, LON)
+        fit.add_day(d)
+        assert fit.aux_starts == [[2.0, 18.0, 3.5]]
 
 
 class TestAuxRule:
@@ -283,6 +290,19 @@ class TestAuxRule:
         rule = learn_aux_rule(starts)
         assert rule["runtime_min"] == 30.0
         assert rule["lockout_f"] == pytest.approx(29.0)  # index int(0.99 * 20) of 21 sorted values
+
+    def test_gap_rule_needs_enough_quick_starts(self):
+        """Strips that came on at once were brought in by the gap to the setpoint."""
+        slow = [[35.0, 20.0 + i % 5, 1.0] for i in range(12)]
+        quick = [[0.0, 22.0, gap] for gap in (3.0, 3.5, 4.0, 4.0, 5.0, 6.0)]
+        rule = learn_aux_rule(slow + quick)
+        assert rule["gap_f"] == 3.0
+        assert rule["runtime_min"] == 35.0  # the quick starts do not drag the runtime down
+        assert "gap_f" not in learn_aux_rule(slow + quick[:3])
+
+    def test_old_rows_without_a_gap_still_learn_the_runtime(self):
+        rule = learn_aux_rule([[30.0, 10.0 + i] for i in range(20)])
+        assert rule["runtime_min"] == 30.0 and "gap_f" not in rule
 
     def test_too_few_starts(self):
         assert learn_aux_rule([[30.0, 20.0]] * (TWIN_AUX_MIN_STARTS - 1)) is None

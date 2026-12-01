@@ -214,3 +214,70 @@ class TestBins:
         assert pf._group_bins([0.0] * 4) == []
         # The thinnest bin joins its bigger neighbour, and so on until none is thin.
         assert pf._group_bins([30.0, 4.0, 2.0, 40.0]) == [[0], [1, 2, 3]]
+
+
+# ── Strip hours nobody saw ───────────────────────────────────────────
+
+
+def _blind_house(dryer_at=None):
+    """A winter house whose strips ran unseen on cold mornings."""
+    rows = make_house(days=60)
+    truth = {}
+    for r in rows:
+        cold_run = r.heat_h >= 0.5 and r.outdoor is not None and r.outdoor <= 45.0
+        if cold_run:
+            truth[r.ts] = r.aux_h
+            r.aux_h = None  # nothing was watching
+    if dryer_at is not None:
+        rows[dryer_at].kwh += 5.0
+    return rows, truth
+
+
+class TestInferStripHours:
+    def _fit(self, rows):
+        # With cold heating hours hidden, the compressor is fitted on the rest.
+        fit = fit_power(rows)
+        assert fit is not None and fit.strip_kw is None
+        return fit
+
+    def test_finds_the_strip_mornings(self):
+        rows, truth = _blind_house()
+        fit = self._fit(rows)
+        found = pf.infer_strip_hours(rows, fit, strip_kw=STRIP_KW)
+        real = {ts for ts, h in truth.items() if h > 0}
+        called = {ts for ts, h in found.items() if h > 0}
+        assert real  # the house did have strip mornings
+        assert len(called & real) >= 0.9 * len(real)
+        assert len(called - real) <= 0.03 * len(found)
+        total_true = sum(truth[ts] for ts in found)
+        assert abs(sum(found.values()) - total_true) < 0.2 * total_true
+
+    def test_never_more_than_the_compressor_ran(self):
+        rows, _ = _blind_house()
+        found = pf.infer_strip_hours(rows, self._fit(rows), strip_kw=STRIP_KW)
+        heat = {r.ts: r.heat_h for r in rows}
+        assert all(0.0 <= h <= heat[ts] + 1e-9 for ts, h in found.items())
+
+    def test_small_loads_are_not_called_strips(self):
+        """A kettle's worth of extra is below the threshold."""
+        rows, truth = _blind_house()
+        quiet = next(i for i, r in enumerate(rows) if r.ts in truth and truth[r.ts] == 0)
+        rows[quiet].kwh += 1.5
+        found = pf.infer_strip_hours(rows, self._fit(rows), strip_kw=STRIP_KW)
+        assert found[rows[quiet].ts] == 0.0
+
+    def test_a_dryer_in_a_cold_heating_hour_is_mistaken_for_strips(self):
+        """The known limit: a large load looks the same from the meter."""
+        rows, truth = _blind_house()
+        quiet = next(i for i, r in enumerate(rows) if r.ts in truth and truth[r.ts] == 0)
+        rows[quiet].kwh += 5.0
+        found = pf.infer_strip_hours(rows, self._fit(rows), strip_kw=STRIP_KW)
+        assert 0.3 < found[rows[quiet].ts] < 0.8  # 5 kWh reads as about half an hour of 9 kW strips
+
+    def test_needs_a_strip_size(self):
+        rows, _ = _blind_house()
+        assert pf.infer_strip_hours(rows, self._fit(rows)) == {}
+
+    def test_seen_hours_are_left_alone(self):
+        rows = make_house()
+        assert pf.infer_strip_hours(rows, fit_power(rows)) == {}

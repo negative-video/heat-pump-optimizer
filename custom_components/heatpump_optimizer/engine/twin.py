@@ -122,7 +122,7 @@ class DayInputs:
     heat_min: list[float]  # hourly compressor-heating minutes, actual
     cool_min: list[float]  # hourly cooling minutes, actual
     aux_min: list[float]  # hourly aux minutes, actual
-    aux_runs: list[list]  # [start_minute, end_minute, mean_outdoor, comp_before_min]
+    aux_runs: list[list]  # [start_minute, end_minute, mean_outdoor, comp_before_min, gap_f (newer rows)]
     controlled: float = 0.0  # fraction of the day the optimizer wrote setpoints
     covered_min: float = 0.0  # minutes with a valid sample
     metered_kwh: float | None = None  # integral of the power sensor

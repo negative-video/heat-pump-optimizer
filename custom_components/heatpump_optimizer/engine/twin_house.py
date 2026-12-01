@@ -60,6 +60,12 @@ TWIN_FIT_MAX_DATES = 800
 TWIN_AUX_MIN_STARTS = 10
 TWIN_AUX_MAX_STARTS = 500
 TWIN_AUX_LOCKOUT_PCT = 0.99
+# Strips that came on with this little compressor runtime behind them were
+# brought in by the gap to the setpoint, not by the runtime.
+TWIN_AUX_QUICK_MIN = 10.0
+TWIN_AUX_MIN_GAP_STARTS = 5
+# The gap that triggers strips is a low percentile of the gaps that did.
+TWIN_AUX_GAP_PCT = 0.1
 
 # A day enters the fit with the section 5 valid-day thresholds.
 FIT_MIN_COVERED_MIN = 1200
@@ -481,18 +487,36 @@ def fold_of(day: str) -> int:
 
 
 def learn_aux_rule(starts: list[list]) -> dict | None:
-    """``{"runtime_min": R, "lockout_f": L}`` from real aux starts.
+    """``{"runtime_min": R, "lockout_f": L}`` (and maybe ``"gap_f": G``) from real aux starts.
 
-    ``starts`` rows are ``[comp_before_min, mean_outdoor]``. ``R`` is the
-    median compressor runtime before aux came on, ``L`` the 99th percentile
-    outdoor temperature at aux start.
+    ``starts`` rows are ``[comp_before_min, mean_outdoor, gap_f]``; older
+    rows have no gap. A thermostat brings strips in two ways. After the
+    compressor has run a while without getting there: ``R`` is the median
+    compressor runtime before aux came on. Or at once, when the room is far
+    below the setpoint: ``G`` is the smallest gap that did it, taken from the
+    starts with next to no compressor runtime before them, and present only
+    when there are enough of those. ``L`` is the 99th percentile outdoor
+    temperature at aux start.
     """
     runs = [float(s[0]) for s in starts if s[0] is not None]
     outs = sorted(float(s[1]) for s in starts if s[1] is not None)
     if len(runs) < TWIN_AUX_MIN_STARTS or len(outs) < TWIN_AUX_MIN_STARTS:
         return None
     lockout = outs[int(TWIN_AUX_LOCKOUT_PCT * (len(outs) - 1))]
-    return {"runtime_min": float(statistics.median(runs)), "lockout_f": round(lockout, 2)}
+    quick = sorted(
+        float(s[2])
+        for s in starts
+        if len(s) >= 3 and s[2] is not None and s[0] is not None and float(s[0]) <= TWIN_AUX_QUICK_MIN and s[2] > 0
+    )
+    slow = [r for r in runs if r > TWIN_AUX_QUICK_MIN]
+    rule = {
+        # Quick starts are the gap's doing, not the runtime's, so they stay out of the median when they can.
+        "runtime_min": float(statistics.median(slow if len(slow) >= TWIN_AUX_MIN_GAP_STARTS else runs)),
+        "lockout_f": round(lockout, 2),
+    }
+    if len(quick) >= TWIN_AUX_MIN_GAP_STARTS:
+        rule["gap_f"] = round(quick[int(TWIN_AUX_GAP_PCT * (len(quick) - 1))], 2)
+    return rule
 
 
 class TwinFit:
@@ -531,7 +555,7 @@ class TwinFit:
         self._note_date(inputs.date)
         for run in inputs.aux_runs:
             if len(run) >= 4 and run[3] is not None:
-                self.aux_starts.append([float(run[3]), run[2]])
+                self.aux_starts.append([float(run[3]), run[2], run[4] if len(run) >= 5 else None])
         self.aux_starts = self.aux_starts[-TWIN_AUX_MAX_STARTS:]
         if not fit_valid(inputs):
             return False

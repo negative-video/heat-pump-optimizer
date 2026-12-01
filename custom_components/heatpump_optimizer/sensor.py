@@ -776,6 +776,15 @@ class StripEnergySensor(OptimizerBaseSensor):
             return None
         return self.coordinator.data.get("strip_kwh_cumulative")
 
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Strip hours the whole-home meter suggests for days no signal covered. Not in the total."""
+        data = self.coordinator.data or {}
+        return {
+            "signal": data.get("aux_signal_source"),
+            "estimated_from_meter_hours": data.get("strip_hours_estimated") or {},
+        }
+
 
 # ── Calendar Occupancy / Pre-conditioning ──────────────────────────
 

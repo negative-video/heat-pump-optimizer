@@ -921,7 +921,7 @@ class StrategicPlanner:
             "strip_minutes": None if strip_min is None else round(strip_min, 0),
             "energy_kwh": None if energy is None else round(energy, 2),
         }
-        if energy is None or not strip_min:
+        if energy is None or not strip_min or not config.avoid_strips:
             return start, chosen, info
 
         # Strips are expected. Would a shallower setback be cheaper overall?

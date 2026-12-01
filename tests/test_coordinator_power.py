@@ -179,6 +179,8 @@ class _Coordinator(PowerFitMixin):
 
         self.hass.async_add_executor_job = _executor
         self._whole_home_stat_id = stat_id
+        self._aux_heat_type = "electric_strip"
+        self._aux_signal_source = "duct"  # something is watching for strips
         self.sensor_hub = MagicMock()
         self.twin_ledger = MagicMock()
         self.twin_ledger.reprice.return_value = 3
@@ -331,6 +333,44 @@ class TestMixin:
         c._aux_heat_type = "gas"
         c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda: {"runtime_min": 35.0, "lockout_f": 38.0}))
         assert not hasattr(c._apply_strip_rule(PerformanceModel.from_defaults()), "aux_rule")
+
+    def test_unwatched_strips_are_estimated_from_the_meter(self):
+        """No strip signal at all: the meter still shows the mornings strips ran."""
+        c = _Coordinator()
+        c._aux_heat_type = "electric_strip"
+        c._aux_signal_source = "none"
+        c._aux_heat_kw = 9.0
+        import random
+
+        rng = random.Random(7)
+        start = datetime(2026, 1, 5, tzinfo=UTC)
+        thermo = SimpleNamespace(available=True, hvac_action="idle")
+        strip_days = set()
+        for d in range(30):
+            base = rng.uniform(0.8, 1.5)
+            for h in range(24):
+                t = start + timedelta(days=d, hours=h)
+                night = h < 9
+                heating = night or rng.random() < 0.3
+                outdoor = 30.0 if night else 52.0  # mild afternoons give the compressor its curve
+                strips = h == 7 and d % 3 == 0
+                if strips:
+                    strip_days.add(t.date().isoformat())
+                thermo.hvac_action = "heating" if heating else "idle"
+                for i in range(12):
+                    # Strips really ran, but nothing reported them.
+                    c._record_power_cycle(t + timedelta(minutes=5 * i + 4), thermo, False, outdoor)
+                c.meter[int(t.timestamp())] = (
+                    base + (3.4 if heating else 0.0) + (9.0 if strips else 0.0) + rng.gauss(0, 0.15)
+                )
+        end = start + timedelta(days=30)
+        _run(c._async_refresh_power_fit(end))
+        _run(c._async_refresh_power_fit(end + timedelta(hours=1)))
+        found = {day for day, hours in c.strip_estimates.items() if hours > 0.5}
+        assert found == strip_days
+        assert all(abs(c.strip_estimates[day] - 1.0) < 0.25 for day in strip_days)
+        assert c.saved["strip_estimates"] == c.strip_estimates
+        assert c._power_fit_data()["strip_hours_estimated"]
 
     def test_data_for_entities(self):
         c = _Coordinator()

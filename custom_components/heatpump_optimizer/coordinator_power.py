@@ -16,7 +16,7 @@ from typing import Any
 from homeassistant.helpers.storage import Store
 
 from .const import DEFAULT_UPDATE_INTERVAL_MINUTES, DOMAIN
-from .learning.power_fit import PowerFit, fit_power
+from .learning.power_fit import PowerFit, fit_power, infer_strip_hours
 from .learning.power_store import HOUR, PowerHourStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +41,8 @@ class PowerFitMixin:
         self._power_store: Any = None  # created on first use
         self._power_meter_checked_at = 0.0
         self._power_meter_error: str | None = None
+        # local date -> strip hours estimated from the meter, for hours no signal covered
+        self.strip_estimates: dict[str, float] = {}
 
     def _power_storage(self) -> Any:
         if self._power_store is None:
@@ -58,12 +60,16 @@ class PowerFitMixin:
             return
         self.power_hours = PowerHourStore.from_dict(stored.get("hours"), self.hass.config.time_zone or "UTC")
         self._install_power_fit(PowerFit.from_dict(stored.get("fit")), reprice=False)
+        estimates = stored.get("strip_estimates")
+        if isinstance(estimates, dict):
+            self.strip_estimates = {str(k): float(v) for k, v in estimates.items() if isinstance(v, (int, float))}
 
     async def _async_save_power_fit(self) -> None:
         await self._power_storage().async_save(
             {
                 "hours": self.power_hours.to_dict(),
                 "fit": self.power_fit.to_dict() if self.power_fit is not None else None,
+                "strip_estimates": self.strip_estimates,
             }
         )
 
@@ -80,6 +86,9 @@ class PowerFitMixin:
         if manager is not None:
             side = [state.config.id for state in manager.get_active_appliances()]
         available = thermo_state is not None and getattr(thermo_state, "available", False)
+        # Strips can only hide where there are strips and nothing is watching for them.
+        has_strips = getattr(self, "_aux_heat_type", "unknown") in ("electric_strip", "unknown")
+        strip_known = not has_strips or getattr(self, "_aux_signal_source", "none") != "none"
         self.power_hours.record_cycle(
             now,
             DEFAULT_UPDATE_INTERVAL_MINUTES if available else 0.0,
@@ -87,6 +96,7 @@ class PowerFitMixin:
             bool(aux_heat_active),
             outdoor_temp,
             side,
+            strip_known,
         )
 
     async def _async_refresh_power_fit(self, now: datetime) -> None:
@@ -108,6 +118,8 @@ class PowerFitMixin:
             fit = await self.hass.async_add_executor_job(fit_power, rows) if rows else None
             if fit is not None:
                 self._install_power_fit(fit, reprice=True)
+            if self.power_fit is not None and any(r.aux_h is None for r in rows):
+                self.strip_estimates = await self.hass.async_add_executor_job(self._estimate_strips, rows)
                 _LOGGER.info(
                     "Power fit over %d days: heat %s W, cool %s W, strips %s kW (R2 %s)",
                     fit.days,
@@ -157,6 +169,17 @@ class PowerFitMixin:
                 ts /= 1000.0
             readings[int(ts // HOUR) * HOUR] = float(change)
         return readings
+
+    def _estimate_strips(self, rows: list) -> dict[str, float]:
+        """Strip hours per day, estimated from the meter for hours no signal covered."""
+        fit = self.power_fit
+        configured = getattr(self, "_aux_heat_kw", None)
+        by_ts = infer_strip_hours(rows, fit, fit.strip_kw or configured)
+        day_of = {r.ts: r.day for r in rows}
+        days: dict[str, float] = {}
+        for ts, hours in by_ts.items():
+            days[day_of[ts]] = days.get(day_of[ts], 0.0) + hours
+        return {day: round(hours, 2) for day, hours in sorted(days.items())}
 
     # -- using the fit -------------------------------------------------
 
@@ -217,6 +240,8 @@ class PowerFitMixin:
             "power_fit_meter_lag_hours": None if lag is None else round(lag, 1),
             "power_fit_meter_error": getattr(self, "_power_meter_error", None),
             "power_fit_hours_recorded": len(hours.hours) if hours is not None else 0,
+            # Days with hours no strip signal covered, and the strip hours the meter suggests.
+            "strip_hours_estimated": dict(list(getattr(self, "strip_estimates", {}).items())[-30:]),
         }
 
 

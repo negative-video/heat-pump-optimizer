@@ -147,7 +147,7 @@ function build(scenario) {
           { key: "actual", label: "Actual", short: "Actual", kwh_day: 20.6, aux_h: 0.31, indoor_mean: 66.0, off_setpoint_h: null, days: 30 },
         ],
         degree,
-        aux: { days: days.slice(-30).map((x) => ({ d: x.d, recovery: rnd() < 0.4 ? r2(rnd() * 0.8) : 0, cold: x.out < 42 ? r2(rnd() * 0.6) : 0, other: rnd() < 0.15 ? 0.1 : 0 })), window: { classes: { recovery: 2.4, cold: 1.1, other: 0.2 }, kwh: { recovery: 22, cold: 10 }, share: 0.06 }, kwh_label: "metered" },
+        aux: { days: days.slice(-30).map((x) => ({ d: x.d, recovery: rnd() < 0.4 ? r2(rnd() * 0.8) : 0, cold: x.out < 42 ? r2(rnd() * 0.6) : 0, other: rnd() < 0.15 ? 0.1 : 0 })), window: { classes: { recovery: 2.4, cold: 1.1, other: 0.2 }, kwh: { recovery: 22, cold: 10 }, cost: { recovery: 3.15, cold: 1.43, other: 0 }, share: 0.06 }, kwh_label: "fitted" },
         yoy: [{ month: "2026-10", total: -0.06, house: -0.02, setpoints: -0.04, n: 31, within_noise: false, band: 0.05 }, { month: "2026-11", total: null, house: null, setpoints: null, within_noise: true, band: 0.07, n: 29 }],
         daily: twinDaily,
         by_outdoor: [20, 30, 40, 50].map((bin) => ({ bin, error: r2((rnd() - 0.4) * 0.12), n: 7 })),
@@ -187,7 +187,7 @@ function build(scenario) {
       baseline_days: mature ? 55 : 0, optimized_days: mature ? 59 : 0, days_until_fit: mature ? 0 : 14,
     },
     plan: {
-      recovery: [{ mode: "heat", start: stamp(rec), deadline: stamp(rec + 1.5 * H), night_floor: 64, day_floor: 68 }],
+      recovery: [{ mode: "heat", start: stamp(rec), deadline: stamp(rec + 1.5 * H), night_floor: 66, day_floor: 68, strip_minutes: 15, energy_kwh: 24.2, configured_night_floor: 64, configured_strip_minutes: 45, configured_energy_kwh: 26.0 }],
       controlling: mature, monitor_only: !mature, forecast_basis: mature ? "plan" : "thermostat",
     },
     twin,

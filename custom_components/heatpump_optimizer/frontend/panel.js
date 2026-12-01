@@ -1455,16 +1455,19 @@ function recoveriesTable(d, short) {
     const bar = r.minutes == null ? "not reached" : r.minutes === 0 ? "already warm" : `<span class="inbar"><i style="width:${Math.min(100, (r.minutes / longest) * 100).toFixed(1)}%"></i></span>${fmt(r.minutes, 0)}${backup}`;
     return [dayLabel(r.start.slice(0, 10)), hm(r.start), temp(r.out, 0), temp(r.in, 1), hm(r.arrived), bar, late];
   });
+  // What each planned morning expects of backup heat, and what a shallower setback is saving.
+  const held = [];
   for (const p of planned) {
-    // What the plan expects of backup heat, and what a shallower setback is saving.
-    let note = "planned";
-    if (p.strip_minutes > 0.5) note += `<span class="cell-sub">about ${fmt(p.strip_minutes, 0)} min of backup heat</span>`;
+    const strips = p.strip_minutes > 0.5 ? `<span class="cell-sub">${fmt(p.strip_minutes, 0)} min backup</span>` : "";
+    rows.push({ cls: "planrow", cells: [dayLabel(p.start.slice(0, 10)), hm(p.start), "", "", `due ${hm(p.deadline)}`, `planned${strips}`, ""] });
     if (p.configured_night_floor != null && p.configured_energy_kwh != null && p.energy_kwh != null) {
-      note += `<span class="cell-sub">holding ${setpoint(p.night_floor)} overnight, not ${setpoint(p.configured_night_floor)}: ${kwh(p.configured_energy_kwh - p.energy_kwh, 1)} less</span>`;
+      held.push(`<span>${dayLabel(p.start.slice(0, 10))}: holding ${setpoint(p.night_floor)} overnight, not ${setpoint(p.configured_night_floor)}, saves ${kwh(p.configured_energy_kwh - p.energy_kwh, 1)}</span>`);
     }
-    rows.push({ cls: "planrow", cells: [dayLabel(p.start.slice(0, 10)), hm(p.start), "", "", `due ${hm(p.deadline)}`, note, ""] });
   }
-  return table(["Day", "Started", ["Outdoor", "num wide"], ["Indoor", "num wide"], "Warm at", ["Minutes", "wrap"], "Deadline"], rows);
+  return (
+    table(["Day", "Started", ["Outdoor", "num wide"], ["Indoor", "num wide"], "Warm at", ["Minutes", "wrap"], "Deadline"], rows) +
+    (held.length ? `<div class="statline">${held.join("")}</div>` : "")
+  );
 }
 
 function energyScatter(d, W) {

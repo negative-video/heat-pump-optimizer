@@ -303,7 +303,13 @@ class ThermalSimulator:
         runtime = rule.get("runtime_min")
         if lockout is None or runtime is None:
             return False
-        return outdoor_temp <= lockout and heat_run_minutes >= runtime - 1e-9 and indoor_temp < target_temp
+        if outdoor_temp > lockout or indoor_temp >= target_temp:
+            return False
+        if heat_run_minutes >= runtime - 1e-9:
+            return True
+        # A big enough gap to the setpoint brings strips in at once.
+        gap = rule.get("gap_f")
+        return gap is not None and target_temp - indoor_temp >= gap
 
     def _interpolate_forecast(self, time: datetime, forecast: list[ForecastPoint]) -> float:
         """Get outdoor temp at a given time by interpolating the forecast."""

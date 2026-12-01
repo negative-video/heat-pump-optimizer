@@ -171,7 +171,7 @@ class _LiveDay:
         # Compressor-on, aux-off cycles with a real power reading (3.4).
         self.watt = {"heat_wh": 0.0, "heat_h": 0.0, "cool_wh": 0.0, "cool_h": 0.0}
         self.aux_runs: list[list] = []
-        self.run: list | None = None  # [start, end, out_sum, out_n, comp_before]
+        self.run: list | None = None  # [start, end, out_sum, out_n, comp_before, gap]
 
     def add(
         self,
@@ -242,7 +242,11 @@ class _LiveDay:
                 self.run[1] = minute + dt
             else:
                 self._close_run()
-                self.run = [minute, minute + dt, 0.0, 0, heat_run_min]
+                # How far below its heat setpoint the thermostat read when strips came on.
+                gap = None
+                if heat_sp is not None and indoor is not None and mode in ("heat", "heat_cool"):
+                    gap = round(heat_sp - (indoor + (offset or 0.0)), 2)
+                self.run = [minute, minute + dt, 0.0, 0, heat_run_min, gap]
             if outdoor is not None:
                 self.run[2] += outdoor
                 self.run[3] += 1
@@ -269,20 +273,20 @@ class _LiveDay:
     def _close_run(self) -> None:
         if self.run is None:
             return
-        start, end, osum, on, comp_before = self.run
-        self.aux_runs.append(
-            [int(round(start)), int(round(end)), round(osum / on, 2) if on else None, round(comp_before, 1)]
-        )
+        self.aux_runs.append(self._run_row(self.run))
         self.run = None
+
+    @staticmethod
+    def _run_row(run: list) -> list:
+        """``[start_minute, end_minute, mean_outdoor, comp_before_min, gap_f]``."""
+        start, end, osum, on, comp_before, gap = run
+        return [int(round(start)), int(round(end)), round(osum / on, 2) if on else None, round(comp_before, 1), gap]
 
     def finish(self, hours: int | None = None) -> DayInputs:
         """The day as ``DayInputs``; ``hours`` truncates it (today so far)."""
         runs = list(self.aux_runs)
         if self.run is not None:
-            start, end, osum, on, comp_before = self.run
-            runs.append(
-                [int(round(start)), int(round(end)), round(osum / on, 2) if on else None, round(comp_before, 1)]
-            )
+            runs.append(self._run_row(self.run))
         n = self.hours if hours is None else max(1, min(hours, self.hours))
         minutes = n * 60
         return DayInputs(

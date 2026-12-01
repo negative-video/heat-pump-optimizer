@@ -61,6 +61,7 @@ from .const import (
     CONF_SLEEP_SCHEDULE_ENABLED,
     CONF_SLEEP_SCHEDULE_END,
     CONF_SLEEP_SCHEDULE_START,
+    CONF_STRIP_AVOIDANCE,
     CONF_WEATHER_ENTITIES,
     CONF_WEATHER_ENTITY,
     DEFAULT_AGGRESSIVENESS,
@@ -86,6 +87,7 @@ from .const import (
     DEFAULT_SLEEP_SCHEDULE_ENABLED,
     DEFAULT_SLEEP_SCHEDULE_END,
     DEFAULT_SLEEP_SCHEDULE_START,
+    DEFAULT_STRIP_AVOIDANCE,
     DOMAIN,
     INIT_MODE_LEARNING,
     PLATFORMS,
@@ -261,6 +263,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "weekend_time": opts.get(CONF_MORNING_WEEKEND_TIME, DEFAULT_MORNING_WEEKEND_TIME),
             "hold_temp": opts.get(CONF_MORNING_HOLD_TEMP),
             "warm_outdoor_temp": opts.get(CONF_MORNING_WARM_OUTDOOR_TEMP, DEFAULT_MORNING_WARM_OUTDOOR_TEMP),
+            "avoid_strips": opts.get(CONF_STRIP_AVOIDANCE, DEFAULT_STRIP_AVOIDANCE),
         },
     }
 

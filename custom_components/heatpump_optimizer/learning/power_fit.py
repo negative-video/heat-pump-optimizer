@@ -44,10 +44,13 @@ MIN_SIDE_HOURS = 10.0
 MIN_RUNTIME_HOURS = 30.0
 MIN_DAYS = 7
 
-# A day is used when most of its hours are present and it is not mostly
-# zeros (an unpublished stretch arrives as zeros).
+# A day is used when the meter has most of its hours and it is not mostly
+# zeros (an unpublished stretch arrives as zeros). Hours left out because
+# they might hide strip heat do not count against the day, but enough must
+# remain to say what the day's own level was.
 MIN_DAY_HOURS = 20
 MAX_ZERO_HOURS = 6
+MIN_USABLE_HOURS = 8
 
 # A month's meter is shifted only on clear evidence.
 SHIFTS = (-1, 0, 1)
@@ -251,7 +254,8 @@ def clean_days(rows: list[HourRow]) -> list[HourRow]:
         # Zeros are judged on the day as published, before unusable hours go.
         zeros = sum(1 for r in day_rows if r.kwh is not None and r.kwh == 0)
         usable = [r for r in day_rows if _usable(r)]
-        if len(usable) < MIN_DAY_HOURS or zeros > MAX_ZERO_HOURS:
+        hidden = sum(1 for r in day_rows if r.kwh is not None and r.heat_h > 0 and r.aux_h is None)
+        if len(usable) + hidden < MIN_DAY_HOURS or len(usable) < MIN_USABLE_HOURS or zeros > MAX_ZERO_HOURS:
             continue
         kept.extend(usable)
     return kept
@@ -566,3 +570,81 @@ def fit_power(rows: list[HourRow], *, find_meter_shift: bool = True) -> PowerFit
         r2=r2,
         shifts=shifts,
     )
+
+
+# ── Strip hours nobody saw, from the meter ───────────────────────────
+
+# Smaller excesses than this share of the strip size are not called strips:
+# a kettle, a hair dryer and the fit's own noise all live down there.
+STRIP_INFER_MIN_SHARE = 0.35
+# The excess must also stand this many robust standard deviations clear of
+# the day's other hours.
+STRIP_INFER_NOISE_K = 3.0
+# A day needs this many hours on record to set its baseline.
+STRIP_INFER_MIN_HOURS = 12
+
+
+def infer_strip_hours(rows: list[HourRow], fit: PowerFit, strip_kw: float | None = None) -> dict[int, float]:
+    """Estimate strip heat in the hours whose ``aux_h`` is None, from the meter.
+
+    For homes with no strip-heat signal, or hours when the signal was down.
+    Each day's baseline is the median of what its hours used beyond the
+    fitted compressor and side loads. An unseen hour that used clearly
+    more than baseline plus compressor is credited with strip time: the
+    excess over the strip size, never more than the compressor heated for.
+
+    This is an estimate and stays one. A clothes dryer run in a cold hour
+    while the heat is on looks the same from here; the thresholds keep small
+    loads out, not large ones. ``strip_kw`` defaults to the fitted size.
+
+    Returns hour start -> strip hours, with an entry (possibly 0.0) for
+    every unseen hour it could judge.
+    """
+    strip_kw = strip_kw if strip_kw else fit.strip_kw
+    if not strip_kw or strip_kw <= 0:
+        return {}
+    rows = apply_shifts(rows, fit.shifts)
+
+    def beyond(r: HourRow, strips: float) -> float | None:
+        """kWh the hour used beyond what the fit explains, given its strip hours."""
+        if r.kwh is None:
+            return None
+        used = r.kwh - strips * strip_kw
+        for mode, hours in (("heat", r.heat_h), ("cool", r.cool_h)):
+            if hours > 0:
+                watts = fit.watts(mode, r.outdoor) if r.outdoor is not None else None
+                watts = watts if watts is not None else fit.watts(mode, None)
+                if watts is None:
+                    return None
+                used -= hours * watts / 1000.0
+        for name, hours in r.side.items():
+            kw = (fit.side.get(name) or {}).get("kw")
+            if kw:
+                used -= hours * kw
+        return used
+
+    by_day: dict[str, list[HourRow]] = defaultdict(list)
+    for r in rows:
+        by_day[r.day].append(r)
+
+    out: dict[int, float] = {}
+    for day_rows in by_day.values():
+        unseen = [r for r in day_rows if r.aux_h is None and r.heat_h > 0]
+        if not unseen:
+            continue
+        # Every hour of the day sets the baseline, the unseen ones counted as
+        # strip-free. In a cold spell there may be no other kind, and strip
+        # hours are few enough that the median does not notice them.
+        known = sorted(v for v in (beyond(r, r.aux_h or 0.0) for r in day_rows) if v is not None)
+        if len(known) < STRIP_INFER_MIN_HOURS:
+            continue
+        baseline = known[len(known) // 2]
+        spread = sorted(abs(v - baseline) for v in known)[len(known) // 2] / 0.6745
+        threshold = max(STRIP_INFER_MIN_SHARE * strip_kw, STRIP_INFER_NOISE_K * spread)
+        for r in unseen:
+            raw = beyond(r, 0.0)
+            if raw is None:
+                continue
+            excess = raw - baseline
+            out[r.ts] = round(min(r.heat_h, excess / strip_kw), 3) if excess >= threshold else 0.0
+    return out

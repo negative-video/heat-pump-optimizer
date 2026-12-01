@@ -238,14 +238,16 @@
           "morning_weekday_time": "Weekday time",
           "morning_weekend_time": "Weekend time",
           "morning_hold_temp": "Interim temperature",
-          "morning_warm_outdoor_temp": "Outdoor temperature to finish at"
+          "morning_warm_outdoor_temp": "Outdoor temperature to finish at",
+          "strip_avoidance": "Avoid backup heat at warm-up"
         },
         "data_description": {
           "morning_recovery_mode": "Warm by a set time: the house reaches the daytime heating minimum by the time below, starting as late as the forecast allows. Hold and wait: the interim temperature is held after sleep ends, and the warm-up finishes when it is warm enough outside or at the time below. Hold and wait uses less energy on cold mornings.",
           "morning_weekday_time": "Monday to Friday. Warm by a set time: when the house should reach the daytime minimum. Hold and wait: the latest the warm-up may start.",
           "morning_weekend_time": "Saturday and Sunday.",
           "morning_hold_temp": "Hold and wait only. Empty: halfway between the sleep minimum and the daytime minimum.",
-          "morning_warm_outdoor_temp": "Hold and wait only. The warm-up finishes once the forecast outdoor temperature reaches this."
+          "morning_warm_outdoor_temp": "Hold and wait only. The warm-up finishes once the forecast outdoor temperature reaches this.",
+          "strip_avoidance": "Warm by a set time only. On nights when the morning warm-up is expected to need backup (strip) heat, the house is held warmer overnight if that uses less energy in total. Never above the sleep heating maximum."
         }
       },
       "presence": {

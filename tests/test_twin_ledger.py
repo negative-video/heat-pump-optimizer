@@ -268,7 +268,8 @@ class TestLiveAccumulation:
         assert day.covered_min == pytest.approx(1440.0)
         assert day.heat_min[6] == pytest.approx(60.0)
         assert day.aux_min[6] == pytest.approx(30.0)
-        assert day.aux_runs == [[390, 420, 25.0, 30.0]]
+        # start, end, mean outdoor, compressor minutes before, gap to the heat setpoint
+        assert day.aux_runs == [[390, 420, 25.0, 30.0, 3.73]]
         assert day.indoor_top[0] == pytest.approx(64.0)
         assert next_top == pytest.approx(64.0)
         assert day.setpoints[0][:3] == [0, "heat", 62.0]

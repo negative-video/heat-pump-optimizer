@@ -139,3 +139,28 @@ class TestDirtyAndPersistence:
         _fill_hour(store, T0)
         assert min(store.hours) == _ts(T0)
         assert store.meter == {}
+
+
+class TestBlindHours:
+    def _store(self, outdoor, strip_known, action="heating"):
+        store = PowerHourStore("UTC")
+        for i in range(12):
+            store.record_cycle(T0 + timedelta(minutes=5 * i + 4), 5.0, action, False, outdoor, None, strip_known)
+        store.update_meter({_ts(T0): 5.0}, _ts(T0))
+        store.update_meter({_ts(T0): 5.0}, _ts(T0))
+        return store
+
+    def test_cold_heating_hour_with_no_signal_might_hide_strips(self):
+        assert self._store(30.0, strip_known=False).rows()[0].aux_h is None
+
+    def test_mild_or_watched_or_idle_hours_hide_nothing(self):
+        assert self._store(55.0, strip_known=False).rows()[0].aux_h == 0.0
+        assert self._store(30.0, strip_known=True).rows()[0].aux_h == 0.0
+        assert self._store(30.0, strip_known=False, action="idle").rows()[0].aux_h == 0.0
+
+    def test_blind_hours_survive_a_restart_and_old_files_load(self):
+        store = self._store(30.0, strip_known=False)
+        data = store.to_dict()
+        assert PowerHourStore.from_dict(data, "UTC").rows()[0].aux_h is None
+        data["hours"] = [row[:8] for row in data["hours"]]  # written before blind hours were kept
+        assert PowerHourStore.from_dict(data, "UTC").rows()[0].aux_h == 0.0

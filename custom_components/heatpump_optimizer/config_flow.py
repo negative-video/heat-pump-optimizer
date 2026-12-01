@@ -95,6 +95,7 @@ from .const import (
     CONF_SLEEP_SCHEDULE_START,
     CONF_SOLAR_IRRADIANCE_ENTITY,
     CONF_SOLAR_PRODUCTION_ENTITY,
+    CONF_STRIP_AVOIDANCE,
     CONF_SUN_ENTITY,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
@@ -144,6 +145,7 @@ from .const import (
     DEFAULT_SLEEP_SCHEDULE_ENABLED,
     DEFAULT_SLEEP_SCHEDULE_END,
     DEFAULT_SLEEP_SCHEDULE_START,
+    DEFAULT_STRIP_AVOIDANCE,
     DEFAULT_SUN_ENTITY,
     DEFAULT_TWIN_REFERENCE_F,
     DOMAIN,
@@ -1308,6 +1310,10 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                         CONF_MORNING_WARM_OUTDOOR_TEMP,
                         default=_get(CONF_MORNING_WARM_OUTDOOR_TEMP, DEFAULT_MORNING_WARM_OUTDOOR_TEMP),
                     ): _comfort_selector(self.hass, 10, 60),
+                    vol.Optional(
+                        CONF_STRIP_AVOIDANCE,
+                        default=self._options.get(CONF_STRIP_AVOIDANCE, DEFAULT_STRIP_AVOIDANCE),
+                    ): selector.BooleanSelector(),
                 }
             ),
         )

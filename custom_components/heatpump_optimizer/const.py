@@ -267,6 +267,9 @@ CONF_MORNING_WEEKDAY_TIME = "morning_weekday_time"
 CONF_MORNING_WEEKEND_TIME = "morning_weekend_time"
 CONF_MORNING_HOLD_TEMP = "morning_hold_temp"
 CONF_MORNING_WARM_OUTDOOR_TEMP = "morning_warm_outdoor_temp"
+# Let the planner hold a shallower night setback when the configured one is
+# expected to bring in strip heat at the morning warm-up.
+CONF_STRIP_AVOIDANCE = "strip_avoidance"
 
 MORNING_RECOVERY_WARM_BY = "warm_by"
 MORNING_RECOVERY_WAIT_FOR_WARMTH = "wait_for_warmth"
@@ -276,6 +279,7 @@ DEFAULT_MORNING_RECOVERY_MODE = MORNING_RECOVERY_WARM_BY
 DEFAULT_MORNING_WEEKDAY_TIME = "09:00"
 DEFAULT_MORNING_WEEKEND_TIME = "09:00"
 DEFAULT_MORNING_WARM_OUTDOOR_TEMP = 35.0
+DEFAULT_STRIP_AVOIDANCE = True
 
 # Humidity-gated sensor squelching (wet room exclusion)
 CONF_HUMIDITY_SQUELCH_PAIRS = "humidity_squelch_pairs"

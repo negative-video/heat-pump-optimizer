@@ -27,6 +27,10 @@ MIN_COVERED_MIN = 50.0
 REREAD_DAYS = 7
 # Changes smaller than this are rounding, not a revision.
 METER_EPSILON = 0.001
+# With no strip-heat signal, an hour might hide strips when the compressor
+# heated for at least this much of it and it was no warmer than this outside.
+STRIP_POSSIBLE_HEAT_H = 0.5
+STRIP_POSSIBLE_OUTDOOR_F = 45.0
 
 
 def hour_start(ts: float) -> int:
@@ -38,7 +42,8 @@ class PowerHourStore:
 
     def __init__(self, tz: tzinfo | str) -> None:
         self.tz: tzinfo = ZoneInfo(tz) if isinstance(tz, str) else tz
-        # hour start -> [heat_h, cool_h, strip_h, outdoor_sum, outdoor_n, covered_min, {side: hours}]
+        # hour start -> [heat_h, cool_h, strip_h, outdoor_sum, outdoor_n, covered_min, {side: hours}, blind_h]
+        # blind_h: heating hours during which nothing could say whether strips were on.
         self.hours: dict[int, list] = {}
         # hour start -> kWh
         self.meter: dict[int, float] = {}
@@ -57,18 +62,25 @@ class PowerHourStore:
         strip_active: bool,
         outdoor: float | None,
         side_active: list[str] | None = None,
+        strip_known: bool = True,
     ) -> None:
-        """Add one control cycle to the hour it ends in."""
+        """Add one control cycle to the hour it ends in.
+
+        ``strip_known`` is False when no signal could say whether strip heat
+        was on (no thermostat report, sensor or working duct probe).
+        """
         key = hour_start(now.timestamp())
         row = self.hours.get(key)
         if row is None:
-            row = self.hours[key] = [0.0, 0.0, 0.0, 0.0, 0, 0.0, {}]
+            row = self.hours[key] = [0.0, 0.0, 0.0, 0.0, 0, 0.0, {}, 0.0]
             self._prune(key)
         h = minutes / 60.0
         if hvac_action == "heating":
             row[0] += h
             if strip_active:
                 row[2] += h
+            elif not strip_known:
+                row[7] += h
         elif hvac_action == "cooling":
             row[1] += h
         if outdoor is not None:
@@ -139,19 +151,30 @@ class PowerHourStore:
     # -- rows for the fit ----------------------------------------------
 
     def rows(self) -> list[HourRow]:
-        """Hours that have both complete runtime and a settled meter reading."""
+        """Hours that have both complete runtime and a settled meter reading.
+
+        An hour that might hide strip heat nobody could see comes back with
+        ``aux_h`` None: the fit leaves it out, and ``infer_strip_hours`` can
+        estimate it from the meter afterwards.
+        """
         if not self.meter:
             return []
         newest = max(self.meter)
         out: list[HourRow] = []
         for ts in sorted(self.hours):
-            heat_h, cool_h, strip_h, out_sum, out_n, covered, side = self.hours[ts]
+            heat_h, cool_h, strip_h, out_sum, out_n, covered, side, blind_h = self.hours[ts]
             if covered < MIN_COVERED_MIN:
                 continue
             kwh = self.meter.get(ts)
             if kwh is None or not self._meter_usable(ts, newest):
                 continue
             local = datetime.fromtimestamp(ts, UTC).astimezone(self.tz)
+            outdoor = out_sum / out_n if out_n else None
+            blind = (
+                blind_h > 0
+                and heat_h >= STRIP_POSSIBLE_HEAT_H
+                and (outdoor is None or outdoor <= STRIP_POSSIBLE_OUTDOOR_F)
+            )
             out.append(
                 HourRow(
                     ts=ts,
@@ -160,8 +183,8 @@ class PowerHourStore:
                     kwh=kwh,
                     heat_h=min(1.0, heat_h),
                     cool_h=min(1.0, cool_h),
-                    aux_h=min(1.0, strip_h),
-                    outdoor=out_sum / out_n if out_n else None,
+                    aux_h=None if blind else min(1.0, strip_h),
+                    outdoor=outdoor,
                     side={k: min(1.0, v) for k, v in side.items()},
                 )
             )
@@ -181,7 +204,17 @@ class PowerHourStore:
     def to_dict(self) -> dict:
         return {
             "hours": [
-                [ts, round(r[0], 4), round(r[1], 4), round(r[2], 4), round(r[3], 2), r[4], round(r[5], 1), r[6]]
+                [
+                    ts,
+                    round(r[0], 4),
+                    round(r[1], 4),
+                    round(r[2], 4),
+                    round(r[3], 2),
+                    r[4],
+                    round(r[5], 1),
+                    r[6],
+                    round(r[7], 4),
+                ]
                 for ts, r in sorted(self.hours.items())
             ],
             "meter": [[ts, round(kwh, 4)] for ts, kwh in sorted(self.meter.items())],
@@ -194,7 +227,8 @@ class PowerHourStore:
         data = data or {}
         for item in data.get("hours", []):
             try:
-                ts, heat_h, cool_h, strip_h, out_sum, out_n, covered, side = item
+                ts, heat_h, cool_h, strip_h, out_sum, out_n, covered, side = item[:8]
+                blind_h = item[8] if len(item) > 8 else 0.0
                 store.hours[int(ts)] = [
                     float(heat_h),
                     float(cool_h),
@@ -203,6 +237,7 @@ class PowerHourStore:
                     int(out_n),
                     float(covered),
                     {str(k): float(v) for k, v in (side or {}).items()},
+                    float(blind_h),
                 ]
             except (TypeError, ValueError):
                 continue

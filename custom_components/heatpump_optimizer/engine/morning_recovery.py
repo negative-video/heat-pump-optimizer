@@ -62,6 +62,10 @@ class MorningRecoveryConfig:
     warm_outdoor_temp: float = 35.0
     # Earliest a ``warm_by`` recovery may start, in hours before the deadline.
     max_lead_hours: int = 6
+    # ``warm_by`` only: hold a shallower night setback (within the sleep band)
+    # when the configured one is expected to bring in strip heat at dawn and
+    # the shallower one is cheaper overall.
+    avoid_strips: bool = True
 
     def target_time(self, local_day: datetime) -> dt_time:
         """The configured time for the given local day (weekend aware)."""
