@@ -184,6 +184,7 @@ class DataBuilderMixin:
             "sensor_stale": self._is_sensor_stale(),
             "aux_heat_active": self._is_aux_heat_running(thermo_state),
             "aux_signal_source": self._aux_signal_source,
+            "duct_compressor_level_f": self._duct_compressor_level(),
             # Schedule
             "target_setpoint": current_entry.target_temp if current_entry else None,
             "next_action": self._describe_next_action(next_entry),

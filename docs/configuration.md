@@ -214,7 +214,7 @@ Strip heat is detected from the first source that answers:
 
 The **Aux heat running** sensor's `source` attribute says which one is in use.
 
-The duct sensor works by learning the supply temperature with the compressor alone, separately for each 10°F of outdoor temperature. Strips are reported while the duct sits 12°F or more above that, until it falls back. Where the probe sits decides the absolute numbers, so there are no fixed thresholds: on the development house the compressor alone gives about 79°F and strips hold about 102°F. The level is learned from the first few heating runs. Readings outside 20 to 160°F are treated as a failed probe.
+The duct sensor works by learning the supply temperature with the compressor alone, separately for each 10°F of outdoor temperature. Strips are reported while the duct sits 12°F or more above that, until it falls back. Where the probe sits decides the absolute numbers, so there are no fixed thresholds: on the development house the compressor alone gives about 79°F and strips hold about 102°F. The level comes from your recorder history when the integration starts, or from at least three heating runs. Defrost cycles, when the supply air drops for a few minutes and climbs back, are left out of it. Readings outside 20 to 160°F are treated as a failed probe.
 
 Intervals with strip heat are learned as their own mode, in live measurements and in the history replay. See [Aux heat learner](math.md#aux-heat-learner).
 

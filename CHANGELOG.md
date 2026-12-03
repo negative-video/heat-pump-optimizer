@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.4
+
+### Fixed
+
+- **Defrost no longer reads as strip heat.** The duct probe learned its compressor-only level from a single heating run that included a defrost, set it too low, and reported strips when the supply air recovered. Defrost dips are now left out, the level needs three heating runs or comes from recorder history, and readings far below the rest no longer pull it down. On the development house this logged 8.2 kWh of strip heat that never ran.
+- **Next change shows the next real change, in your time zone.** It showed plan times in UTC and named the next hour even when the target did not change.
+
+### Added
+
+- `duct_compressor_level_f` attribute on **Strip heat energy**: the compressor-only supply temperature the duct probe has learned.
+
 ## 0.10.3
 
 ### Fixed

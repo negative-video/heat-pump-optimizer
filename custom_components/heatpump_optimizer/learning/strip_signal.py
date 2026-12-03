@@ -40,8 +40,17 @@ MAX_GAP_MIN = 20.0
 OUTDOOR_BAND_F = 10.0
 
 # Settled compressor-only samples kept per band, and how many make it learned.
+# One run is not enough: a single evening once taught a level that a defrost
+# had dragged down, and the duct's recovery read as strips.
 MAX_SAMPLES_PER_BAND = 120
 MIN_LEARNED_SAMPLES = 12
+MIN_LEARNED_RUNS = 3
+
+# A defrost cycle drops the supply air 10 to 20 F for a few minutes, then it
+# climbs back. Samples this far below the run's settled level, and for a
+# while after, are neither learned nor taken as the run's level.
+DIP_DROP_F = 6.0
+DIP_HOLDOFF_MIN = 15.0
 
 # Extra margin per band of distance when the level comes from another band.
 BORROWED_SLACK_F = 4.0
@@ -63,17 +72,28 @@ class DuctStripDetector:
     def __init__(self) -> None:
         # outdoor band -> settled compressor-only duct samples, oldest first
         self._bands: dict[int, list[float]] = {}
+        # outdoor band -> how many separate heating runs gave it samples
+        self._band_runs: dict[int, int] = {}
         self._run_start_ts: float | None = None
         self._run_settled: list[float] = []
+        self._run_bands: set[int] = set()
+        self._dip_until_ts: float | None = None
         self._last_ts: float | None = None
         self._strip_on = False
         self._last_result: bool | None = None
 
     # -- learned level -------------------------------------------------
 
+    def _learned_bands(self) -> dict[int, list[float]]:
+        return {
+            b: v
+            for b, v in self._bands.items()
+            if len(v) >= MIN_LEARNED_SAMPLES and self._band_runs.get(b, 0) >= MIN_LEARNED_RUNS
+        }
+
     @property
     def is_learned(self) -> bool:
-        return any(len(v) >= MIN_LEARNED_SAMPLES for v in self._bands.values())
+        return bool(self._learned_bands())
 
     def compressor_level_f(self, outdoor_f: float | None = None) -> float | None:
         """Learned compressor-only supply temperature near this outdoor temperature.
@@ -85,7 +105,7 @@ class DuctStripDetector:
 
     def _level(self, outdoor_f: float | None) -> tuple[float, int] | None:
         """``(level, bands away)`` from the nearest learned band."""
-        learned = {b: v for b, v in self._bands.items() if len(v) >= MIN_LEARNED_SAMPLES}
+        learned = self._learned_bands()
         if not learned:
             return None
         want = _band(outdoor_f)
@@ -94,7 +114,10 @@ class DuctStripDetector:
         else:
             nearest = min(learned, key=lambda b: (abs(b - want), b))
             pool, away = learned[nearest], abs(nearest - want)
-        ordered = sorted(pool)
+        # Defrost dips kept before they were screened out sit far below the
+        # rest; leave them out so they cannot pull the level down.
+        middle = statistics.median(pool)
+        ordered = sorted(x for x in pool if x >= middle - DIP_DROP_F)
         return ordered[int(LEVEL_QUANTILE * (len(ordered) - 1))], away
 
     def _reference(self, outdoor_f: float | None) -> tuple[float, float] | None:
@@ -148,6 +171,13 @@ class DuctStripDetector:
         found = self._reference(outdoor_f)
         reference, slack = found if found is not None else (None, 0.0)
 
+        # A defrost dip, or the climb back from one: say what the duct shows,
+        # but learn nothing from it.
+        settled_level = statistics.median(self._run_settled) if self._run_settled else reference
+        if settled_level is not None and duct_f < settled_level - DIP_DROP_F and run_min >= SETTLE_MIN:
+            self._dip_until_ts = ts + DIP_HOLDOFF_MIN * 60.0
+        in_dip = self._dip_until_ts is not None and ts <= self._dip_until_ts
+
         if duct_f >= ABSOLUTE_STRIP_F:
             self._strip_on = True
         elif reference is not None:
@@ -158,7 +188,7 @@ class DuctStripDetector:
         else:
             self._strip_on = False
 
-        if not self._strip_on and run_min >= SETTLE_MIN:
+        if not self._strip_on and not in_dip and run_min >= SETTLE_MIN:
             # Anything not flagged may move the level, so it can follow the season.
             self._run_settled.append(duct_f)
             band = _band(outdoor_f)
@@ -167,6 +197,9 @@ class DuctStripDetector:
                 kept.append(duct_f)
                 if len(kept) > MAX_SAMPLES_PER_BAND:
                     del kept[: len(kept) - MAX_SAMPLES_PER_BAND]
+                if band not in self._run_bands:
+                    self._run_bands.add(band)
+                    self._band_runs[band] = self._band_runs.get(band, 0) + 1
 
         if reference is None and not self._strip_on:
             # Nothing to compare with yet.
@@ -178,12 +211,22 @@ class DuctStripDetector:
     def _end_run(self) -> None:
         self._run_start_ts = None
         self._run_settled = []
+        self._run_bands = set()
+        self._dip_until_ts = None
         self._strip_on = False
+
+    def adopt(self, other: DuctStripDetector) -> None:
+        """Take another detector's learned level; the run in progress is kept."""
+        self._bands = {b: list(v) for b, v in other._bands.items()}
+        self._band_runs = dict(other._band_runs)
 
     # -- persistence ---------------------------------------------------
 
     def to_dict(self) -> dict:
-        return {"bands": {str(b): [round(v, 2) for v in vals] for b, vals in self._bands.items()}}
+        return {
+            "bands": {str(b): [round(v, 2) for v in vals] for b, vals in self._bands.items()},
+            "runs": {str(b): n for b, n in self._band_runs.items()},
+        }
 
     @classmethod
     def from_dict(cls, data: dict | None) -> DuctStripDetector:
@@ -195,6 +238,13 @@ class DuctStripDetector:
             except (TypeError, ValueError):
                 continue
             det._bands[band] = [v for v in kept if PLAUSIBLE_MIN_F <= v <= PLAUSIBLE_MAX_F]
+        # Stores from before runs were counted have none: those bands learn
+        # again over the next few runs, keeping their samples.
+        for key, n in ((data or {}).get("runs") or {}).items():
+            try:
+                det._band_runs[int(key)] = max(0, int(n))
+            except (TypeError, ValueError):
+                continue
         return det
 
 
@@ -208,7 +258,9 @@ def replay_duct_strips(
     order. With a detector that has already learned the compressor-only
     level, its level is used throughout. Otherwise the history is read
     twice: once to learn the level, once to apply it from the first sample,
-    so the early runs are not missed. Samples it cannot judge count as off.
+    so the early runs are not missed. A live detector that has not learned
+    yet takes the level history taught, instead of guessing from its first
+    run. Samples it cannot judge count as off.
     """
     if learned is not None and learned.is_learned:
         seed = learned.to_dict()
@@ -217,6 +269,8 @@ def replay_duct_strips(
         for ts, duct, heating, outdoor in samples:
             first.update(ts, duct, heating, outdoor)
         seed = first.to_dict()
+        if learned is not None and first.is_learned:
+            learned.adopt(first)
     detector = DuctStripDetector.from_dict(seed)
     return [bool(detector.update(ts, duct, heating, outdoor)) for ts, duct, heating, outdoor in samples]
 

@@ -782,6 +782,8 @@ class StripEnergySensor(OptimizerBaseSensor):
         data = self.coordinator.data or {}
         return {
             "signal": data.get("aux_signal_source"),
+            # Compressor-only supply air the duct probe has learned; strips read 12 F above it.
+            "duct_compressor_level_f": data.get("duct_compressor_level_f"),
             "estimated_from_meter_hours": data.get("strip_hours_estimated") or {},
         }
 

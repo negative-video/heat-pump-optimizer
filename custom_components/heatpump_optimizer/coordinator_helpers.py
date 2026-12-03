@@ -15,6 +15,7 @@ from typing import Any
 
 import homeassistant.helpers.issue_registry as ir
 from homeassistant.core import callback
+from homeassistant.util import dt as dt_util
 
 from .const import (
     ACTIVATION_TIER_CONFIDENT,
@@ -299,9 +300,14 @@ class HelpersMixin:
         schedule = self.strategic.schedule
         if not schedule:
             return None
+        # The next entry that changes something; the plan repeats a target hour after hour.
+        previous = self._get_current_entry(now)
         for entry in schedule.entries:
-            if entry.start_time > now:
+            if entry.start_time <= now:
+                continue
+            if previous is None or (entry.target_temp, entry.mode) != (previous.target_temp, previous.mode):
                 return entry
+            previous = entry
         return None
 
     def _classify_phase(
@@ -350,7 +356,11 @@ class HelpersMixin:
     def _describe_next_action(self, entry: ScheduleEntry | None) -> str:
         if entry is None:
             return "No upcoming actions"
-        time_str = entry.start_time.strftime("%-I:%M %p")
+        # Plan times are UTC; the sensor is read in the house's own time.
+        start = dt_util.as_local(entry.start_time)
+        time_str = start.strftime("%-I:%M %p")
+        if start.date() != dt_util.as_local(datetime.now(UTC)).date():
+            time_str = f"{start.strftime('%a')} {time_str}"
         return f"Target {entry.target_temp:.0f}°F at {time_str}"
 
     def _check_model_alert(self, accuracy_report: dict) -> bool:
@@ -445,6 +455,15 @@ class HelpersMixin:
 
         self._aux_signal_source = "none"
         return False
+
+    def _duct_compressor_level(self) -> float | None:
+        """Learned compressor-only supply temperature at today's outdoor temperature."""
+        detector = getattr(self, "duct_strip_detector", None)
+        if not getattr(self, "_duct_temp_entity", None) or detector is None:
+            return None
+        last_outdoor = getattr(getattr(self, "sensor_hub", None), "_last_outdoor_temp", None)
+        level = detector.compressor_level_f(last_outdoor.value if last_outdoor is not None else None)
+        return None if level is None else round(level, 1)
 
     def _detect_aux_heat_from_duct(self, thermo_state) -> bool | None:
         """Strip heat from the supply duct probe; None when it cannot tell."""

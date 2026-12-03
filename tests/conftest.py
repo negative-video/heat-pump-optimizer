@@ -154,6 +154,12 @@ def _register_stubs():
     ha_device_reg.async_get = MagicMock()
     sys.modules.setdefault("homeassistant.helpers.device_registry", ha_device_reg)
 
+    ha_issue_reg = types.ModuleType("homeassistant.helpers.issue_registry")
+    ha_issue_reg.IssueSeverity = type("IssueSeverity", (), {"WARNING": "warning", "ERROR": "error"})
+    ha_issue_reg.async_create_issue = MagicMock()
+    ha_issue_reg.async_delete_issue = MagicMock()
+    sys.modules.setdefault("homeassistant.helpers.issue_registry", ha_issue_reg)
+
     ha_entity_platform = types.ModuleType("homeassistant.helpers.entity_platform")
     ha_entity_platform.AddEntitiesCallback = MagicMock
     sys.modules.setdefault("homeassistant.helpers.entity_platform", ha_entity_platform)

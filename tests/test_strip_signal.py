@@ -186,3 +186,76 @@ class TestReplay:
     def test_dead_probe_counts_as_off(self):
         samples = [(i * STEP, -558.0, True, 33.0) for i in range(10)]
         assert mod.replay_duct_strips(samples) == [False] * 10
+
+
+replay_duct_strips = mod.replay_duct_strips
+
+
+class TestDefrostAndLearning:
+    # The Dec 1, 2026 evening on the reference house: compressor-only supply
+    # settling from 85 to 82 F, a defrost to 68 F, and the climb back to 85 F.
+    DEC1_RUN = (
+        [70.0, 80.0, 85.0, 85.2, 85.0, 84.8, 84.4, 84.0, 83.6, 83.2, 82.8, 82.5, 82.3, 82.2]
+        + [68.0, 76.0, 83.0, 84.9, 85.4, 85.5, 85.4, 85.0, 84.6, 84.2, 83.8, 83.4]
+    )
+
+    def test_dec1_evening_is_not_strips(self):
+        """A fresh detector, one run with a defrost: never strips."""
+        det = DuctStripDetector()
+        answers = _run(det, 0.0, self.DEC1_RUN, outdoor=38.0)
+        assert True not in answers
+        # One run, however long, does not make a learned level.
+        assert not det.is_learned
+
+    def test_defrost_is_not_learned(self):
+        det = DuctStripDetector()
+        t = 0.0
+        for _ in range(3):
+            _run(det, t, self.DEC1_RUN, outdoor=38.0)
+            t += len(self.DEC1_RUN) * STEP
+            det.update(t, 62.0, False, 38.0)
+            t += 3600.0
+        assert det.is_learned
+        kept = det.to_dict()["bands"]["3"]
+        assert min(kept) >= 82.0  # neither the dip nor the climb back
+        # The level sits with the compressor's supply air, so 85 F is not strips.
+        assert det.compressor_level_f(38.0) > 82.0
+        assert _run(det, t, [80.0, 84.0, 85.5, 85.5], outdoor=38.0)[-1] is False
+
+    def test_needs_three_runs(self):
+        det = DuctStripDetector()
+        t = _teach(det, runs=2)
+        assert not det.is_learned
+        _teach_from(det, t, level=79.0, outdoor=33.0, runs=1)
+        assert det.is_learned
+
+    def test_old_store_learns_again(self):
+        """A store from before runs were counted keeps its samples but is not trusted yet."""
+        det = DuctStripDetector.from_dict({"bands": {"3": [79.0] * 40}})
+        assert not det.is_learned
+        assert len(det.to_dict()["bands"]["3"]) == 40
+
+    def test_stored_dips_do_not_pull_the_level_down(self):
+        """Dips kept before screening sit far below the rest and are left out."""
+        det = DuctStripDetector.from_dict({"bands": {"3": [84.0] * 20 + [68.0, 70.0, 72.0] * 3}, "runs": {"3": 5}})
+        assert det.compressor_level_f(38.0) == 84.0
+
+    def test_strips_still_found_after_a_defrost(self):
+        det = DuctStripDetector()
+        t = _teach(det)
+        answers = _run(det, t, [79.0, 79.0, 79.0, 62.0, 75.0, 79.0, 102.0, 103.0])
+        assert answers[-2:] == [True, True]
+
+    def test_replay_teaches_an_unlearned_live_detector(self):
+        live = DuctStripDetector()
+        samples = []
+        t = 0.0
+        for _ in range(4):
+            for i, temp in enumerate([60.0, 74.0, 78.0, 79.0, 79.0, 79.5, 79.0]):
+                samples.append((t + i * STEP, temp, True, 33.0))
+            t += 7 * STEP
+            samples.append((t, 62.0, False, 33.0))
+            t += 3600.0
+        replay_duct_strips(samples, live)
+        assert live.is_learned
+        assert abs(live.compressor_level_f(33.0) - 79.0) < 1.5
