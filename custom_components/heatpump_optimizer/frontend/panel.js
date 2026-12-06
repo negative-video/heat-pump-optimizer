@@ -280,13 +280,6 @@ function twinReason(tw) {
   }
   return "";
 }
-/** P90 forecast error (°F) at a lead in hours, interpolated; null without scoring. */
-function p90At(ver) {
-  const leads = ((ver && ver.leads) || []).filter((l) => l.n >= 12);
-  if (leads.length < 2) return null;
-  const pts = [[0, 0]].concat(leads.map((l) => [l.lead, l.p90]));
-  return (h) => lerpAt(pts, Math.min(h, pts[pts.length - 1][0]));
-}
 
 // ── Geometry ─────────────────────────────────────────────────────────
 
@@ -872,7 +865,7 @@ function todayChart(d, W) {
   const cool = isCooling(d);
   const planned = S.basis === "plan";
   const fc = (S.forecast || [])
-    .map((p) => ({ t: Date.parse(p.time), in: tA(p.indoor), out: tA(p.outdoor), hvac: !!p.hvac, lo: tA(p.comfort_min), hi: tA(p.comfort_max) }))
+    .map((p) => ({ t: Date.parse(p.time), in: tA(p.indoor), out: tA(p.outdoor), hvac: !!p.hvac, lo: tA(p.comfort_min), hi: tA(p.comfort_max), sp: Array.isArray(p.spread) ? p.spread : null }))
     .filter((p) => Number.isFinite(p.t) && p.t > now - HOUR && p.t <= now + 24 * HOUR);
   const t0 = now - 24 * HOUR;
   const t1 = fc.length ? now + 24 * HOUR : now + HOUR;
@@ -896,6 +889,15 @@ function todayChart(d, W) {
   };
   const fcIn = joinNow(inNow, fc.filter((p) => p.in != null).map((p) => [p.t, p.in]));
   const fcOut = joinNow(outNow, fc.filter((p) => p.out != null).map((p) => [p.t, p.out]));
+  // Forecast spread: the server's range for nine in ten readings at each
+  // point's lead and hour of day, offsets from the forecast; none at now.
+  const fan = fcIn
+    .map(([t, v]) => {
+      if (t === now) return [t, v, v];
+      const q = fc.find((p) => p.t === t);
+      return q && q.sp ? [t, v + tD(q.sp[0]), v + tD(q.sp[1])] : null;
+    })
+    .filter(Boolean);
   const sp = ((d.recent && d.recent.setpoints) || [])
     .map(([s, m, h, c]) => [Date.parse(s), tA(pickSetpoint(m, h, c, cool))])
     .filter((p) => Number.isFinite(p[0]) && p[1] != null && p[0] <= now);
@@ -913,7 +915,6 @@ function todayChart(d, W) {
   const os = outPts.concat(fcOut).map((p) => p[1]);
   const oLo = os.length ? Math.floor(Math.min(...os) - 1) : 0;
   const oHi = os.length ? Math.ceil(Math.max(...os) + 1) : 10;
-  const p90 = p90At(d.verification);
   const auxF = !cool && (d.model || {}).aux_threshold_learned ? tA(d.model.aux_threshold) : null;
   const unit = unitName();
   const future = (sx, p) => rect(sx(now), p.top, p.R - sx(now), p.h, "future");
@@ -931,9 +932,9 @@ function todayChart(d, W) {
       for (let i = band.length - 1; i >= 1; i--) s += `H${edge(band[i]).toFixed(1)}V${cy(band[i - 1].lo).toFixed(1)}`;
       out.push(`<path d="${s}H${edge(band[0]).toFixed(1)}Z" class="band"/>`);
     }
-    if (p90 && fcIn.length > 1) {
-      const up = fcIn.map(([t, v]) => [sx(t), cy(v + tD(p90((t - now) / HOUR)))]);
-      const dn = fcIn.map(([t, v]) => [sx(t), cy(v - tD(p90((t - now) / HOUR)))]).reverse();
+    if (fan.length > 1) {
+      const up = fan.map(([t, , hi]) => [sx(t), cy(hi)]);
+      const dn = fan.map(([t, lo]) => [sx(t), cy(lo)]).reverse();
       out.push(`<path d="${path(up.concat(dn))}Z" class="fan"/>`);
     }
     if (sp.length) {
@@ -1064,7 +1065,7 @@ function todayChart(d, W) {
     sp.length && ["k-sp", "Setpoint"],
     plan.length && ["k-sp k-dash" + (planned ? "" : " k-faint"), planned ? "Planned setpoint" : "Plan, not applied"],
     fc.some((q) => q.lo != null) && ["k-band", "Comfort range"],
-    p90 && fcIn.length > 1 && ["k-fan", "Forecast spread, 9 in 10"],
+    fan.length > 1 && ["k-fan", "Forecast spread, 9 in 10"],
     outPts.length > 1 && ["k-out", "Outdoor"],
     ranHeat && ["k-box k-heat", "Heating ran"],
     ranCool && ["k-box k-cool", "Cooling ran"],
@@ -1133,7 +1134,7 @@ function renderToday(d, L) {
   return `${todayTiles(d)}
     ${card("Last 24 hours and next 24", tl.legend + tl.html, {
       meta: basis === "thermostat" ? "forecast uses the thermostat's schedule" : basis === "passive" ? "forecast with the system off" : "",
-      help: "Indoor is the temperature the thermostat compares with its setpoint. Dashed lines are forecasts. The grey band is the comfort range and the blue band covers 9 in 10 past forecast errors.",
+      help: "Indoor is the temperature the thermostat compares with its setpoint. Dashed lines are forecasts. The grey band is the comfort range and the blue band is where 9 in 10 readings landed at that lead time and hour of day.",
     })}
     ${card("Details", details("today-plan", "Plan, hour by hour", planTable(d)) + details("today-inputs", "Inputs", inputsTable(d)), { cls: "details-card" })}`;
 }
@@ -1296,7 +1297,12 @@ function leadTable(ver) {
       `${l.lead} h`, fmt(l.n, 0), tempDiff(l.mae, 2), tempDiff(l.bias, 2, true), tempDiff(l.p90, 2), tempDiff(l.no_change_mae, 2),
       l.no_change_mae > 0 ? pct((1 - l.mae / l.no_change_mae) * 100) : NONE,
     ])
-  );
+  ) + spreadNote(ver.spread);
+}
+/** How well the Today chart's forecast spread held the readings it was built from. */
+function spreadNote(sp) {
+  if (!sp || num(sp.coverage) == null) return "";
+  return note(`The forecast spread on Today held ${pct(sp.coverage * 100)} of these readings. It is set by lead time and hour of day.`);
 }
 
 function renderHouse(d, L) {

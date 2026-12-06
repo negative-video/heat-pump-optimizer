@@ -98,7 +98,7 @@ function build(scenario) {
     const out = r1(outdoorAt(t) - 2);
     const hvac = fin < sp - 0.2;
     fin += hvac ? 1.1 : -(fin - out) / 28 + 0.1;
-    forecast.push({ time: iso(t), indoor: r1(fin), outdoor: out, hvac, comfort_min: sp === 64 ? 63 : 67, comfort_max: sp === 64 ? 70 : 72 });
+    forecast.push({ time: iso(t), indoor: r1(fin), outdoor: out, hvac, comfort_min: sp === 64 ? 63 : 67, comfort_max: sp === 64 ? 70 : 72, spread: [r2(-0.4 - 0.07 * i), r2(0.3 + 0.05 * i)] });
     entries.push({ start: iso(t), end: iso(t + H), target_temp: sp, mode: "heat", reason: `${out.toFixed(0)}°F outdoor: ${hvac ? "recovering" : sp === 64 ? "coasting" : "maintaining"} (target ${sp.toFixed(1)}°F)` });
   }
   let rec = hour0;
@@ -170,6 +170,7 @@ function build(scenario) {
     verification: mature
       ? {
           leads: leads.map(([lead, mae, nc]) => ({ lead, n: 640, mae, bias: r2(-mae * 0.4), p90: r2(mae * 2.1), no_change_mae: nc })),
+          spread: { coverage: 0.91, samples: 3200 },
           by_hour: Array.from({ length: 24 }, (_, hour) => ({ hour, n: 30, bias: r2(Math.sin(hour / 3.8) * 0.35 - 0.05), mae: 0.3 })),
           by_outdoor: [20, 25, 30, 35, 40, 45, 50, 55].map((bin) => ({ bin, n: 40, bias: r2((rnd() - 0.55) * 0.7), mae: 0.35 })),
           samples: 3200, span_days: 30, controlled_fraction: 0.9, window_days: 30,

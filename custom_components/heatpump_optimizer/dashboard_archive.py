@@ -49,6 +49,14 @@ FIT_MIN_DAYS = 10
 FIT_MIN_HEATING_DAYS = 6
 AUX_DAY_HOURS = 0.25  # strip heat for 15 minutes marks an "aux day"
 
+# Forecast spread: the range nine in ten readings fell in, around the forecast
+SPREAD_TAIL = 0.05  # each side's share left outside
+SPREAD_MIN_LEAD_SAMPLES = 12
+SPREAD_HOUR_WINDOW = 2  # neighbouring hours, each side, that share an hour's scale
+SPREAD_HOUR_PRIOR = 20  # samples' worth of pull toward an even scale
+SPREAD_SCALE_MIN = 0.5
+SPREAD_SCALE_MAX = 2.0
+
 
 def _round(value: float | None, digits: int = 2) -> float | None:
     return None if value is None else round(float(value), digits)
@@ -59,6 +67,107 @@ def _percentile(sorted_values: list[float], fraction: float) -> float:
         return 0.0
     index = max(0, min(len(sorted_values) - 1, math.ceil(fraction * len(sorted_values)) - 1))
     return sorted_values[index]
+
+
+def forecast_spread(samples: list[list[Any]]) -> dict[str, Any] | None:
+    """The range around the forecast that nine in ten scored readings fell in.
+
+    Built from the archive's scored samples (``[minute, lead, measured minus
+    predicted, ..., local hour, ...]``) in three parts:
+
+    * ``mid``: each lead's median miss, so a forecast that runs warm or cold
+      has its range shifted the same way;
+    * ``hour_scale``: how large misses are at each hour of the day relative to
+      that lead's typical miss, pooled over all leads and neighbouring hours
+      and pulled toward 1 when samples are few. Quiet nights get a narrow
+      range and morning recovery a wide one;
+    * ``down`` / ``up``: each lead's 5th and 95th percentile miss after
+      dividing out the hour's scale, never narrower than a shorter lead's.
+
+    The range at a lead and hour is ``mid - scale * down`` to
+    ``mid + scale * up`` (see ``spread_at``). ``coverage`` is the share of
+    the samples themselves that it holds. None until two leads have enough
+    samples.
+    """
+    by_lead: dict[int, list[tuple[float, int]]] = defaultdict(list)
+    for s in samples:
+        by_lead[int(s[1])].append((float(s[2]), int(s[5]) % 24))
+    leads = sorted(lead for lead, rows in by_lead.items() if len(rows) >= SPREAD_MIN_LEAD_SAMPLES)
+    if len(leads) < 2:
+        return None
+
+    mid: dict[int, float] = {}
+    typical: dict[int, float] = {}
+    for lead in leads:
+        errors = sorted(e for e, _ in by_lead[lead])
+        n = len(errors)
+        mid[lead] = (errors[(n - 1) // 2] + errors[n // 2]) / 2.0
+        typical[lead] = max(0.05, sum(abs(e - mid[lead]) for e in errors) / n)
+
+    # Size of misses by hour of day, relative to each lead's typical miss.
+    ratio_sum = [0.0] * 24
+    weight_sum = [0.0] * 24
+    for lead in leads:
+        for e, hour in by_lead[lead]:
+            ratio = abs(e - mid[lead]) / typical[lead]
+            for step in range(-SPREAD_HOUR_WINDOW, SPREAD_HOUR_WINDOW + 1):
+                w = 1.0 - abs(step) / (SPREAD_HOUR_WINDOW + 1)
+                ratio_sum[(hour + step) % 24] += w * ratio
+                weight_sum[(hour + step) % 24] += w
+    scale = [
+        min(
+            SPREAD_SCALE_MAX,
+            max(SPREAD_SCALE_MIN, (ratio_sum[h] + SPREAD_HOUR_PRIOR) / (weight_sum[h] + SPREAD_HOUR_PRIOR)),
+        )
+        for h in range(24)
+    ]
+
+    rows = []
+    down_floor = up_floor = 0.0
+    for lead in leads:
+        z = sorted((e - mid[lead]) / scale[hour] for e, hour in by_lead[lead])
+        down_floor = max(down_floor, -_percentile(z, SPREAD_TAIL))
+        up_floor = max(up_floor, _percentile(z, 1.0 - SPREAD_TAIL))
+        rows.append(
+            {
+                "lead": lead,
+                "n": len(z),
+                "mid": round(mid[lead], 2),
+                "down": round(down_floor, 2),
+                "up": round(up_floor, 2),
+            }
+        )
+
+    spread = {"leads": rows, "hour_scale": [round(s, 2) for s in scale]}
+    inside = total = 0
+    for lead in leads:
+        for e, hour in by_lead[lead]:
+            lo, hi = spread_at(spread, lead, hour)
+            inside += lo <= e <= hi
+            total += 1
+    spread["coverage"] = round(inside / total, 3)
+    spread["samples"] = total
+    return spread
+
+
+def spread_at(spread: dict[str, Any], lead_hours: float, hour: int) -> tuple[float, float]:
+    """Offsets from the forecast (°F) bounding nine in ten readings.
+
+    Leads between the scored ones are interpolated, from zero width now;
+    leads past the longest use the longest.
+    """
+    rows = spread["leads"]
+    pts = [(0.0, 0.0, 0.0, 0.0)] + [(float(r["lead"]), r["mid"], r["down"], r["up"]) for r in rows]
+    lead = max(0.0, min(float(lead_hours), pts[-1][0]))
+    for (l0, m0, d0, u0), (l1, m1, d1, u1) in zip(pts, pts[1:], strict=False):
+        if lead <= l1:
+            f = (lead - l0) / (l1 - l0) if l1 > l0 else 1.0
+            m, d, u = m0 + f * (m1 - m0), d0 + f * (d1 - d0), u0 + f * (u1 - u0)
+            break
+    else:  # pragma: no cover - lead is clamped to the last point
+        m, d, u = pts[-1][1:]
+    s = spread["hour_scale"][int(hour) % 24]
+    return m - s * d, m + s * u
 
 
 def fit_runtime_to_weather(
@@ -258,6 +367,7 @@ class DashboardArchive:
             "span_days": round(span_days, 1),
             "controlled_fraction": round(sum(s[6] for s in samples) / len(samples), 2) if samples else 0.0,
             "window_days": window_days,
+            "spread": forecast_spread(samples),
         }
 
     # ── Per-cycle feed ───────────────────────────────────────────────

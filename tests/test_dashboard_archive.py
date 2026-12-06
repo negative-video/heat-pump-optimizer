@@ -9,6 +9,8 @@ from custom_components.heatpump_optimizer.dashboard_archive import (
     LEADS_HOURS,
     DashboardArchive,
     fit_runtime_to_weather,
+    forecast_spread,
+    spread_at,
 )
 
 UTC = timezone.utc
@@ -91,6 +93,75 @@ class TestForecastScoring:
         result = archive.verification(START + timedelta(hours=7))
         assert [row["hour"] for row in result["by_hour"]] == [1, 2, 3, 4, 5, 6]
         assert result["by_outdoor"] == [{"bin": 30, "n": 6, "bias": -1.0, "mae": 1.0}]
+
+
+def _samples(err_of, days=10, leads=LEADS_HOURS):
+    """Scored samples shaped like the archive's, one per lead per hour."""
+    import random
+
+    rng = random.Random(7)
+    out = []
+    for day in range(days):
+        for hour in range(24):
+            for lead in leads:
+                minute = (day * 24 + hour) * 60
+                out.append([minute, lead, round(err_of(lead, hour, rng), 2), 0.0, 40.0, hour, 0])
+    return out
+
+
+class TestForecastSpread:
+    def test_none_until_two_leads_have_samples(self):
+        assert forecast_spread([]) is None
+        few = _samples(lambda lead, hour, rng: 0.0, days=1, leads=(1,))
+        assert forecast_spread(few) is None
+
+    def test_quiet_hours_get_a_narrow_range_and_busy_ones_a_wide_one(self):
+        def err(lead, hour, rng):
+            size = 1.5 if 4 <= hour <= 7 else 0.3
+            return rng.gauss(0.0, size)
+
+        spread = forecast_spread(_samples(err))
+        night_lo, night_hi = spread_at(spread, 6, 1)
+        morning_lo, morning_hi = spread_at(spread, 6, 5)
+        assert spread["hour_scale"][5] > 1.2 > 0.8 > spread["hour_scale"][1]
+        assert morning_hi - morning_lo > 2 * (night_hi - night_lo)
+        assert 0.88 <= spread["coverage"] <= 0.97
+
+    def test_a_forecast_that_runs_warm_has_its_range_shifted_down(self):
+        spread = forecast_spread(_samples(lambda lead, hour, rng: rng.gauss(-0.5 if lead == 24 else 0.0, 0.3)))
+        lo, hi = spread_at(spread, 24, 12)
+        assert hi < 0.2 and lo < -0.9
+        assert abs(sum(spread_at(spread, 1, 12))) < 0.2
+
+    def test_never_narrower_further_ahead(self):
+        sizes = {1: 0.3, 3: 0.6, 6: 1.2, 12: 0.5, 24: 1.0}
+        spread = forecast_spread(_samples(lambda lead, hour, rng: rng.gauss(0.0, sizes[lead])))
+        downs = [r["down"] for r in spread["leads"]]
+        ups = [r["up"] for r in spread["leads"]]
+        assert downs == sorted(downs) and ups == sorted(ups)
+
+    def test_zero_now_and_held_past_the_longest_lead(self):
+        spread = forecast_spread(_samples(lambda lead, hour, rng: rng.gauss(0.0, 0.5)))
+        assert spread_at(spread, 0, 3) == (0.0, 0.0)
+        assert spread_at(spread, 30, 3) == spread_at(spread, 24, 3)
+
+    def test_verification_carries_it(self):
+        assert "spread" in DashboardArchive().verification(START)
+
+    def test_forecast_points_get_offsets_without_changing_the_originals(self):
+        from custom_components.heatpump_optimizer.coordinator_dashboard import forecast_with_spread
+
+        spread = forecast_spread(_samples(lambda lead, hour, rng: rng.gauss(0.0, 0.5)))
+        now = START + timedelta(minutes=30)
+        points = [
+            {"time": (START + timedelta(hours=h)).isoformat(), "indoor": 62.0} for h in range(4)
+        ]
+        out = forecast_with_spread(points, spread, now, lambda t: t.hour)
+        assert "spread" not in out[0]  # before now
+        lo, hi = out[2]["spread"]
+        assert lo < 0 < hi
+        assert all("spread" not in p for p in points)
+        assert forecast_with_spread(points, None, now, lambda t: t.hour) == points
 
 
 class TestHourlyLog:

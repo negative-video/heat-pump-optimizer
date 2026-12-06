@@ -15,7 +15,7 @@ from typing import Any
 from homeassistant.util import dt as dt_util
 
 from .const import DEFAULT_SENSOR_STALE_MINUTES
-from .dashboard_archive import DashboardArchive
+from .dashboard_archive import DashboardArchive, spread_at
 from .engine.indoor_signal import IndoorSignal
 from .learning.strip_signal import replay_duct_strips
 
@@ -120,6 +120,33 @@ def recent_setpoints(ledger: Any, since: datetime) -> list[list[Any]]:
             else:
                 out.append([when.isoformat(), mode, heat, cool])
     return ([before] if before else []) + out
+
+
+def forecast_with_spread(
+    points: list[dict[str, Any]], spread: dict[str, Any] | None, now: datetime, local_hour: Any
+) -> list[dict[str, Any]]:
+    """Copies of the forecast points, each ahead of now carrying ``spread``.
+
+    ``spread`` is ``[low, high]``, offsets in °F from the point's indoor
+    forecast that nine in ten readings at that lead and hour of day fell
+    between. ``local_hour(t)`` gives the hour of day at ``t``.
+    """
+    if not spread:
+        return list(points)
+    out = []
+    for point in points:
+        try:
+            t = datetime.fromisoformat(point["time"])
+        except (KeyError, TypeError, ValueError):
+            out.append(point)
+            continue
+        lead = (t - now).total_seconds() / 3600.0
+        if lead < 0:
+            out.append(point)
+            continue
+        lo, hi = spread_at(spread, lead, local_hour(t))
+        out.append({**point, "spread": [round(lo, 2), round(hi, 2)]})
+    return out
 
 
 def meter_check(effect: dict | None, measured: dict | None, trial: dict | None) -> dict[str, Any]:
@@ -303,6 +330,14 @@ class DashboardMixin:
             payload.update(self._panel_sections())
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
             _LOGGER.warning("Panel state failed", exc_info=True)
+        schedule = payload.get("schedule")
+        if schedule and schedule.get("forecast"):
+            schedule["forecast"] = forecast_with_spread(
+                schedule["forecast"],
+                (payload.get("verification") or {}).get("spread"),
+                now,
+                lambda t: dt_util.as_local(t).hour,
+            )
         payload["generated"] = local_now.strftime("%Y-%m-%dT%H:%M")
         return payload
 

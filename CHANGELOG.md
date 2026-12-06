@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.6
+
+### Changed
+
+- **The forecast spread on Today follows the time of day.** It was one 30-day error figure per lead time, drawn evenly around the forecast, so it was as wide on a quiet night with the heat off as during a morning warm-up, and it pinched between 6 and 12 hours on noise. It is now set by lead time and hour of day, never narrows further ahead, and shifts with the forecast's known lean. The House tab's forecast table says how many past readings it held.
+
 ## 0.10.5
 
 ### Fixed
