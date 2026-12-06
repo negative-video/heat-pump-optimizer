@@ -984,17 +984,36 @@ class TwinLedger:
         """Simulate days closed before the fit could (for example before an import).
 
         The fit already holds these days, so it is not touched. Each day keeps
-        the watts and metered sums it was closed with. Returns the dates that
-        are now simulated.
+        the watts and metered sums it was closed with. A later day that was
+        simulated as a warm-up only because these were waiting is run again
+        to continue from them. Returns the dates simulated or run again.
         """
-        done = []
-        for d in self.pending_dates():
-            old = self.records[d]
+        pending = set(self.pending_dates())
+        if not pending:
+            return []
+        first = min(pending)
+        done: list[str] = []
+        for d, old in sorted(self.records.items()):
+            if d < first or d not in self.inputs or old.get("source") == "import":
+                continue
+            prev_date = (date.fromisoformat(d) - timedelta(days=1)).isoformat()
+            # A day simulated as a warm-up because the day before was still
+            # waiting is run again, so it continues from that day's end.
+            rejoin = old.get("simulated") and old.get("warmup") and prev_date in done
+            if d not in pending and not rejoin:
+                continue
             inputs = self.inputs[d]
-            prev = self.inputs.get((date.fromisoformat(d) - timedelta(days=1)).isoformat())
             typical = self._typical_for(inputs)
             rec = self._simulate(
-                inputs, prev, base_model, _watts_of(old), ref_heat, ref_cool, aux_threshold, typical, None
+                inputs,
+                self.inputs.get(prev_date),
+                base_model,
+                _watts_of(old),
+                ref_heat,
+                ref_cool,
+                aux_threshold,
+                typical,
+                None,
             )
             if not rec["simulated"]:
                 continue
@@ -1004,6 +1023,18 @@ class TwinLedger:
         if done:
             self._today_cache = None
         return done
+
+    def pending_ready(self, base_model: Any = None) -> bool:
+        """Whether any day waiting to be simulated could be simulated now."""
+        for d in self.pending_dates():
+            inputs = self.inputs[d]
+            if (
+                inputs.indoor_start is not None
+                and can_simulate(inputs)
+                and self.fit.model_for(inputs, base_model) is not None
+            ):
+                return True
+        return False
 
     def resimulate_reference(self, base_model: Any, ref_heat: float, ref_cool: float) -> int:
         """Section 4.4: rerun the reference arm where inputs remain; flag the rest."""

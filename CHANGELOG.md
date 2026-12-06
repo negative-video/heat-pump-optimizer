@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.5
+
+### Fixed
+
+- **The twin grades stored days as soon as it can.** Days closed before the twin's house fit had enough data were only simulated at the next restart, so the twin could sit at 0 graded days after the fit was ready. They are now simulated after the day close that readies the fit, and right after a history import. A day that started cold only because the day before was still waiting is run again so it continues from that day.
+
 ## 0.10.4
 
 ### Fixed

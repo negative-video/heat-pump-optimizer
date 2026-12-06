@@ -144,10 +144,22 @@ class TwinMixin:
             return
         day, next_top = res
         self._twin_set_location()
-        self.twin_ledger.close_day(
-            day, base_model=self._get_active_model(), next_top=next_top, **self._twin_close_kwargs()
-        )
+        base_model = self._get_active_model()
+        self.twin_ledger.close_day(day, base_model=base_model, next_top=next_top, **self._twin_close_kwargs())
         self._twin_summary_cache = None
+        # The day just closed may have given the fit enough days to simulate
+        # the stored days it could not before. Run them now, not at the next
+        # restart.
+        if self.twin_ledger.pending_ready(base_model):
+            self._schedule_twin_catch_up()
+
+    def _schedule_twin_catch_up(self) -> None:
+        coro = self.async_resimulate_twin_reference()
+        entry = getattr(self, "entry", None)
+        if hasattr(entry, "async_create_background_task"):
+            entry.async_create_background_task(self.hass, coro, "hpo.twin_catch_up")
+        else:
+            self.hass.async_create_task(coro)
 
     # -- forecast under the thermostat's own schedule -----------------------
 
@@ -437,6 +449,12 @@ class TwinMixin:
 
         counts, days, tmp = await self.hass.async_add_executor_job(_run)
         self._merge_twin_ledger(tmp)
+        # The imported days may have readied the fit for stored days that
+        # were closed without a twin run.
+        try:
+            await self.async_resimulate_twin_reference()
+        except Exception:  # noqa: BLE001 - the import itself has succeeded
+            _LOGGER.debug("Twin catch-up after import failed", exc_info=True)
         try:
             counts["archive_days"] = self.dashboard_archive.merge_days(days)
         except (AttributeError, TypeError, ValueError):

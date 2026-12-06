@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from test_coordinator_twin import _Stub
 from test_twin_ledger import _synthetic_inputs
@@ -136,3 +138,68 @@ class TestSimulatePending:
         stub.entry.options = {"twin_reference_heat_f": 72}
         asyncio.run(stub.async_resimulate_twin_reference())
         assert all(led.records[d.date]["simulated"] for d in days[30:36])
+
+    def test_pending_ready_waits_for_the_fit(self):
+        led = TwinLedger("UTC", 40.0, -80.0)
+        days = _synthetic_inputs(40)
+        for d in days[30:36]:
+            led.close_day(d, rated_heat=3000, rated_cool=3000)
+        assert led.pending_dates() and not led.pending_ready()
+        led.fit.add_days(days[:30])
+        assert led.pending_ready()
+        led.simulate_pending()
+        assert not led.pending_ready()
+
+    def test_warm_up_day_rejoins_the_chain(self):
+        led, days = _closed_before_fit()
+        # Closed once the fit was ready, after days that were still waiting
+        led.close_day(days[36], rated_heat=3000, rated_cool=3000)
+        assert led.records[days[36].date]["warmup"] is True
+        done = led.simulate_pending(None, 72.0, 72.0)
+        assert done == [d.date for d in days[30:37]]
+        assert led.records[days[36].date]["warmup"] is False
+        # Later days that already continued are left alone
+        led.close_day(days[37], rated_heat=3000, rated_cool=3000)
+        before = led.records[days[37].date]
+        assert led.simulate_pending() == []
+        assert led.records[days[37].date] is before
+
+
+class TestCatchUpWithoutRestart:
+    def test_day_close_schedules_the_catch_up(self):
+        stub = _Stub(10.0)
+        led, days = _closed_before_fit()
+        stub.twin_ledger = led
+        stub.hass.async_add_executor_job = _exec
+        scheduled = []
+        stub.hass.async_create_task = scheduled.append
+        led.record_cycle = lambda *a, **k: (days[36], None)
+        stub._record_twin_cycle(datetime(2026, 1, 1, tzinfo=UTC), SimpleNamespace(), 30.0, False, None, False, None)
+        assert len(scheduled) == 1
+        asyncio.run(scheduled[0])
+        assert stub.twin_ledger.pending_dates() == []
+        assert stub.twin_ledger.records[days[36].date]["warmup"] is False
+
+    def test_nothing_scheduled_while_the_fit_is_short(self):
+        stub = _Stub(10.0)
+        led = TwinLedger("UTC", 40.0, -80.0)
+        days = _synthetic_inputs(40)
+        stub.twin_ledger = led
+        scheduled = []
+        stub.hass.async_create_task = scheduled.append
+        led.record_cycle = lambda *a, **k: (days[30], None)
+        stub._record_twin_cycle(datetime(2026, 1, 1, tzinfo=UTC), SimpleNamespace(), 30.0, False, None, False, None)
+        assert scheduled == []
+        assert led.pending_dates() == [days[30].date]
+
+    def test_import_runs_the_catch_up(self, tmp_path):
+        from test_coordinator_twin import TestImportAndMerge
+
+        stub = _Stub(10.0)
+        led, days = _closed_before_fit()
+        stub.twin_ledger = led
+        helper = TestImportAndMerge()
+        counts = helper._import(stub, helper._export(tmp_path, rooms=True))
+        assert counts["merged"] == 2
+        assert stub.twin_ledger.pending_dates() == []
+        assert all(stub.twin_ledger.records[d.date]["simulated"] for d in days[30:36])

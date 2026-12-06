@@ -7,6 +7,10 @@
 
 set -euo pipefail
 
+# Other Pythons can come first on PATH (PlatformIO puts its own there) and
+# lack pytest. The gates run on the system install that has it.
+export PATH="/usr/local/bin:$PATH"
+
 INPUT=$(cat)
 COMMAND=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null || echo "")
 
