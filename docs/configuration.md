@@ -149,7 +149,7 @@ Set **Whole-home energy statistic** to the statistic ID your Energy dashboard us
 - **Between bands:** the draw at a given outdoor temperature is read off a line through the bands, not a step at each edge.
 - **Late and revised meters:** the meter is checked hourly and its last seven days are re-read each time. A day is used once its readings stop changing, so a utility that publishes a day late or corrects an hour afterwards is handled. Days with missing or zero-padded hours are left out.
 - **Meter clocks:** if a month's readings line up with the runtime better an hour earlier or later, that month is shifted.
-- **What it cannot separate:** a large load with no entity, such as a clothes dryer, is averaged out over many hours but can blur a single one.
+- **What it cannot separate:** a large load with no entity, such as a clothes dryer, cannot be given its own figure. Its hours are found and set aside instead (see the review below), so they do not change what is learned.
 
 The result is on the **Power draw** card of the Energy tab and in the attributes of the **HVAC power** sensor.
 
@@ -166,7 +166,11 @@ A strip kit draws about three times what the compressor does, so an hour of it s
 
 The fit is then made on the reviewed hours, so a false strip run no longer drags the strip size down or the cold-weather compressor draw up. The signal's own record is kept beside the review. The **Meter review** card on the Energy tab lists each day's split into heat pump, strip heat and everything else, with what was dropped or found.
 
-Limits: a clothes dryer or oven running in a cold hour while the heat is on can look like strips, which is why adding strip time takes more evidence than removing it. Where nothing watches for strips at all, the strip size stays at the configured figure, since hours estimated with that size cannot also teach it. Estimated hours are the `estimated_from_meter_hours` attribute of **Strip heat energy** and are not added to that sensor's total.
+The review and the fit check each other. After the fit, every hour is compared with what the fit and the household's usual pattern expect, and an hour that is far off (by about 2.5 kWh, or 30% of the strip size for an hour with strips) is set aside. The fit is then made again without those hours, and the two repeat until they agree. So a dryer that runs while the strips are on is seen as an hour that used more than strips draw: its strip time still counts, the Meter review card notes the extra energy, and the hour teaches the strip size nothing. The same goes for a dryer, oven or car charger in any other hour, heating, cooling or idle. About 1 hour in 100 is set aside in an ordinary year.
+
+Strip time is only added where strips are known to run. Once 20 hours of strip heat are on record from the thermostat or confirmed by the meter, the review notes the outdoor temperature nearly all of it ran below. Extra energy in a warmer hour than that is listed as possible and is not counted as strips.
+
+Limits: a clothes dryer or oven running in a cold hour while the heat is on, with no strips reported, can still look like strips, which is why adding strip time takes more evidence than removing it. Where nothing watches for strips at all, the strip size stays at the configured figure, since hours estimated with that size cannot also teach it. Estimated hours are the `estimated_from_meter_hours` attribute of **Strip heat energy** and are not added to that sensor's total.
 
 ### Electricity rate and time-of-use
 

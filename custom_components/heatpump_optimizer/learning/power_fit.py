@@ -492,16 +492,22 @@ def _drop_unusable_side_loads(columns: list[list[float]], names: list[tuple]) ->
     return kept_columns, kept_names
 
 
-def fit_power(rows: list[HourRow], *, find_meter_shift: bool = True) -> PowerFit | None:
+def fit_power(
+    rows: list[HourRow], *, find_meter_shift: bool = True, leave_out: set[int] | None = None
+) -> PowerFit | None:
     """Fit compressor draw by outdoor bin, strip draw and side loads.
 
-    None when there is too little to go on.
+    ``leave_out`` are hour starts the meter's review found did not match
+    their strip heat (``StripCheck.odd``). None when there is too little to
+    go on.
     """
     shifts: dict[str, int] = {}
     if find_meter_shift:
         shifts = find_shifts(rows)
         rows = apply_shifts(rows, shifts)
     rows = clean_days(rows)
+    if leave_out:
+        rows = [r for r in rows if r.ts not in leave_out]
     if not rows:
         return None
 
@@ -693,6 +699,20 @@ REVIEW_PROFILE_SAFE_MIN = 20
 REVIEW_PROFILE_MIN = 5
 # A day needs this many metered hours to be reviewed.
 STRIP_INFER_MIN_HOURS = 12
+# An hour with strip heat should use about what the strips draw. One that is
+# off by this share of the strip size (and clear of the noise) is set aside.
+REVIEW_ODD_SHARE = 0.3
+# Any other hour this far (kWh, and clear of the noise) from what the fit and
+# the household's routine expect is set aside too: a dryer, an oven, a car.
+REVIEW_ODD_KWH = 2.5
+# The review and the fit take turns until they agree, at most this often.
+REVIEW_PASSES = 3
+# Strip time is only added where strips have been known to run: no warmer
+# than nearly all of the strip time on record, plus a margin. It takes this
+# many known strip hours to draw that line.
+REVIEW_KNOWN_MIN_HOURS = 20.0
+REVIEW_KNOWN_SHARE = 0.98
+REVIEW_KNOWN_MARGIN_F = 3.0
 
 
 @dataclass
@@ -708,6 +728,12 @@ class StripCheck:
     # "unchecked" (too short a run for the meter to judge) or "trusted".
     verdict: str
     strips: float  # strip hours to count for the hour
+    # kWh beyond what those strip hours explain, when it stands out: something
+    # else large ran in the hour (a dryer, an oven).
+    extra_kwh: float = 0.0
+    # True when the hour's energy and its strip hours do not match either way.
+    # Such an hour is left out of the fit, so it cannot move the strip size.
+    odd: bool = False
 
 
 def _median(sorted_values: list[float]) -> float:
@@ -768,13 +794,29 @@ def review_strips(rows: list[HourRow], fit: PowerFit, strip_kw: float | None = N
     for each heating hour of a day complete enough to judge.
 
     This stays an estimate where it adds strip time: a clothes dryer run in a
-    cold hour while the heat is on looks the same from here, and the
-    thresholds keep small loads out, not large ones. Where it removes a flag
-    it is on firm ground: energy that is not on the meter was not used.
+    cold hour while the heat is on looks the same from here. Three things
+    keep it honest. The thresholds keep small loads out. Strip time is only
+    added at outdoor temperatures where strips are known to run. And an hour
+    that uses far more than its strips explain is marked ``odd`` and kept
+    out of the fit, so it cannot move the strip size. Where the review
+    removes a flag it is on firm ground: energy that is not on the meter was
+    not used.
+    """
+    return _review(rows, fit, strip_kw)[0]
+
+
+def _review(
+    rows: list[HourRow], fit: PowerFit, strip_kw: float | None = None
+) -> tuple[dict[int, StripCheck], set[int]]:
+    """The strip checks, and every hour to leave out of the next fit.
+
+    The second value holds the hours, running or not, whose energy is far
+    from what the fit and the household's routine expect. Hours with nothing
+    running are included so that trimming does not favour either side of the
+    comparison the fit makes.
     """
     strip_kw = strip_kw if strip_kw else fit.strip_kw
-    if not strip_kw or strip_kw <= 0:
-        return {}
+    has_strips = bool(strip_kw and strip_kw > 0)
     raw: dict[int, float] = {}
     by_day: dict[str, list[HourRow]] = defaultdict(list)
     for r in apply_shifts(rows, fit.shifts):
@@ -799,7 +841,7 @@ def review_strips(rows: list[HourRow], fit: PowerFit, strip_kw: float | None = N
         by_day[day] = kept
     days = sorted(by_day)
     if not days:
-        return {}
+        return {}, set()
 
     ordinals = [_ordinal(day) for day in days]
 
@@ -859,14 +901,46 @@ def review_strips(rows: list[HourRow], fit: PowerFit, strip_kw: float | None = N
         spread = _median(sorted(strays)) / 0.3186 if strays else 0.0
     else:
         spread = _median(sorted(strays)) / 0.6745
+    out: dict[int, StripCheck] = {}
+    if has_strips:
+        assert strip_kw is not None
+        out = _check_strips(days, by_day, raw, profile, [level for level, _ in levels], spread, strip_kw)
+
+    # Every other hour far from what the fit and the routine expect.
+    aside = {ts for ts, check in out.items() if check.odd}
+    odd_at = max(REVIEW_ODD_KWH, REVIEW_NOISE_K * spread)
+    for i, day in enumerate(days):
+        level = levels[i][0]
+        for r in by_day[day]:
+            check = out.get(r.ts)
+            if check is not None and check.strips > 0:
+                continue
+            if abs(raw[r.ts] - profile[r.hod] - level) >= odd_at:
+                aside.add(r.ts)
+                if check is not None:
+                    check.odd = True
+    return out, aside
+
+
+def _check_strips(
+    days: list[str],
+    by_day: dict[str, list[HourRow]],
+    raw: dict[int, float],
+    profile: list[float],
+    day_levels: list[float],
+    spread: float,
+    strip_kw: float,
+) -> dict[int, StripCheck]:
+    """Judge each heating hour's strip heat. See ``review_strips``."""
     threshold = max(REVIEW_MIN_SHARE * strip_kw, REVIEW_NOISE_K * spread)
 
     out: dict[int, StripCheck] = {}
+    outdoor_at: dict[int, float | None] = {}
     for i, day in enumerate(days):
         heating = [r for r in by_day[day] if r.heat_h > 0]
         if not heating:
             continue
-        level = levels[i][0]
+        level = day_levels[i]
         for r in heating:
             excess = raw[r.ts] - profile[r.hod] - level
             meter = min(r.heat_h, excess / strip_kw) if excess >= threshold else 0.0
@@ -890,6 +964,7 @@ def review_strips(rows: list[HourRow], fit: PowerFit, strip_kw: float | None = N
             else:
                 verdict, strips = "clear", 0.0
             out[r.ts] = StripCheck(r.ts, r.day, flagged, round(meter, 3), round(excess, 3), verdict, round(strips, 3))
+            outdoor_at[r.ts] = r.outdoor
 
     # A few flagged minutes at the edge of a run the meter threw out go with it.
     for check in out.values():
@@ -900,7 +975,48 @@ def review_strips(rows: list[HourRow], fit: PowerFit, strip_kw: float | None = N
             n is not None and n.verdict == "confirmed" for n in near
         ):
             check.verdict, check.strips = "rejected", 0.0
+
+    # Strip time the meter would add has to fall where strips are known to
+    # run. A big load in a mild hour is something else.
+    warmest = _warmest_known_strips(out, outdoor_at)
+    if warmest is not None:
+        for check in out.values():
+            outdoor = outdoor_at.get(check.ts)
+            if check.verdict in ("missed", "found") and check.strips > 0 and outdoor is not None and outdoor > warmest:
+                check.verdict, check.strips = "possible", 0.0
+
+    # An hour with strips should use about what strips draw.
+    odd_at = max(REVIEW_ODD_SHARE * strip_kw, REVIEW_NOISE_K * spread)
+    for check in out.values():
+        if check.strips <= 0:
+            continue
+        unexplained = check.excess_kwh - check.strips * strip_kw
+        if abs(unexplained) >= odd_at:
+            check.odd = True
+            check.extra_kwh = round(max(0.0, unexplained), 3)
     return out
+
+
+def _warmest_known_strips(checks: dict[int, StripCheck], outdoor_at: dict[int, float | None]) -> float | None:
+    """The outdoor temperature nearly all known strip time ran below, plus a margin.
+
+    Known means the thermostat's own count, or a flag the meter confirmed.
+    None until there is enough of it.
+    """
+    known = sorted(
+        (outdoor_at[c.ts], c.strips)
+        for c in checks.values()
+        if c.verdict in ("trusted", "confirmed") and c.strips > 0 and outdoor_at.get(c.ts) is not None
+    )
+    total = sum(h for _, h in known)
+    if total < REVIEW_KNOWN_MIN_HOURS:
+        return None
+    seen = 0.0
+    for outdoor, hours in known:
+        seen += hours
+        if seen >= REVIEW_KNOWN_SHARE * total:
+            return outdoor + REVIEW_KNOWN_MARGIN_F
+    return known[-1][0] + REVIEW_KNOWN_MARGIN_F
 
 
 def infer_strip_hours(rows: list[HourRow], fit: PowerFit, strip_kw: float | None = None) -> dict[int, float]:
@@ -910,7 +1026,7 @@ def infer_strip_hours(rows: list[HourRow], fit: PowerFit, strip_kw: float | None
     Returns hour start -> strip hours, with an entry (possibly 0.0) for
     every unseen hour it could judge. See ``review_strips``.
     """
-    return {ts: c.meter for ts, c in review_strips(rows, fit, strip_kw).items() if c.flagged is None}
+    return {ts: c.strips for ts, c in review_strips(rows, fit, strip_kw).items() if c.flagged is None}
 
 
 def strip_labels(review: dict[int, StripCheck]) -> dict[int, float]:
@@ -941,7 +1057,8 @@ def review_days(
     draw, ``strips`` the strip heat left standing after the review, ``other``
     the rest. ``flagged_h`` is what the signal reported; ``rejected_h`` was
     thrown out, ``added_h`` was found by the meter, ``possible_h`` is excess
-    the meter saw in hours the signal called clear.
+    the meter saw but did not count as strips, and ``extra`` is the kWh in
+    strip hours beyond what the strips explain.
     """
     strip_kw = strip_kw if strip_kw else fit.strip_kw
     by_day: dict[str, list[HourRow]] = defaultdict(list)
@@ -954,7 +1071,7 @@ def review_days(
         if len(day_rows) < MIN_DAY_HOURS or sum(1 for r in day_rows if r.kwh == 0) > MAX_ZERO_HOURS:
             continue
         total = sum(r.kwh or 0.0 for r in day_rows)
-        compressor = strips_h = flagged = rejected = added = possible = 0.0
+        compressor = strips_h = flagged = rejected = added = possible = extra = 0.0
         heat_h = cool_h = 0.0
         temps: list[float] = []
         for r in day_rows:
@@ -974,6 +1091,7 @@ def review_days(
                 strips_h += was
                 continue
             strips_h += check.strips
+            extra += check.extra_kwh
             if check.verdict == "rejected":
                 rejected += max(0.0, was - check.strips)
             elif check.verdict in ("missed", "found"):
@@ -996,15 +1114,24 @@ def review_days(
                 "rejected_h": round(rejected, 2),
                 "added_h": round(added, 2),
                 "possible_h": round(possible, 2),
+                "extra": round(extra, 1),
             }
         )
     return out
 
 
+def _same_labels(a: dict[int, float], b: dict[int, float], within: float = 0.01) -> bool:
+    return a.keys() == b.keys() and all(abs(a[ts] - b[ts]) <= within for ts in a)
+
+
 def fit_and_review(
     rows: list[HourRow], labels: dict[int, float] | None = None, strip_kw: float | None = None
 ) -> tuple[PowerFit | None, dict[int, float], list[dict]]:
-    """Fit, let the meter review the strip hours, and fit again if it changed any.
+    """Fit, let the meter review the hours, and fit again on what it found.
+
+    The review corrects strip hours and sets aside hours that do not match
+    what the fit knows (a dryer running over the strips, say); the fit is
+    then made again without them, and the two repeat until they agree.
 
     ``rows`` carry the strip hours as the signals reported them. ``labels``
     are the last review's corrections, so the first fit already stands on
@@ -1017,13 +1144,20 @@ def fit_and_review(
         fit = fit_power(rows)
     if fit is None:
         return None, labels, []
-    size = fit.strip_kw or strip_kw
-    review = review_strips(rows, fit, size)
-    fresh = strip_labels(review)
-    if fresh != labels:
-        refit = fit_power(with_strip_labels(rows, fresh))
-        if refit is not None:
-            fit = refit
+    fresh, aside = labels, set()
+    review: dict[int, StripCheck] = {}
+    for _ in range(REVIEW_PASSES):
+        review, odd = _review(rows, fit, fit.strip_kw or strip_kw)
+        found = strip_labels(review)
+        if _same_labels(found, fresh):
+            found = fresh  # a hair's difference is the fit's rounding, not news
+        if found == fresh and odd == aside:
+            break
+        fresh, aside = found, odd
+        refit = fit_power(with_strip_labels(rows, fresh), leave_out=aside)
+        if refit is None:
+            break
+        fit = refit
     # Strip hours the meter supplied were sized with ``size`` in the first
     # place, so a strip size fitted mostly on them only repeats it back.
     unseen = {r.ts for r in rows if r.aux_h is None}

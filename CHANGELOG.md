@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.2
+
+### Fixed
+
+- **The Power draw card shows the draw on a phone.** Its draw column was hidden on narrow screens, leaving only the outdoor bands and hours.
+
+### Changed
+
+- **Hours that do not match what the power fit knows are set aside.** A dryer running while the strips are on used to pull the strip size up (by 0.3 kW when it happened in one strip hour in ten, on the development house's year). After each fit, every hour is now compared with what the fit and the household's routine expect; hours that are far off are left out and the fit is made again, until the two agree. The same protects the heating and cooling draw from a dryer, oven or car charger. The Meter review card notes the extra energy in a strip hour.
+- **The meter only adds strip time where strips are known to run.** A large load in an hour warmer than nearly all strip heat on record is listed as possible, not counted as strips.
+
 ## 0.11.1
 
 ### Fixed

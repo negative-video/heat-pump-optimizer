@@ -1528,7 +1528,7 @@ function powerFit(d) {
   if (trouble || behind) facts.push(`<span>${esc(trouble || behind)}</span>`);
   const guessed = Object.values(p.strip_hours_estimated || {}).reduce((a, b) => a + b, 0);
   if (guessed > 0.05) facts.push(`<span>${fmt(guessed, 1)} h of backup heat estimated from the meter</span>`);
-  return table(["Mode", "Outdoor", ["Draw while running", "num wide"], ["Hours", "num"]], rows) + `<div class="statline">${facts.join("")}</div>`;
+  return table(["Mode", "Outdoor", ["Draw while running", "num"], ["Hours", "num"]], rows) + `<div class="statline">${facts.join("")}</div>`;
 }
 
 /** Each metered day split into heat pump, backup heat and the rest, with what the meter changed. */
@@ -1543,6 +1543,7 @@ function meterReview(d) {
     if (r.rejected_h >= 0.05) notes.push(`${hours(r.rejected_h)} flagged, not on the meter`);
     if (r.added_h >= 0.05) notes.push(`${hours(r.added_h)} found on the meter`);
     if (r.possible_h >= 0.05) notes.push(`${hours(r.possible_h)} possible`);
+    if (r.extra >= 0.5) notes.push(`${kwh(r.extra)} of something else alongside`);
     const strips = r.strips_h >= 0.05 ? `${kwh(r.strips)}<span class="cell-sub">${hours(r.strips_h)}</span>` : NONE;
     return [dayLabel(r.d), temp(r.out, 0), kwh(r.kwh), r.heat_pump >= 0.05 ? kwh(r.heat_pump) : NONE, strips, kwh(r.other), notes.length ? esc(notes.join("; ")) : NONE];
   });
@@ -1623,7 +1624,7 @@ function renderEnergy(d, L) {
   </div>
   <div class="row">
     ${card("Meter review", meterReview(d), {
-      help: "Once a day's meter readings arrive, its backup heat is checked against them. A flagged run the meter never saw is dropped. Hours nothing was watching are estimated. The thermostat's own count is left alone.",
+      help: "Once a day's meter readings arrive, its backup heat is checked against them. A flagged run the meter never saw is dropped. Hours nothing was watching are estimated. The thermostat's own count is left alone. An hour that used far more than its backup heat explains, a dryer running at the same time for example, is noted and kept out of what the power draw is learned from.",
     })}
   </div>`;
 }
@@ -2392,6 +2393,7 @@ const PANEL_CSS = `
   .narrow .tbl tr:last-child { border-bottom: 0; }
   .narrow .tbl td { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; border: 0; white-space: normal; text-align: right; }
   .narrow .tbl td::before { content: attr(data-label); color: var(--fg2); text-align: left; flex: none; max-width: 50%; }
+  /* A column marked "wide" is extra detail: it is left off a phone. Never mark the figure a card exists for. */
   .narrow .tbl td:empty, .narrow .tbl .wide { display: none; }
   .narrow .tbl td:first-child { font-weight: 500; text-align: left; }
   .narrow .tbl td:first-child::before { content: none; }

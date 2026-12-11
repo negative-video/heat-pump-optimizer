@@ -282,3 +282,14 @@ def test_recent_setpoints_join_yesterday_and_today():
     assert rows[0] == [since.isoformat(), "heat", 68.0, None]  # in force at the window's start
     assert rows[1] == [(midnight - timedelta(hours=2)).isoformat(), "heat", 64.0, None]
     assert rows[-1] == [(midnight + timedelta(minutes=390)).isoformat(), "heat", 68.0, None]
+
+
+def test_phone_tables_keep_the_figure_their_card_is_for():
+    """A column classed ``wide`` is dropped on a phone.
+
+    0.10.1 marked the Power draw card's draw column that way, so on a phone the
+    card listed bands and hours and no draw at all. Only the two extras of the
+    warm-ups table may be left off.
+    """
+    wide = re.findall(r'\["([^"]+)",\s*"[^"]*\bwide\b[^"]*"\]', _source())
+    assert sorted(wide) == ["Indoor", "Outdoor"]

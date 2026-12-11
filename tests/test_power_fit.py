@@ -494,3 +494,95 @@ class TestSideLoadsThatCannotBeSeparated:
         fit = fit_power(_with_appliances(make_house(), together))
         assert fit is not None and fit.side == {}
         assert abs(_heat(fit, 30.0) - heat_kw(30.0)) < 0.35
+
+
+# ── Hours that do not match what the fit knows ───────────────────────
+
+
+def _plant(rows, picked, kwh):
+    for r in picked:
+        r.kwh += kwh
+
+
+class TestHoursThatDoNotMatch:
+    def test_a_dryer_over_the_strips_does_not_move_the_strip_size(self):
+        rows = make_house()
+        strip_hours = [r for r in rows if r.aux_h]
+        planted = random.Random(3).sample(strip_hours, len(strip_hours) // 3)
+        _plant(rows, planted, 4.5)
+        plain = fit_power(rows)
+        assert plain.strip_kw - STRIP_KW > 0.5  # the robust fit alone is pulled
+        fit, _, days = pf.fit_and_review(rows)
+        assert abs(fit.strip_kw - STRIP_KW) < 0.3
+        assert abs(_heat(fit, 30.0) - heat_kw(30.0)) < 0.3
+        # The strip time itself stands: the signal saw it.
+        assert abs(sum(d["strips_h"] for d in days) - sum(r.aux_h for r in rows)) < 0.5
+
+    def test_the_hour_is_marked_and_its_extra_energy_reported(self):
+        rows = make_house()
+        strip_hours = [r for r in rows if r.aux_h == 1.0]
+        planted = random.Random(3).sample(strip_hours, 6)
+        _plant(rows, planted, 4.5)
+        fit, _, days = pf.fit_and_review(rows)
+        review = pf.review_strips(rows, fit)
+        for r in planted:
+            check = review[r.ts]
+            assert check.odd and check.strips == 1.0
+            assert abs(check.extra_kwh - 4.5) < 1.5
+        others = [c for ts, c in review.items() if c.strips > 0 and ts not in {r.ts for r in planted}]
+        assert sum(1 for c in others if c.odd) <= 2
+        by_day = {d["d"]: d for d in days}
+        assert all(by_day[r.day]["extra"] >= 3.0 for r in planted)
+
+    def test_strips_the_meter_never_saw_are_not_fitted(self):
+        """A trusted count is left standing, but an hour that plainly lacks its energy teaches nothing."""
+        rows = make_house()
+        for r in rows:
+            r.aux_trusted = r.heat_h > 0
+        quiet = _quiet_heating_hours(rows, 12)
+        for r in quiet:
+            r.aux_h = 1.0  # reported, never drawn
+        fit, labels, _ = pf.fit_and_review(rows)
+        assert labels == {}
+        assert abs(fit.strip_kw - STRIP_KW) < 0.4
+
+    def test_a_dryer_in_the_cooling_season_is_set_aside(self):
+        rows = make_house(season="summer")
+        cooling = [r for r in rows if r.cool_h >= 0.3]
+        _plant(rows, random.Random(4).sample(cooling, len(cooling) // 6), 4.5)
+        plain = fit_power(rows)
+        fit, labels, _ = pf.fit_and_review(rows)
+        assert labels == {}
+        truth = cool_kw(78.0)
+        assert abs(fit.watts("cool", 78.0) / 1000.0 - truth) < 0.15
+        assert abs(fit.watts("cool", 78.0) / 1000.0 - truth) < abs(plain.watts("cool", 78.0) / 1000.0 - truth)
+        assert fit.hours < plain.hours
+
+    def test_a_big_load_in_a_mild_hour_is_not_called_strips(self):
+        rows = make_house()
+        mild = [r for r in rows if not r.aux_h and r.heat_h >= 0.3 and 40.0 <= r.outdoor <= 50.0]
+        cold = [r for r in rows if not r.aux_h and r.heat_h >= 0.7 and r.outdoor <= 26.0 and r.hod not in (6, 7)]
+        planted_mild = random.Random(5).sample(mild, 8)
+        planted_cold = random.Random(5).sample(cold, 8)
+        _plant(rows, planted_mild + planted_cold, 7.0)
+        fit, labels, _ = pf.fit_and_review(rows)
+        review = pf.review_strips(rows, fit)
+        # Strips have only ever run below freezing here, so the mild hours are something else.
+        assert all(review[r.ts].verdict == "possible" and review[r.ts].strips == 0.0 for r in planted_mild)
+        assert not any(r.ts in labels for r in planted_mild)
+        # Where strips do run, the same load cannot be told from them.
+        assert sum(1 for r in planted_cold if review[r.ts].verdict == "missed") >= 6
+
+    def test_a_clean_house_keeps_nearly_every_hour(self):
+        rows = make_house()
+        plain = fit_power(rows)
+        fit, _, _ = pf.fit_and_review(rows)
+        assert fit.hours >= 0.98 * plain.hours
+        assert abs(fit.strip_kw - plain.strip_kw) < 0.15
+
+    def test_the_review_settles(self):
+        rows = make_house(dryer=True)
+        fit, labels, _ = pf.fit_and_review(rows)
+        again, labels2, _ = pf.fit_and_review(rows, labels)
+        assert labels2 == labels
+        assert abs(again.strip_kw - fit.strip_kw) < 0.02
