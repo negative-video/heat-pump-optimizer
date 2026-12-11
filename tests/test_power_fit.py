@@ -442,3 +442,55 @@ class TestCurve:
         knots = fit._knots("heat")
         assert abs(fit.watts("heat", -40.0) / 1000.0 - knots[0][1]) < 1e-9
         assert abs(fit.watts("heat", 120.0) / 1000.0 - knots[-1][1]) < 1e-9
+
+
+# ── Appliances that are always on, or on together ────────────────────
+
+
+def _with_appliances(rows, pattern):
+    """Rows whose last ten days carry side loads; ``pattern(row)`` gives each load's hours on."""
+    recent = sorted({r.day for r in rows})[-10:]
+    for r in rows:
+        if r.day in recent:
+            r.side = pattern(r)
+    return rows
+
+
+class TestSideLoadsThatCannotBeSeparated:
+    def test_always_on_appliances_do_not_cost_the_fit(self):
+        """A fish tank and a refrigerator, on every hour but for a restart's partial one."""
+
+        def always(r):
+            on = 0.92 if (r.hod == 7 and r.day.endswith("3")) else 1.0
+            return {"fish_tank": on, "refrigerator": on, "media_center": on}
+
+        fit = fit_power(_with_appliances(make_house(), always))
+        assert fit is not None
+        assert fit.side == {}  # nothing to learn about them
+        assert abs(fit.strip_kw - STRIP_KW) < 0.5
+        assert abs(_heat(fit, 30.0) - heat_kw(30.0)) < 0.35
+
+    def test_two_loads_that_switch_together_share_one_term(self):
+        def together(r):
+            on = 1.0 if 9 <= r.hod <= 16 and int(r.day[-1]) % 2 == 0 else 0.0
+            return {"amp": on, "projector": on}
+
+        rows = _with_appliances(make_house(), together)
+        for r in rows:
+            r.kwh += 2.0 * r.side.get("amp", 0.0)
+        fit = fit_power(rows)
+        assert fit is not None
+        assert list(fit.side) == ["amp"]
+        assert abs(fit.side["amp"]["kw"] - 2.0) < 0.5
+
+    def test_an_unsolvable_appliance_term_is_dropped_not_fatal(self, monkeypatch):
+        """Whatever slips past the checks, the heat pump still gets its fit."""
+        monkeypatch.setattr(pf, "SIDE_SAME_CORRELATION", 2.0)  # let identical columns through
+
+        def together(r):
+            on = 1.0 if 9 <= r.hod <= 16 and int(r.day[-1]) % 2 == 0 else 0.0
+            return {"amp": on, "projector": on}
+
+        fit = fit_power(_with_appliances(make_house(), together))
+        assert fit is not None and fit.side == {}
+        assert abs(_heat(fit, 30.0) - heat_kw(30.0)) < 0.35

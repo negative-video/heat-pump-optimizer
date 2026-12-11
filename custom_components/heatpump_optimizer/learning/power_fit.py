@@ -40,6 +40,13 @@ MIN_BIN_HOURS = 20.0
 # Strip heat and side loads need this many hours on before they get a term.
 MIN_STRIP_HOURS = 5.0
 MIN_SIDE_HOURS = 10.0
+# A side load also has to switch within days, by about this many hours'
+# worth: one that is always on tells the meter nothing a day's baseline does
+# not, and its term would hang on a restart's half hour.
+MIN_SIDE_VARIATION = 5.0
+# Two side loads that switch together this closely cannot be told apart; the
+# first keeps the term for both.
+SIDE_SAME_CORRELATION = 0.98
 # Below this much runtime in all, or this few days, there is nothing to fit:
 # hour-of-day habits cannot be told from the heat pump in a couple of days.
 MIN_RUNTIME_HOURS = 30.0
@@ -458,6 +465,33 @@ def _in_range(value: float, bounds: tuple[float, float]) -> bool:
     return bounds[0] <= value <= bounds[1]
 
 
+def _drop_unusable_side_loads(columns: list[list[float]], names: list[tuple]) -> tuple[list[list[float]], list[tuple]]:
+    """Leave out side loads that barely switch, or that switch with one already kept.
+
+    ``columns`` are already demeaned by day and hour of day. A fish tank and
+    a refrigerator are both always on: their columns are flat but for the odd
+    partial hour, and identical to each other, which no fit can separate.
+    """
+    kept_columns: list[list[float]] = []
+    kept_names: list[tuple] = []
+    side_kept: list[tuple[list[float], float]] = []
+    for column, name in zip(columns, names, strict=True):
+        if name[0] == "side":
+            power = sum(v * v for v in column)
+            if power < MIN_SIDE_VARIATION:
+                continue
+            if any(
+                abs(sum(a * b for a, b in zip(column, other, strict=True)))
+                >= SIDE_SAME_CORRELATION * (power * other_power) ** 0.5
+                for other, other_power in side_kept
+            ):
+                continue
+            side_kept.append((column, power))
+        kept_columns.append(column)
+        kept_names.append(name)
+    return kept_columns, kept_names
+
+
 def fit_power(rows: list[HourRow], *, find_meter_shift: bool = True) -> PowerFit | None:
     """Fit compressor draw by outdoor bin, strip draw and side loads.
 
@@ -528,6 +562,7 @@ def fit_power(rows: list[HourRow], *, find_meter_shift: bool = True) -> PowerFit
     keep = [i for i, c in enumerate(columns) if sum(v * v for v in c) > 1e-9]
     columns = [columns[i] for i in keep]
     names = [names[i] for i in keep]
+    columns, names = _drop_unusable_side_loads(columns, names)
     if not columns:
         return None
 
@@ -536,6 +571,12 @@ def fit_power(rows: list[HourRow], *, find_meter_shift: bool = True) -> PowerFit
     residuals: list[float] = []
     for _ in range(ROBUST_PASSES + 1):
         result = _weighted_ls(columns, y, weights)
+        if result is None and any(kind == "side" for kind, _ in names):
+            # Appliance terms must never cost the heat pump its fit.
+            keep = [i for i, (kind, _) in enumerate(names) if kind != "side"]
+            columns = [columns[i] for i in keep]
+            names = [names[i] for i in keep]
+            result = _weighted_ls(columns, y, weights) if columns else None
         if result is None:
             return None
         beta = result[0]

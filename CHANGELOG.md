@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1
+
+### Fixed
+
+- **Always-on appliances no longer stop the power draw from being learned.** Two configured appliances that are on at the same times (a fish tank and a refrigerator, say) gave the fit two terms it could not tell apart, and it gave up on the heat pump as well. An appliance now needs to switch within days to get a term, appliances that switch together share one, and a term that still cannot be solved is dropped.
+
 ## 0.11.0
 
 ### Added
