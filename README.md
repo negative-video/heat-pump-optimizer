@@ -72,7 +72,7 @@ To change the thermostat or weather source later, use **Reconfigure** in the thr
 | First two weeks | Model coverage fills in for the weather you get. The Energy tab's trend lines need 10 days. |
 | About a month | The twin starts reporting on the Home and Savings tabs. It is fitted on about four weeks of your days and graded against your real runtime before it shows a figure. |
 | Once control is on | The effect of control is measured against your usual schedule, and the meter check compares metered energy on those days with the days control was off. |
-| A week after you add a whole-home meter | The first learned power draw appears on the Energy tab. It needs about 30 hours of running. See [Learning the power draw](docs/configuration.md#learning-the-power-draw-from-a-whole-home-meter). |
+| After you add a whole-home meter | The learned power draw appears on the Energy tab once there is a week of days and 30 hours of running. Days already replayed and the meter's own history count, so that can be the same day. Each day's strip heat is then checked against the meter when its readings arrive. See [Learning the power draw](docs/configuration.md#learning-the-power-draw-from-a-whole-home-meter). |
 | A new season | Heating and cooling are learned separately. The first cold snap or heat wave fills in temperatures the model has not seen yet. |
 
 ## The dashboard
@@ -93,7 +93,7 @@ With control on, the forecast follows the plan. With control off, or while the i
 
 ![The Energy tab](docs/images/energy.png)
 
-If you have a [Beestat](https://beestat.io/) export, the [`import_thermostat_history`](docs/services.md#heatpump_optimizerimport_thermostat_history) service loads earlier seasons into the Energy tab and the twin.
+If you have a [Beestat](https://beestat.io/) export, the [`import_thermostat_history`](docs/services.md#heatpump_optimizerimport_thermostat_history) service loads earlier seasons into the Energy tab, the twin and the learned power draw.
 
 ![The Savings tab](docs/images/savings.png)
 

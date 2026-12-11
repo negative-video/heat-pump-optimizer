@@ -116,7 +116,7 @@ data:
 
 ### `heatpump_optimizer.import_thermostat_history`
 
-Imports a [Beestat](https://beestat.io/) 5-minute CSV export, which gives the twin and the Energy tab earlier seasons. An import does not replace a day that is already recorded. The file's folder must be listed under `allowlist_external_dirs` in `configuration.yaml`.
+Imports a [Beestat](https://beestat.io/) 5-minute CSV export, which gives the twin, the Energy tab and the [power draw fit](configuration.md#learning-the-power-draw-from-a-whole-home-meter) earlier seasons. An import does not replace a day that is already recorded. The file's folder must be listed under `allowlist_external_dirs` in `configuration.yaml`.
 
 ```yaml
 service: heatpump_optimizer.import_thermostat_history
@@ -130,6 +130,7 @@ How the export is read:
 - Beestat keeps about three months of sensor data and about a year of thermostat data. A day counts as a house day when at least 80% of its rows carry room readings. The other days go to the Energy tab's runtime views and stay out of the twin. The response counts them as `runtime_only`.
 - Stage 1 and stage 2 runtime are added together, for the compressor and for the strips (Beestat stores stage 1 as the time only stage 1 ran). Emergency heat (`auxiliary_heat`) counts as heating on strips.
 - Celsius exports are converted.
+- With a whole-home energy statistic set, every day's runtime and strip minutes also go to the power draw fit, and the meter is read back to the first imported day. The response counts the hours added as `power_hours`. The thermostat's strip minutes are trusted as they are. Importing two overlapping exports, one after the other, covers more than a year.
 - Only days with at least 20 hours of rows are kept.
 
 The response has these keys:

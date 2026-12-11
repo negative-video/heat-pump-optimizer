@@ -5,6 +5,15 @@ learning/power_store.py; both are pure. This module is the Home Assistant
 side: one runtime sample per cycle, an hourly look at the meter's long-term
 statistic, a refit when either has something new, and handing the result to
 everything that turns runtime into energy.
+
+It does not wait a week to have something to fit. Days the twin already
+holds (replayed from the recorder at install) and days from a thermostat
+history export are merged into the hourly record, and the meter is read back
+as far as they go.
+
+Each refit ends with the meter's review of strip heat: a day's flagged strip
+hours are checked against that day's readings once they arrive, usually the
+next morning. See ``review_strips`` in learning/power_fit.py.
 """
 
 from __future__ import annotations
@@ -16,7 +25,7 @@ from typing import Any
 from homeassistant.helpers.storage import Store
 
 from .const import DEFAULT_UPDATE_INTERVAL_MINUTES, DOMAIN
-from .learning.power_fit import PowerFit, fit_power, infer_strip_hours
+from .learning.power_fit import PowerFit, fit_and_review
 from .learning.power_store import HOUR, PowerHourStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,6 +34,8 @@ POWER_STORE_KEY = f"{DOMAIN}_power_hours"
 POWER_STORE_VERSION = 1
 # The meter is looked at this often. It costs one small statistics query.
 METER_CHECK_SECONDS = 3600.0
+# Days of the meter review kept for the panel.
+REVIEW_KEEP_DAYS = 60
 
 
 class PowerFitMixin:
@@ -43,6 +54,10 @@ class PowerFitMixin:
         self._power_meter_error: str | None = None
         # local date -> strip hours estimated from the meter, for hours no signal covered
         self.strip_estimates: dict[str, float] = {}
+        # One line per metered day: where the energy went and what the review changed.
+        self.power_review: list[dict[str, Any]] = []
+        # What the last fit was made from, so an unchanged record is not refitted.
+        self._power_rows_signature: tuple | None = None
 
     def _power_storage(self) -> Any:
         if self._power_store is None:
@@ -62,7 +77,44 @@ class PowerFitMixin:
             estimates = stored.get("strip_estimates")
             if isinstance(estimates, dict):
                 self.strip_estimates = {str(k): float(v) for k, v in estimates.items() if isinstance(v, (int, float))}
+            review = stored.get("review_days")
+            if isinstance(review, list):
+                self.power_review = [d for d in review if isinstance(d, dict)][-REVIEW_KEEP_DAYS:]
+        self._seed_power_hours_from_twin()
         self._reprice_stored_days()
+
+    def _seed_power_hours_from_twin(self) -> int:
+        """Merge the days the twin holds into the hourly record. Returns hours added.
+
+        The twin replays the recorder at install, so a new home has about ten
+        days of runtime before the first live cycle. Their strip minutes came
+        from the same signals the live cycle uses, so the review checks them.
+        """
+        if not self._whole_home_stat_id:
+            return 0
+        inputs = getattr(getattr(self, "twin_ledger", None), "inputs", None)
+        if not isinstance(inputs, dict) or not inputs:
+            return 0
+        has_strips = getattr(self, "_aux_heat_type", "unknown") in ("electric_strip", "unknown")
+        watched = (
+            bool(getattr(self, "_duct_temp_entity", None) or getattr(self, "_aux_heat_override_entity_id", None))
+            or getattr(self, "_aux_signal_source", "none") != "none"
+        )
+        try:
+            return self.merge_power_history(inputs.values(), trusted=False, strip_known=not has_strips or watched)
+        except Exception:  # noqa: BLE001 - history is a head start, never a reason to fail
+            _LOGGER.debug("Could not seed the power record from the twin", exc_info=True)
+            return 0
+
+    def merge_power_history(self, days: Any, *, trusted: bool, strip_known: bool = True) -> int:
+        """Merge whole past days into the hourly record and have the meter read back to them."""
+        if not self._whole_home_stat_id:
+            return 0
+        added = self.power_hours.merge_days(days, trusted=trusted, strip_known=strip_known)
+        if added:
+            self._power_meter_checked_at = 0.0  # look at the meter on the next cycle
+            _LOGGER.info("Power record gained %d hours of history", added)
+        return added
 
     def _reprice_stored_days(self) -> None:
         """Bring stored days' watt constants in line with the options as they are now.
@@ -86,6 +138,7 @@ class PowerFitMixin:
                 "hours": self.power_hours.to_dict(),
                 "fit": self.power_fit.to_dict() if self.power_fit is not None else None,
                 "strip_estimates": self.strip_estimates,
+                "review_days": self.power_review,
             }
         )
 
@@ -104,7 +157,8 @@ class PowerFitMixin:
         available = thermo_state is not None and getattr(thermo_state, "available", False)
         # Strips can only hide where there are strips and nothing is watching for them.
         has_strips = getattr(self, "_aux_heat_type", "unknown") in ("electric_strip", "unknown")
-        strip_known = not has_strips or getattr(self, "_aux_signal_source", "none") != "none"
+        source = getattr(self, "_aux_signal_source", "none")
+        strip_known = not has_strips or source != "none"
         self.power_hours.record_cycle(
             now,
             DEFAULT_UPDATE_INTERVAL_MINUTES if available else 0.0,
@@ -113,6 +167,8 @@ class PowerFitMixin:
             outdoor_temp,
             side,
             strip_known,
+            # The thermostat's own report is taken at its word; a probe's or a sensor's is checked.
+            not has_strips or source == "thermostat",
         )
 
     async def _async_refresh_power_fit(self, now: datetime) -> None:
@@ -125,25 +181,37 @@ class PowerFitMixin:
 
         read_from = self.power_hours.meter_read_from(now)
         readings = await self._async_read_meter(read_from, now)
-        if readings is not None:
+        # An empty answer is a statistic with nothing to say yet, not every hour withdrawn.
+        if readings:
             self.power_hours.update_meter(readings, read_from)
 
         if self.power_hours.dirty:
             rows = self.power_hours.rows()
             self.power_hours.mark_fitted()
-            fit = await self.hass.async_add_executor_job(fit_power, rows) if rows else None
-            if fit is not None:
-                self._install_power_fit(fit, reprice=True)
-            if self.power_fit is not None and any(r.aux_h is None for r in rows):
-                self.strip_estimates = await self.hass.async_add_executor_job(self._estimate_strips, rows)
-                _LOGGER.info(
-                    "Power fit over %d days: heat %s W, cool %s W, strips %s kW (R2 %s)",
-                    fit.days,
-                    _rounded(fit.watts("heat", None)),
-                    _rounded(fit.watts("cool", None)),
-                    None if fit.strip_kw is None else round(fit.strip_kw, 1),
-                    None if fit.r2 is None else round(fit.r2, 2),
+            signature = (
+                len(rows),
+                round(sum(r.kwh or 0.0 for r in rows), 3),
+                round(sum(r.heat_h + r.cool_h + (r.aux_h or 0.0) for r in rows), 3),
+            )
+            if rows and signature != self._power_rows_signature:
+                self._power_rows_signature = signature
+                fit, labels, days = await self.hass.async_add_executor_job(
+                    fit_and_review, rows, dict(self.power_hours.review), getattr(self, "_aux_heat_kw", None)
                 )
+                if fit is not None:
+                    self.power_hours.set_review(labels)
+                    self.power_review = days[-REVIEW_KEEP_DAYS:]
+                    self.strip_estimates = _unseen_by_day(rows, labels)
+                    self._install_power_fit(fit, reprice=True)
+                    _LOGGER.info(
+                        "Power fit over %d days: heat %s W, cool %s W, strips %s kW (R2 %s); review changed %d hours",
+                        fit.days,
+                        _rounded(fit.watts("heat", None)),
+                        _rounded(fit.watts("cool", None)),
+                        None if fit.strip_kw is None else round(fit.strip_kw, 1),
+                        None if fit.r2 is None else round(fit.r2, 2),
+                        len(labels),
+                    )
         await self._async_save_power_fit()
 
     async def _async_read_meter(self, read_from: int, now: datetime) -> dict[int, float] | None:
@@ -185,17 +253,6 @@ class PowerFitMixin:
                 ts /= 1000.0
             readings[int(ts // HOUR) * HOUR] = float(change)
         return readings
-
-    def _estimate_strips(self, rows: list) -> dict[str, float]:
-        """Strip hours per day, estimated from the meter for hours no signal covered."""
-        fit = self.power_fit
-        configured = getattr(self, "_aux_heat_kw", None)
-        by_ts = infer_strip_hours(rows, fit, fit.strip_kw or configured)
-        day_of = {r.ts: r.day for r in rows}
-        days: dict[str, float] = {}
-        for ts, hours in by_ts.items():
-            days[day_of[ts]] = days.get(day_of[ts], 0.0) + hours
-        return {day: round(hours, 2) for day, hours in sorted(days.items())}
 
     # -- using the fit -------------------------------------------------
 
@@ -252,7 +309,18 @@ class PowerFitMixin:
             "power_fit_hours_recorded": len(hours.hours) if hours is not None else 0,
             # Days with hours no strip signal covered, and the strip hours the meter suggests.
             "strip_hours_estimated": dict(list(getattr(self, "strip_estimates", {}).items())[-30:]),
+            # The newest metered days: where the energy went, and what the review changed.
+            "power_review": list(getattr(self, "power_review", [])[-14:]),
         }
+
+
+def _unseen_by_day(rows: list, labels: dict[int, float]) -> dict[str, float]:
+    """Strip hours per day the meter supplied for hours no signal covered."""
+    days: dict[str, float] = {}
+    for r in rows:
+        if r.aux_h is None and r.ts in labels:
+            days[r.day] = days.get(r.day, 0.0) + labels[r.ts]
+    return {day: round(hours, 2) for day, hours in sorted(days.items())}
 
 
 def _rounded(value: float | None) -> int | None:

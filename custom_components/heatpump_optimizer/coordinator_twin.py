@@ -328,6 +328,9 @@ class TwinMixin:
         # The replay read the power sensor, so these days are already metered
         self.twin_ledger.metered_backfilled = series.get("power") is not None
         _LOGGER.info("Twin ledger backfilled with %d recorder days", len(self.twin_ledger.records) - before)
+        # The same days give the power fit a head start.
+        if hasattr(self, "_seed_power_hours_from_twin"):
+            self._seed_power_hours_from_twin()
 
     async def async_resimulate_twin_reference(self) -> None:
         """Section 4.4: rerun stored days' reference arm after the reference changes.
@@ -460,5 +463,12 @@ class TwinMixin:
         except (AttributeError, TypeError, ValueError):
             _LOGGER.debug("Dashboard archive merge failed", exc_info=True)
             counts["archive_days"] = 0
+        # Every day of the export, whatever temperature signal it carries: the
+        # power fit only needs runtime, and the thermostat's own strip minutes.
+        try:
+            counts["power_hours"] = self.merge_power_history(days, trusted=True)
+        except (AttributeError, TypeError, ValueError):
+            _LOGGER.debug("Power history merge failed", exc_info=True)
+            counts["power_hours"] = 0
         self._twin_summary_cache = None
         return counts

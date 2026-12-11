@@ -63,7 +63,7 @@ Attributes:
 | **One degree, energy today** | `cost`, `co2_g`, `setback_kwh`, `setback_cost`, `setback_co2_g` (what a degree back saves), `source` (`twin` or `regression`), `season` |
 | **Cost of one degree today** | `kwh`, `co2_g`, `setback_saves`, `setback_kwh`, `setback_co2_g`, `source`, `season` |
 | **HVAC power** | `source` (`measured`, `fitted` or `rated`), `meter`, `meter_lag_hours`, `meter_error`, `hours_recorded`, `fit` (the learned draw by outdoor band, strip size and appliance terms) |
-| **Strip heat energy** | `signal` (what detects strip heat: `thermostat`, `sensor`, `duct` or `none`), `duct_compressor_level_f` (supply air the duct probe has learned for the compressor alone; strips read 12°F above it), `estimated_from_meter_hours` (strip hours the whole-home meter suggests for days nothing was watching; not in the total) |
+| **Strip heat energy** | `signal` (what detects strip heat: `thermostat`, `sensor`, `duct` or `none`), `duct_compressor_level_f` (supply air the duct probe has learned for the compressor alone; strips read 12°F above it), `estimated_from_meter_hours` (strip hours the whole-home meter suggests for hours nothing was watching; not in the total) |
 | **Aux heat running** | `source`, the same as `signal` above |
 | **Learning progress** | `status`, `observations`, `history_replayed`, `usual_schedule_known`, `twin_grade`, `twin_days`, `meter_check_days_needed`, `activation_tier` |
 

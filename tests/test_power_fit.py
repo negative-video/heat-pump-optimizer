@@ -281,3 +281,164 @@ class TestInferStripHours:
     def test_seen_hours_are_left_alone(self):
         rows = make_house()
         assert pf.infer_strip_hours(rows, fit_power(rows)) == {}
+
+
+# ── The meter's review of flagged strip hours ────────────────────────
+
+
+def _quiet_heating_hours(rows, n, seed=5):
+    """Cold full hours of heating with no strips, on days that had none at all."""
+    strip_days = {r.day for r in rows if r.aux_h}
+    pool = [r for r in rows if r.day not in strip_days and r.heat_h >= 0.6 and r.outdoor <= 40.0 and r.hod not in (6, 7)]
+    return random.Random(seed).sample(pool, n)
+
+
+class TestReview:
+    def test_a_false_strip_run_is_thrown_out(self):
+        rows = make_house()
+        planted = _quiet_heating_hours(rows, 6)
+        for r in planted:
+            r.aux_h = r.heat_h  # a probe that called strips on plain compressor heat
+        review = pf.review_strips(rows, fit_power(rows))
+        assert all(review[r.ts].verdict == "rejected" for r in planted)
+        assert all(review[r.ts].strips < 0.1 for r in planted)
+
+    def test_real_strip_hours_are_confirmed_and_left_alone(self):
+        rows = make_house()
+        review = pf.review_strips(rows, fit_power(rows))
+        real = [r for r in rows if r.aux_h]
+        assert real
+        wrong = [r for r in real if review[r.ts].verdict == "rejected"]
+        assert len(wrong) <= 0.03 * len(real)
+        kept = [r for r in real if review[r.ts].verdict == "confirmed"]
+        assert all(review[r.ts].strips == r.aux_h for r in kept)
+        assert not {ts for ts in pf.strip_labels(review)} & {r.ts for r in kept}
+
+    def test_the_thermostats_own_count_is_never_changed(self):
+        rows = make_house()
+        planted = _quiet_heating_hours(rows, 6)
+        for r in rows:
+            r.aux_trusted = r.heat_h > 0
+        for r in planted:
+            r.aux_h = r.heat_h
+        review = pf.review_strips(rows, fit_power(rows))
+        assert all(review[r.ts].verdict == "trusted" for r in planted)
+        assert pf.strip_labels(review) == {}
+
+    def test_a_strip_hour_the_signal_missed_is_found(self):
+        rows = make_house()
+        missed = [r for r in rows if r.aux_h == 1.0][:8]
+        truth = {r.ts: r.aux_h for r in missed}
+        for r in missed:
+            r.aux_h = 0.0
+        review = pf.review_strips(rows, fit_power(rows), strip_kw=STRIP_KW)
+        found = [r for r in missed if review[r.ts].verdict == "missed"]
+        assert len(found) >= 7
+        assert all(abs(review[r.ts].strips - truth[r.ts]) < 0.25 for r in found)
+
+    def test_a_modest_excess_is_reported_but_not_relabelled(self):
+        """Hours a signal called clear need a full strip's worth before they change."""
+        rows = make_house()
+        (quiet,) = _quiet_heating_hours(rows, 1)
+        quiet.kwh += 3.0  # a third of the strips: could be anything
+        review = pf.review_strips(rows, fit_power(rows))
+        assert review[quiet.ts].verdict == "possible"
+        assert quiet.ts not in pf.strip_labels(review)
+
+    def test_a_house_that_is_cold_all_day_every_day(self):
+        """No mild hours anywhere: the day's own tightest half sets the level."""
+        rng = random.Random(11)
+        rows, truth = [], {}
+        for d in range(40):
+            day = (date(2026, 1, 5) + timedelta(days=d)).isoformat()
+            base = rng.uniform(0.6, 1.6)
+            for h in range(24):
+                ts = (d * 24 + h) * 3600
+                outdoor = rng.uniform(10.0, 28.0)
+                strips = 1.0 if h in (6, 7) and d % 3 == 0 else 0.0
+                truth[ts] = strips
+                heat_h = 1.0 if strips else rng.uniform(0.5, 1.0)
+                kwh = base + heat_h * heat_kw(outdoor) + strips * STRIP_KW + rng.gauss(0.0, 0.25)
+                rows.append(HourRow(ts, day, h, kwh, heat_h, 0.0, None, outdoor, {}))
+        # The review is handed a compressor fitted with the strips in view.
+        seen = [HourRow(r.ts, r.day, r.hod, r.kwh, r.heat_h, 0.0, truth[r.ts], r.outdoor, {}) for r in rows]
+        found = pf.infer_strip_hours(rows, fit_power(seen), strip_kw=STRIP_KW)
+        real = {ts for ts, h in truth.items() if h > 0}
+        called = {ts for ts, h in found.items() if h > 0}
+        assert len(called & real) >= 0.9 * len(real)
+        assert len(called - real) <= 0.03 * len(found)
+
+    def test_short_flags_are_not_judged(self):
+        """A few flagged minutes are too little energy to tell from noise."""
+        rows = make_house()
+        (quiet,) = _quiet_heating_hours(rows, 1)
+        quiet.aux_h = 0.1
+        review = pf.review_strips(rows, fit_power(rows))
+        assert review[quiet.ts].verdict == "unchecked"
+        assert review[quiet.ts].strips == 0.1
+
+
+class TestFitAndReview:
+    def _noisy(self):
+        rows = make_house(days=90)
+        truth = {r.ts: r.aux_h for r in rows}
+        self.planted_h = 0.0
+        for r in _quiet_heating_hours(rows, 25):
+            r.aux_h = r.heat_h
+            self.planted_h += r.heat_h
+        return rows, truth
+
+    def test_false_flags_no_longer_drag_the_strip_size_down(self):
+        rows, _ = self._noisy()
+        raw = fit_power(rows)
+        fit, labels, days = pf.fit_and_review(rows)
+        assert abs(fit.strip_kw - STRIP_KW) < abs(raw.strip_kw - STRIP_KW)
+        assert abs(fit.strip_kw - STRIP_KW) < 0.5
+        assert sum(1 for h in labels.values() if h < 0.1) >= 23
+
+    def test_daily_summary_adds_up(self):
+        rows, truth = self._noisy()
+        fit, labels, days = pf.fit_and_review(rows)
+        assert len(days) == 90
+        for d in days:
+            assert abs(d["heat_pump"] + d["strips"] + d["other"] - d["kwh"]) < 0.11
+        assert sum(d["rejected_h"] for d in days) > 0.9 * self.planted_h
+        true_h = sum(truth.values())
+        assert abs(sum(d["strips_h"] for d in days) - true_h) < 0.1 * true_h
+
+    def test_last_reviews_labels_are_the_starting_point(self):
+        rows, _ = self._noisy()
+        fit, labels, _ = pf.fit_and_review(rows)
+        again, labels2, _ = pf.fit_and_review(rows, labels)
+        assert labels2 == labels
+        assert again.to_dict() == fit.to_dict()
+
+    def test_too_little_history_is_no_fit(self):
+        assert pf.fit_and_review(make_house(days=3)) == (None, {}, [])
+
+    def test_no_signal_at_all_gets_the_energy_but_claims_no_strip_size(self):
+        """Hours sized with the configured guess cannot then teach the size."""
+        rows, truth = _blind_house()
+        fit, labels, days = pf.fit_and_review(rows, None, 10.0)  # configured guess, a little off
+        assert fit.strip_kw is None
+        true_kwh = sum(truth.values()) * STRIP_KW
+        assert abs(sum(labels.values()) * 10.0 - true_kwh) < 0.2 * true_kwh
+        assert abs(sum(d["strips"] for d in days) - true_kwh) < 0.2 * true_kwh
+        # The cold hours the meter cleared now teach the compressor its cold draw.
+        assert abs(fit.watts("heat", 20.0) / 1000.0 - heat_kw(20.0)) < 0.5
+
+
+class TestCurve:
+    def test_draw_between_bands_is_interpolated(self):
+        fit = fit_power(make_house(days=120))
+        knots = fit._knots("heat")
+        assert len(knots) >= 2
+        (t0, w0), (t1, w1) = knots[0], knots[1]
+        mid = fit.watts("heat", (t0 + t1) / 2.0) / 1000.0
+        assert abs(mid - (w0 + w1) / 2.0) < 1e-6
+
+    def test_flat_beyond_the_coldest_and_warmest_band(self):
+        fit = fit_power(make_house(days=120))
+        knots = fit._knots("heat")
+        assert abs(fit.watts("heat", -40.0) / 1000.0 - knots[0][1]) < 1e-9
+        assert abs(fit.watts("heat", 120.0) / 1000.0 - knots[-1][1]) < 1e-9

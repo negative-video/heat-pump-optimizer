@@ -517,7 +517,7 @@
     },
     "import_thermostat_history": {
       "name": "Import thermostat history",
-      "description": "Imports a Beestat 5-minute export (CSV). Days with room sensor columns go to the twin; older days go to the runtime charts only. Days already recorded are kept.",
+      "description": "Imports a Beestat 5-minute export (CSV). Days with room sensor columns go to the twin; older days go to the runtime charts only. With a whole-home meter, every day also goes to the power draw fit. Days already recorded are kept.",
       "fields": {
         "path": {
           "name": "Path",

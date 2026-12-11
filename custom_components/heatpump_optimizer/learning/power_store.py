@@ -8,18 +8,29 @@ published. So nothing is scheduled around the meter. It is re-read over its
 trailing days each time, and a day is used once its readings have stopped
 changing.
 
+Runtime from before the integration was watching can be merged in: days
+replayed from the recorder, or a thermostat's own history export. The meter
+is then read back as far as those hours go, once.
+
+Once a day's meter readings are in, the fit's review checks its strip heat
+against them (learning/power_fit.py). What it changes is kept here beside
+the signal's own word, never over it.
+
 Pure: no Home Assistant imports.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, tzinfo
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from .power_fit import HourRow
 
 HOUR = 3600
-KEEP_DAYS = 400
+# Two winters: the coldest outdoor bands only see a few dozen hours a year.
+KEEP_DAYS = 800
 # An hour's runtime counts when the cycles covered nearly all of it.
 MIN_COVERED_MIN = 50.0
 # Meter days this recent are re-read each time, and need one unchanged
@@ -31,6 +42,8 @@ METER_EPSILON = 0.001
 # heated for at least this much of it and it was no warmer than this outside.
 STRIP_POSSIBLE_HEAT_H = 0.5
 STRIP_POSSIBLE_OUTDOOR_F = 45.0
+# A merged day needs this much of it on record.
+MERGE_MIN_COVERED_MIN = 1200.0
 
 
 def hour_start(ts: float) -> int:
@@ -42,11 +55,16 @@ class PowerHourStore:
 
     def __init__(self, tz: tzinfo | str) -> None:
         self.tz: tzinfo = ZoneInfo(tz) if isinstance(tz, str) else tz
-        # hour start -> [heat_h, cool_h, strip_h, outdoor_sum, outdoor_n, covered_min, {side: hours}, blind_h]
+        # hour start -> [heat_h, cool_h, strip_h, outdoor_sum, outdoor_n, covered_min, {side: hours}, blind_h, trusted_h]
         # blind_h: heating hours during which nothing could say whether strips were on.
+        # trusted_h: heating hours whose strip time is the thermostat's own count.
         self.hours: dict[int, list] = {}
         # hour start -> kWh
         self.meter: dict[int, float] = {}
+        # hour start -> strip hours, where the meter's review changed or supplied them
+        self.review: dict[int, float] = {}
+        # Earliest hour still waiting for its first meter read (after a merge).
+        self._meter_from: int | None = None
         # local date -> re-reads in a row that left the day unchanged
         self._settled: dict[str, int] = {}
         # True when rows() would differ from the last time mark_fitted() was called.
@@ -63,16 +81,18 @@ class PowerHourStore:
         outdoor: float | None,
         side_active: list[str] | None = None,
         strip_known: bool = True,
+        strip_trusted: bool = False,
     ) -> None:
         """Add one control cycle to the hour it ends in.
 
         ``strip_known`` is False when no signal could say whether strip heat
         was on (no thermostat report, sensor or working duct probe).
+        ``strip_trusted`` is True when the thermostat itself reported it.
         """
         key = hour_start(now.timestamp())
         row = self.hours.get(key)
         if row is None:
-            row = self.hours[key] = [0.0, 0.0, 0.0, 0.0, 0, 0.0, {}, 0.0]
+            row = self.hours[key] = [0.0, 0.0, 0.0, 0.0, 0, 0.0, {}, 0.0, 0.0]
             self._prune(key)
         h = minutes / 60.0
         if hvac_action == "heating":
@@ -81,6 +101,8 @@ class PowerHourStore:
                 row[2] += h
             elif not strip_known:
                 row[7] += h
+            if strip_known and strip_trusted:
+                row[8] += h
         elif hvac_action == "cooling":
             row[1] += h
         if outdoor is not None:
@@ -93,12 +115,60 @@ class PowerHourStore:
 
     def _prune(self, newest: int) -> None:
         cutoff = newest - KEEP_DAYS * 24 * HOUR
-        for store in (self.hours, self.meter):
+        for store in (self.hours, self.meter, self.review):
             for key in [k for k in store if k < cutoff]:
                 del store[key]
         if len(self._settled) > KEEP_DAYS + REREAD_DAYS:
             for day in sorted(self._settled)[: len(self._settled) - KEEP_DAYS]:
                 del self._settled[day]
+
+    # -- history -------------------------------------------------------
+
+    def merge_days(self, days: Iterable[Any], *, trusted: bool = False, strip_known: bool = True) -> int:
+        """Add whole past days (twin ``DayInputs``) for hours not on record. Returns hours added.
+
+        Hours the live cycle recorded always win. ``trusted`` says the days'
+        strip minutes are the thermostat's own count (a history export), so
+        the meter's review will not second-guess them. ``strip_known`` is
+        False when nothing was watching for strips on those days.
+        """
+        added: list[int] = []
+        for day in days:
+            try:
+                start = datetime.fromisoformat(day.start_utc)
+                if float(day.covered_min) < MERGE_MIN_COVERED_MIN:
+                    continue
+                count = min(int(day.hours), len(day.heat_min), len(day.cool_min), len(day.aux_min))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            for h in range(count):
+                key = hour_start((start + timedelta(hours=h)).timestamp())
+                if key in self.hours:
+                    continue
+                strip_h = max(0.0, min(1.0, float(day.aux_min[h] or 0.0) / 60.0))
+                # Heating time includes strips running alone, as the live cycle counts it.
+                heat_h = max(strip_h, min(1.0, float(day.heat_min[h] or 0.0) / 60.0))
+                cool_h = max(0.0, min(1.0, float(day.cool_min[h] or 0.0) / 60.0))
+                outdoor = day.outdoor[h] if h < len(day.outdoor) else None
+                self.hours[key] = [
+                    heat_h,
+                    cool_h,
+                    strip_h,
+                    float(outdoor) if outdoor is not None else 0.0,
+                    1 if outdoor is not None else 0,
+                    60.0,
+                    {},
+                    0.0 if strip_known or strip_h > 0 else heat_h,
+                    heat_h if trusted else 0.0,
+                ]
+                added.append(key)
+        if added:
+            first = min(added)
+            if first not in self.meter:
+                self._meter_from = first if self._meter_from is None else min(self._meter_from, first)
+            self._prune(max(self.hours))
+            self.dirty = True
+        return len(added)
 
     # -- meter ---------------------------------------------------------
 
@@ -108,6 +178,8 @@ class PowerHourStore:
     def meter_read_from(self, now: datetime) -> int:
         """Where the next meter read should start: the trailing days, or the first runtime hour."""
         recent = hour_start(now.timestamp()) - REREAD_DAYS * 24 * HOUR
+        if self._meter_from is not None:
+            return min(self._meter_from, recent)
         if self.meter or not self.hours:
             return recent
         return min(min(self.hours), recent)
@@ -141,6 +213,8 @@ class PowerHourStore:
                 self.dirty = True  # the day has just become usable
         if changed_days:
             self.dirty = True
+        if readings and self._meter_from is not None and read_from <= self._meter_from:
+            self._meter_from = None  # the merged hours have had their read
         return bool(changed_days)
 
     def _meter_usable(self, ts: int, newest: int) -> bool:
@@ -150,19 +224,28 @@ class PowerHourStore:
 
     # -- rows for the fit ----------------------------------------------
 
+    def set_review(self, labels: dict[int, float]) -> bool:
+        """Keep the meter review's strip hours. True if they differ from the last."""
+        fresh = {int(ts): round(float(h), 3) for ts, h in labels.items() if ts in self.hours}
+        if fresh == self.review:
+            return False
+        self.review = fresh
+        return True
+
     def rows(self) -> list[HourRow]:
         """Hours that have both complete runtime and a settled meter reading.
 
-        An hour that might hide strip heat nobody could see comes back with
-        ``aux_h`` None: the fit leaves it out, and ``infer_strip_hours`` can
-        estimate it from the meter afterwards.
+        Strip hours are as the signals reported them; the review's labels
+        are applied by the fit (``with_strip_labels``). An hour that might
+        hide strip heat nobody could see comes back with ``aux_h`` None: the
+        fit leaves it out until the review has judged it from the meter.
         """
         if not self.meter:
             return []
         newest = max(self.meter)
         out: list[HourRow] = []
         for ts in sorted(self.hours):
-            heat_h, cool_h, strip_h, out_sum, out_n, covered, side, blind_h = self.hours[ts]
+            heat_h, cool_h, strip_h, out_sum, out_n, covered, side, blind_h, trusted_h = self.hours[ts]
             if covered < MIN_COVERED_MIN:
                 continue
             kwh = self.meter.get(ts)
@@ -186,6 +269,7 @@ class PowerHourStore:
                     aux_h=None if blind else min(1.0, strip_h),
                     outdoor=outdoor,
                     side={k: min(1.0, v) for k, v in side.items()},
+                    aux_trusted=heat_h > 0 and trusted_h >= heat_h - 0.01,
                 )
             )
         return out
@@ -214,11 +298,14 @@ class PowerHourStore:
                     round(r[5], 1),
                     r[6],
                     round(r[7], 4),
+                    round(r[8], 4),
                 ]
                 for ts, r in sorted(self.hours.items())
             ],
             "meter": [[ts, round(kwh, 4)] for ts, kwh in sorted(self.meter.items())],
             "settled": self._settled,
+            "review": [[ts, h] for ts, h in sorted(self.review.items())],
+            "meter_from": self._meter_from,
         }
 
     @classmethod
@@ -229,6 +316,7 @@ class PowerHourStore:
             try:
                 ts, heat_h, cool_h, strip_h, out_sum, out_n, covered, side = item[:8]
                 blind_h = item[8] if len(item) > 8 else 0.0
+                trusted_h = item[9] if len(item) > 9 else 0.0
                 store.hours[int(ts)] = [
                     float(heat_h),
                     float(cool_h),
@@ -238,6 +326,7 @@ class PowerHourStore:
                     float(covered),
                     {str(k): float(v) for k, v in (side or {}).items()},
                     float(blind_h),
+                    float(trusted_h),
                 ]
             except (TypeError, ValueError):
                 continue
@@ -249,5 +338,12 @@ class PowerHourStore:
         settled = data.get("settled") or {}
         if isinstance(settled, dict):
             store._settled = {str(k): int(v) for k, v in settled.items() if isinstance(v, int)}
+        for item in data.get("review", []):
+            try:
+                store.review[int(item[0])] = float(item[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+        meter_from = data.get("meter_from")
+        store._meter_from = int(meter_from) if isinstance(meter_from, (int, float)) else None
         store.dirty = bool(store.hours and store.meter)
         return store

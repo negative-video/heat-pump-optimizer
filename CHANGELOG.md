@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0
+
+### Added
+
+- **The power draw is learned from history, not only from now on.** The days replayed from the recorder at install and every day of a thermostat history import now feed the fit, and the meter's own statistic is read back to cover them. A house with a year of Beestat data and a utility meter gets its full heating and cooling curve after one import instead of a week per outdoor band.
+- **Strip heat is checked against the meter the morning after.** Once a day's readings arrive, a strip run the duct probe or a sensor flagged is dropped if the meter never saw the energy, and a run they missed is added when the meter shows most of a strip kit's worth. The thermostat's own count is left alone. The Energy tab has a **Meter review** card with each day's split into heat pump, strip heat and everything else.
+
+### Changed
+
+- **Draw between outdoor bands is a line, not a step.**
+- **Strip hours nobody saw are estimated against hours that could not have had strips**, not the day's median, which hid them on the coldest days. On the development house, with the thermostat's count hidden, this finds 131 of 141 strip hours (was 50).
+- **The hourly record keeps 800 days** (was 400), so two winters fill the coldest bands.
+- A meter statistic that answers with nothing no longer clears the readings already held.
+
 ## 0.10.6
 
 ### Changed

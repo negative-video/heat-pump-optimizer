@@ -147,7 +147,7 @@ The number in **Learning progress** is smoothed. It rises with the measurement i
 
 ### Can I import my Beestat data?
 
-Yes. The [`import_thermostat_history`](services.md#heatpump_optimizerimport_thermostat_history) service reads Beestat's 5-minute export and adds earlier seasons to the twin's fit and to the Energy tab's runtime views. The house temperature is rebuilt from the export's room sensor columns, and days without sensor data feed the runtime views only.
+Yes. The [`import_thermostat_history`](services.md#heatpump_optimizerimport_thermostat_history) service reads Beestat's 5-minute export and adds earlier seasons to the twin's fit, to the Energy tab's runtime views and, with a whole-home meter, to the learned power draw. The house temperature is rebuilt from the export's room sensor columns, and days without sensor data feed the runtime views only.
 
 A Beestat temperature profile (the summary of how fast the house changes temperature at each outdoor temperature) cannot be imported. A profile combines every heat source and loss into one number per outdoor temperature, so its rates include the sun. The profiler keeps sunny, cloudy and night observations apart.
 

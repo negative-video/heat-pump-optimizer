@@ -290,6 +290,7 @@ class DashboardMixin:
             "meter_error": power.get("power_fit_meter_error"),
             "hours_recorded": power.get("power_fit_hours_recorded", 0),
             "strip_hours_estimated": power.get("strip_hours_estimated") or {},
+            "review": power.get("power_review") or [],
         }
         payload["plan"] = {
             "recovery": [

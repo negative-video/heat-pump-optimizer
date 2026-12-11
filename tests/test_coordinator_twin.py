@@ -189,6 +189,20 @@ class TestImportAndMerge:
         assert counts["archive_days"] == 2
         assert "2025-01-05" not in stub.twin_ledger.records
 
+    def test_every_imported_day_goes_to_the_power_record_as_trusted(self, tmp_path):
+        stub = _Stub(10.0)
+        seen = {}
+
+        def merge(days, *, trusted):
+            seen["days"], seen["trusted"] = [d.date for d in days], trusted
+            return 24 * len(days)
+
+        stub.merge_power_history = merge
+        counts = self._import(stub, self._export(tmp_path, rooms=False))
+        # Days too old for the twin still carry runtime and the thermostat's strip minutes.
+        assert counts["power_hours"] == 48
+        assert seen == {"days": ["2025-01-05", "2025-01-06"], "trusted": True}
+
     def test_merge_days_skips_existing(self):
         arch = DashboardArchive()
         arch._days = [{"d": "2025-01-05", "out": 1.0, "heat": 0, "cool": 0, "aux": 0, "ctl": 0, "n": 24}]

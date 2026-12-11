@@ -1512,7 +1512,7 @@ function powerFit(d) {
   const f = p.fit;
   if (!f) {
     const have = `${plural(p.hours_recorded || 0, "hour", "hours")} recorded`;
-    return note(`Learning. It takes about a week and 30 running hours. ${esc([have, trouble || behind].filter(Boolean).join(", "))}.`);
+    return note(`Learning. It needs a week of meter data and 30 running hours. Importing thermostat history gets there at once. ${esc([have, trouble || behind].filter(Boolean).join(", "))}.`);
   }
   const band = (b) => (b.lo == null ? `below ${temp(b.hi, 0)}` : b.hi == null ? `${temp(b.lo, 0)} and up` : `${temp(b.lo, 0)} to ${temp(b.hi, 0)}`);
   const draw = (b) => `${fmt(b.kw, 2)} kW${num(b.se) != null ? ` ± ${fmt(2 * b.se, 2)}` : ""}${b.source === "borrowed" ? `<span class="cell-sub">from the nearest band</span>` : ""}`;
@@ -1529,6 +1529,24 @@ function powerFit(d) {
   const guessed = Object.values(p.strip_hours_estimated || {}).reduce((a, b) => a + b, 0);
   if (guessed > 0.05) facts.push(`<span>${fmt(guessed, 1)} h of backup heat estimated from the meter</span>`);
   return table(["Mode", "Outdoor", ["Draw while running", "num wide"], ["Hours", "num"]], rows) + `<div class="statline">${facts.join("")}</div>`;
+}
+
+/** Each metered day split into heat pump, backup heat and the rest, with what the meter changed. */
+function meterReview(d) {
+  const p = d.power || {};
+  const days = (p.review || []).slice(-10).reverse();
+  if (!p.meter) return empty("Needs a whole-home energy statistic.");
+  if (!days.length) return note("Nothing yet. Each day is checked once its meter readings arrive.");
+  const hours = (h) => `${fmt(h, 1)} h`;
+  const rows = days.map((r) => {
+    const notes = [];
+    if (r.rejected_h >= 0.05) notes.push(`${hours(r.rejected_h)} flagged, not on the meter`);
+    if (r.added_h >= 0.05) notes.push(`${hours(r.added_h)} found on the meter`);
+    if (r.possible_h >= 0.05) notes.push(`${hours(r.possible_h)} possible`);
+    const strips = r.strips_h >= 0.05 ? `${kwh(r.strips)}<span class="cell-sub">${hours(r.strips_h)}</span>` : NONE;
+    return [dayLabel(r.d), temp(r.out, 0), kwh(r.kwh), r.heat_pump >= 0.05 ? kwh(r.heat_pump) : NONE, strips, kwh(r.other), notes.length ? esc(notes.join("; ")) : NONE];
+  });
+  return table(["Day", ["Outdoor", "num"], ["House", "num"], ["Heat pump", "num"], ["Backup heat", "num"], ["Everything else", "num"], "Backup heat check"], rows);
 }
 
 function meterCheck(d) {
@@ -1601,6 +1619,11 @@ function renderEnergy(d, L) {
   <div class="row">
     ${card("Power draw", powerFit(d), {
       help: "What the heat pump draws while running, worked out from your whole-home meter and the hours it ran. The ± is a rough 95% range. Energy, cost and CO₂ use these figures once they exist.",
+    })}
+  </div>
+  <div class="row">
+    ${card("Meter review", meterReview(d), {
+      help: "Once a day's meter readings arrive, its backup heat is checked against them. A flagged run the meter never saw is dropped. Hours nothing was watching are estimated. The thermostat's own count is left alone.",
     })}
   </div>`;
 }

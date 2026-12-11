@@ -145,16 +145,28 @@ A whole-home meter sees everything in the house, so one hour says little. Over m
 Set **Whole-home energy statistic** to the statistic ID your Energy dashboard uses for grid consumption. It can be an energy sensor (`sensor.grid_energy`) or a utility integration's own statistic (`provider:meter_consumption`). It must have hourly values.
 
 - **What is learned:** the compressor's draw in each outdoor temperature band, for heating and cooling; the strip heat size; and a term for each [appliance](#appliances) you have configured, so its use is not counted as the heat pump's.
-- **How long it takes:** about a week, and 30 hours of the system running. A band with little running is combined with its neighbour.
+- **How long it takes:** it needs a week of days and 30 hours of the system running. At install the days already replayed from your recorder count, and the meter's own history is read back to cover them, so the first result can come within hours if the system has been running. A [thermostat history import](services.md#heatpump_optimizerimport_thermostat_history) adds every day of the export, up to 800 days back as far as the meter's statistic reaches. A band with little running is combined with its neighbour.
+- **Between bands:** the draw at a given outdoor temperature is read off a line through the bands, not a step at each edge.
 - **Late and revised meters:** the meter is checked hourly and its last seven days are re-read each time. A day is used once its readings stop changing, so a utility that publishes a day late or corrects an hour afterwards is handled. Days with missing or zero-padded hours are left out.
 - **Meter clocks:** if a month's readings line up with the runtime better an hour earlier or later, that month is shifted.
 - **What it cannot separate:** a large load with no entity, such as a clothes dryer, is averaged out over many hours but can blur a single one.
 
 The result is on the **Power draw** card of the Energy tab and in the attributes of the **HVAC power** sensor.
 
-#### Strip heat nobody saw
+#### The meter's review of strip heat
 
-When nothing can say whether strips ran (no thermostat report, no sensor, no duct probe, or a probe that was down), cold heating hours are left out of the fit. They are then estimated: an hour that used clearly more than the day's baseline plus the compressor is credited with strip time. The estimate is the `estimated_from_meter_hours` attribute of **Strip heat energy**. It is not added to any total, and a large appliance running in a cold hour can be mistaken for strips.
+A strip kit draws about three times what the compressor does, so an hour of it shows on a whole-home meter. Once a day's readings arrive, usually the next morning, each heating hour is compared with what the house used in hours that could not have had strips (little heating, or mild outside), allowing for the household's usual pattern by hour of day.
+
+| What reported the hour | What the review does |
+|------|--------------|
+| The thermostat's own equipment report, or an imported thermostat history | Nothing. It is taken at its word. |
+| A sensor or the duct probe said strips ran | Kept if the meter shows the energy. Dropped if the meter shows under half of it. A flag of a few minutes is too small to judge and is kept. |
+| A sensor or the duct probe said no strips | Changed only when the meter shows at least half a strip kit's worth of extra energy. Smaller excess is listed as possible and changes nothing. |
+| Nothing was watching | Estimated from the meter. |
+
+The fit is then made on the reviewed hours, so a false strip run no longer drags the strip size down or the cold-weather compressor draw up. The signal's own record is kept beside the review. The **Meter review** card on the Energy tab lists each day's split into heat pump, strip heat and everything else, with what was dropped or found.
+
+Limits: a clothes dryer or oven running in a cold hour while the heat is on can look like strips, which is why adding strip time takes more evidence than removing it. Where nothing watches for strips at all, the strip size stays at the configured figure, since hours estimated with that size cannot also teach it. Estimated hours are the `estimated_from_meter_hours` attribute of **Strip heat energy** and are not added to that sensor's total.
 
 ### Electricity rate and time-of-use
 

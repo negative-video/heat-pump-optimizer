@@ -392,3 +392,156 @@ class TestMixin:
         assert data["power_fit"] is None and data["power_fit_meter"] == "dominion:meter"
         c.power_fit = _fit()
         assert c._power_fit_data()["power_fit"]["strip_kw"] == 9.0
+
+
+# ── History, and the meter's review of strip heat ────────────────────
+
+
+def _past_days(start, days, heat_kw=3.4, strip_kw=9.0, seed=9):
+    """(twin day records, matching meter) for ``days`` before the live record began."""
+    import random
+
+    rng = random.Random(seed)
+    records, meter = [], {}
+    for d in range(days):
+        t0 = start + timedelta(days=d)
+        base = rng.uniform(0.8, 1.5)
+        heat_min, aux_min, outdoor = [], [], []
+        for h in range(24):
+            mild = 11 <= h <= 16
+            heat = 0.0 if mild and rng.random() < 0.6 else rng.choice([20.0, 40.0, 60.0])
+            aux = 30.0 if h == 6 and d % 3 == 0 else 0.0
+            if aux:
+                heat = 60.0
+            heat_min.append(heat)
+            aux_min.append(aux)
+            outdoor.append(52.0 if mild else 28.0)
+            meter[int((t0 + timedelta(hours=h)).timestamp())] = (
+                base + heat / 60.0 * heat_kw + aux / 60.0 * strip_kw + rng.gauss(0, 0.15)
+            )
+        records.append(
+            SimpleNamespace(
+                date=t0.date().isoformat(),
+                start_utc=t0.isoformat(),
+                hours=24,
+                outdoor=outdoor,
+                heat_min=heat_min,
+                cool_min=[0.0] * 24,
+                aux_min=aux_min,
+                covered_min=1440.0,
+            )
+        )
+    return records, meter
+
+
+class TestHistory:
+    def test_a_new_install_fits_from_the_days_the_twin_replayed(self):
+        """No week of waiting: recorder days and the meter's own history are enough."""
+        c = _Coordinator()
+        start = datetime(2026, 1, 5, tzinfo=UTC)
+        records, c.meter = _past_days(start, 12)
+        c.twin_ledger.inputs = {r.date: r for r in records}
+        _run(c._async_load_power_fit())
+        assert len(c.power_hours.hours) == 12 * 24
+        now = start + timedelta(days=12, hours=1)
+        _run(c._async_refresh_power_fit(now))
+        assert c.reads == [int(start.timestamp())]  # read back to the first merged hour
+        _run(c._async_refresh_power_fit(now + timedelta(hours=1)))  # the newest days hold still
+        assert c.reads[-1] > int(start.timestamp())  # the long read happens once
+        assert c.power_fit is not None and c.power_fit.days == 12
+        assert c.power_fit.watts("heat", 28.0) == pytest.approx(3400.0, abs=250.0)
+
+    def test_an_imported_year_is_trusted_and_fitted_on_the_next_cycle(self):
+        c = _Coordinator()
+        start = datetime(2025, 1, 6, tzinfo=UTC)
+        records, c.meter = _past_days(start, 40)
+        now = datetime(2026, 1, 5, tzinfo=UTC)
+        c.meter[int(now.timestamp()) - 7200] = 1.0  # the meter is current
+        _run(c._async_refresh_power_fit(now))
+        assert c.power_fit is None
+        assert c.merge_power_history(records, trusted=True) == 40 * 24
+        _run(c._async_refresh_power_fit(now + timedelta(minutes=5)))  # no hour's wait
+        fit = c.power_fit
+        assert fit is not None and fit.days == 40
+        assert fit.strip_kw == pytest.approx(9.0, abs=0.6)
+        assert c.power_hours.review == {}  # the thermostat's own count stands
+        assert c.merge_power_history(records, trusted=True) == 0
+
+    def test_no_meter_no_history(self):
+        c = _Coordinator(stat_id=None)
+        records, _ = _past_days(datetime(2025, 1, 6, tzinfo=UTC), 3)
+        assert c.merge_power_history(records, trusted=True) == 0
+        assert c.power_hours.hours == {}
+
+    def test_a_meter_with_nothing_to_say_wipes_nothing(self):
+        c = _Coordinator()
+        end = _house(c)
+        _run(c._async_refresh_power_fit(end))
+        held = dict(c.power_hours.meter)
+        c.meter = {}
+        _run(c._async_refresh_power_fit(end + timedelta(hours=1)))
+        assert c.power_hours.meter == held
+
+
+class TestMorningAfter:
+    def _false_run(self, c):
+        """A month of honest strip mornings, then one the probe made up."""
+        end = _house(c)
+        thermo = SimpleNamespace(available=True, hvac_action="heating")
+        t = end + timedelta(hours=3)
+        for h in range(24):
+            hour = end + timedelta(hours=h)
+            thermo.hvac_action = "heating" if h in (3, 4, 14) else "idle"
+            for i in range(12):
+                c._record_power_cycle(hour + timedelta(minutes=5 * i + 4), thermo, hour == t, 30.0)
+            c.meter[int(hour.timestamp())] = 1.0 + 1.2 + (3.4 if h in (3, 4, 14) else 0.0)
+        return end + timedelta(days=1), int(t.timestamp())
+
+    def test_a_flagged_run_the_meter_never_saw_is_thrown_out(self):
+        c = _Coordinator()
+        end, flagged = self._false_run(c)
+        _run(c._async_refresh_power_fit(end))  # the meter's day arrives
+        _run(c._async_refresh_power_fit(end + timedelta(hours=1)))  # and holds
+        assert c.power_hours.review.get(flagged) == pytest.approx(0.0, abs=0.1)
+        day = c.power_review[-1]
+        assert day["flagged_h"] == pytest.approx(1.0) and day["rejected_h"] > 0.9
+        assert day["strips"] < 1.0
+        assert c.power_fit.strip_kw == pytest.approx(9.0, abs=0.6)
+        assert c.saved["review_days"] == c.power_review
+        assert c._power_fit_data()["power_review"][-1] == day
+        # The signal's own word is kept beside the review, not overwritten.
+        assert c.power_hours.hours[flagged][2] == pytest.approx(1.0)
+
+    def test_the_thermostats_own_report_is_not_second_guessed(self):
+        c = _Coordinator()
+        c._aux_signal_source = "thermostat"
+        end, flagged = self._false_run(c)
+        _run(c._async_refresh_power_fit(end))
+        _run(c._async_refresh_power_fit(end + timedelta(hours=1)))
+        assert flagged not in c.power_hours.review
+
+    def test_review_survives_a_restart(self):
+        c = _Coordinator()
+        end, flagged = self._false_run(c)
+        _run(c._async_refresh_power_fit(end))
+        _run(c._async_refresh_power_fit(end + timedelta(hours=1)))
+        fresh = _Coordinator()
+        fresh.saved = c.saved
+        _run(fresh._async_load_power_fit())
+        assert fresh.power_hours.review == c.power_hours.review
+        assert fresh.power_review == c.power_review
+
+    def test_an_unchanged_record_is_not_fitted_again(self, monkeypatch):
+        from custom_components.heatpump_optimizer import coordinator_power
+
+        c = _Coordinator()
+        end = _house(c)
+        calls = []
+        real = coordinator_power.fit_and_review
+        monkeypatch.setattr(coordinator_power, "fit_and_review", lambda *a: calls.append(1) or real(*a))
+        _run(c._async_refresh_power_fit(end))
+        _run(c._async_refresh_power_fit(end + timedelta(hours=1)))
+        fitted = len(calls)
+        c.power_hours.dirty = True  # something stirred, but no hour's numbers moved
+        _run(c._async_refresh_power_fit(end + timedelta(hours=2)))
+        assert len(calls) == fitted
