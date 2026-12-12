@@ -87,6 +87,8 @@ class TestServiceRegistration:
             "import_model", "set_constraint",
             "start_ab_trial", "stop_ab_trial", "ab_trial_result",
             "import_thermostat_history",
+            "add_checkpoint",
+            "remove_checkpoint",
         ]
         for name in expected:
             assert name in registered
@@ -95,7 +97,7 @@ class TestServiceRegistration:
     def test_unload_removes_all(self, mock_hass):
         _run(services_mod.async_unload_services(mock_hass))
         removed = [a[0][1] for a in mock_hass.services.async_remove.call_args_list]
-        assert len(removed) == 14
+        assert len(removed) == 16
 
 
 # ── import_thermostat_history ────────────────────────────────────────
@@ -281,3 +283,60 @@ class TestNoCoordinator:
         mock_hass.data = {}
         _run(services_mod.async_setup_services(mock_hass))
         _run(_handler(mock_hass, "force_reoptimize")(_call()))  # should not raise
+
+
+# ── checkpoints ──────────────────────────────────────────────────────
+
+
+class TestCheckpointServices:
+    def test_add_passes_the_fields(self, mock_hass, mock_coordinator):
+        _setup(mock_hass, mock_coordinator)
+        seen = {}
+
+        async def _add(kind, **kwargs):
+            seen.update(kind=kind, **kwargs)
+            return {"checkpoint": {"id": "2026-12-03"}}
+
+        mock_coordinator.async_add_checkpoint = _add
+        handler = _handler(mock_hass, "add_checkpoint")
+        out = _run(
+            handler(_call({"kind": "envelope", "label": "New windows", "date": "2026-12-03", "work_days": 3, "note": "n"}))
+        )
+        assert out == {"checkpoint": {"id": "2026-12-03"}}
+        assert seen == {"kind": "envelope", "label": "New windows", "day": "2026-12-03", "work_days": 3, "note": "n"}
+
+    def test_add_defaults_to_today_and_takes_a_date_object(self, mock_hass, mock_coordinator):
+        _setup(mock_hass, mock_coordinator)
+        from datetime import date
+
+        seen = []
+
+        async def _add(kind, **kwargs):
+            seen.append(kwargs)
+            return {}
+
+        mock_coordinator.async_add_checkpoint = _add
+        handler = _handler(mock_hass, "add_checkpoint")
+        _run(handler(_call({"kind": "equipment"})))
+        _run(handler(_call({"kind": "equipment", "date": date(2026, 12, 3)})))
+        assert seen[0] == {"label": "", "day": None, "work_days": 0, "note": ""}
+        assert seen[1]["day"] == "2026-12-03"
+
+    def test_a_refused_checkpoint_reaches_the_user(self, mock_hass, mock_coordinator):
+        _setup(mock_hass, mock_coordinator)
+        async def _add(kind, **kwargs):
+            raise services_mod.CheckpointError("future", "a checkpoint cannot be dated in the future")
+
+        mock_coordinator.async_add_checkpoint = _add
+        handler = _handler(mock_hass, "add_checkpoint")
+        with pytest.raises(Exception, match="cannot be dated in the future"):
+            _run(handler(_call({"kind": "envelope", "date": "2030-01-01"})))
+
+    def test_remove(self, mock_hass, mock_coordinator):
+        _setup(mock_hass, mock_coordinator)
+        async def _remove():
+            return {"removed": {"id": "2026-12-03"}, "restored": True}
+
+        mock_coordinator.async_remove_checkpoint = _remove
+        handler = _handler(mock_hass, "remove_checkpoint")
+        assert _run(handler(_call()))["restored"] is True

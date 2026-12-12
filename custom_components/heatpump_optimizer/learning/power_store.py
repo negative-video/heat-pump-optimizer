@@ -69,6 +69,15 @@ class PowerHourStore:
         self._settled: dict[str, int] = {}
         # True when rows() would differ from the last time mark_fitted() was called.
         self.dirty = False
+        # Local date the current equipment went in (a checkpoint). Earlier
+        # hours stay on record but another machine drew that power, so the
+        # fit does not read them.
+        self.era_start: str | None = None
+
+    def set_era(self, start: str | None) -> None:
+        if start != self.era_start:
+            self.era_start = start
+            self.dirty = True
 
     # -- runtime -------------------------------------------------------
 
@@ -252,6 +261,8 @@ class PowerHourStore:
             if kwh is None or not self._meter_usable(ts, newest):
                 continue
             local = datetime.fromtimestamp(ts, UTC).astimezone(self.tz)
+            if self.era_start is not None and local.date().isoformat() < self.era_start:
+                continue
             outdoor = out_sum / out_n if out_n else None
             blind = (
                 blind_h > 0
@@ -306,6 +317,7 @@ class PowerHourStore:
             "settled": self._settled,
             "review": [[ts, h] for ts, h in sorted(self.review.items())],
             "meter_from": self._meter_from,
+            "era_start": self.era_start,
         }
 
     @classmethod
@@ -345,5 +357,6 @@ class PowerHourStore:
                 continue
         meter_from = data.get("meter_from")
         store._meter_from = int(meter_from) if isinstance(meter_from, (int, float)) else None
+        store.era_start = data.get("era_start") or None
         store.dirty = bool(store.hours and store.meter)
         return store

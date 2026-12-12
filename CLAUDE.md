@@ -44,3 +44,30 @@ forecasting, also run the two local checks (gitignored, they need `tools/.env`):
 - 44+ Python modules across 5 packages: `adapters/`, `controllers/`, `engine/`, `learning/`, root
 - All tests mock HA via `conftest.py` — pytest runs without Home Assistant installed
 - Frontend: `frontend/panel.js` — custom web component registered as sidebar panel
+
+## Dashboard Rules
+The panel shows the owner their house. It does not ask for blind trust, and it
+does not make them read the software's homework. Apply these to every card.
+
+- **House or software?** A fact about the house (power draw by outdoor
+  temperature, heating hours, time constant, cost of a degree) is the product:
+  show it, as a chart where it has a shape. A fact about the model (bias,
+  forecast error, twin error, sample counts, audit tables) goes one click down,
+  in that tab's "How we know" drawer.
+- **Evidence rides with the claim.** A modeled figure carries one plain line
+  saying how well it is checked ("the twin is within 10% of your meter over 19
+  days"). The proof stays reachable; it is never the headline.
+- **Nothing to say, nothing shown.** A card whose answer is "within noise",
+  "not enough data" or all zeros is left out, or moved to the drawer, until it
+  has a result. A result smaller than the model's own error reads "too small to
+  tell yet", never as a number.
+- **Say it once.** A figure appears in one place. No tile repeating a chart
+  footer, no tab repeating another tab.
+- **One unit per figure.** Money when a rate is set, otherwise kWh. The other
+  units live in the drawer.
+- **Tables are for the drawer.** If the main view needs more than a handful of
+  rows, it wants a chart or a filter (only mornings a warm-up ran).
+- **Finished setup shrinks.** Progress that is done collapses to a line.
+
+After a panel change, render it against the live payload and read every tab,
+not only the tests.

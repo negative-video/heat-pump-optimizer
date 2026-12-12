@@ -260,6 +260,21 @@ class TestRuntimeFit:
         assert abs(fit["slope"] - 0.5) < 0.06
         assert fit["r2"] > 0.98
 
+    def test_backup_heat_hours_are_not_added_to_heating_hours(self):
+        """Strips run alongside the compressor, so their hours are inside the heating hours.
+
+        Adding them put a 17.9 h day with 12.1 h of backup heat at 30 hours.
+        """
+        days = [
+            {"d": f"d{i}", "out": float(t), "heat": min(24.0, 0.5 * (55 - t)), "aux": 0.4 * min(24.0, 0.5 * (55 - t))}
+            for i, t in enumerate(range(10, 54, 2))
+        ]
+        fit = fit_runtime_to_weather(days)
+        assert fit is not None
+        assert abs(fit["slope"] - 0.5) < 0.06
+        coldest = fit["intercept"] + fit["slope"] * (fit["balance"] - 10)
+        assert coldest <= 24.0
+
     def test_too_few_days_gives_no_fit(self):
         days = [{"d": "a", "out": 30.0, "heat": 10.0, "aux": 0.0}] * 5
         assert fit_runtime_to_weather(days) is None
@@ -274,7 +289,7 @@ def test_payload_shape():
     _run(archive, START, 30)
     payload = archive.payload(START + timedelta(hours=30), START + timedelta(hours=30))
     assert set(payload) == {
-        "verification", "hours", "days", "today", "fit", "aux_day_hours", "recoveries", "open_recovery",
+        "verification", "hours", "days", "today", "fit", "aux_day_hours", "recoveries", "open_recovery", "era_start",
     }
     assert payload["today"]["d"] == "2026-01-15"
     assert len(payload["hours"]) == 29

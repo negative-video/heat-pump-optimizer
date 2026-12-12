@@ -60,6 +60,9 @@ REQUIRED_STATE_KEYS = [
     # The learned compressor-only duct level: without it strip heat goes
     # undetected again after every restart until a few runs have settled.
     "duct_strip_detector",
+    # Dated changes to the house: without them a restart would mix the old
+    # house back into the new one's model.
+    "checkpoints",
 ]
 
 
@@ -92,6 +95,7 @@ class _StubCoordinator(PersistenceMixin):
         self._active = True
         self._history_bootstrap_completed = False
         self.indoor_signal = types.SimpleNamespace(to_dict=lambda: {"offset": 0.4, "samples": 12})
+        self.checkpoints = types.SimpleNamespace(to_dict=lambda: {"items": []})
         self._bootstrap_retry_count = 0
 
         # Real objects for the two subsystems under test; mocks for the rest.

@@ -208,6 +208,22 @@ class TestForecastSimulation:
             self.NOW, self.END, _thermostat(**thermostat), _weather(self.NOW), PerformanceModel.from_defaults()
         )
 
+    def test_keeps_the_setpoints_it_followed_for_the_panel(self):
+        coordinator = _Coordinator(_history())
+        simulation = coordinator._thermostat_schedule_simulation(
+            self.NOW, self.END, _thermostat(), _weather(self.NOW), PerformanceModel.from_defaults()
+        )
+        assert simulation
+        kept = coordinator._own_schedule_entries
+        assert kept and kept[0].start_time <= self.NOW + timedelta(hours=1)
+        assert all(e.target_temp is not None for e in kept)
+
+    def test_forgets_them_when_there_is_nothing_to_follow(self):
+        coordinator = _Coordinator(_history())
+        coordinator._own_schedule_entries = ["stale"]
+        assert coordinator._thermostat_schedule_simulation(self.NOW, self.NOW, _thermostat(), _weather(self.NOW), PerformanceModel.from_defaults()) is None
+        assert coordinator._own_schedule_entries is None
+
     def _temp_at(self, simulation, hour: int) -> float:
         when = self.NOW.replace(hour=hour)
         return min(simulation, key=lambda p: abs((p.time - when).total_seconds())).indoor_temp

@@ -53,7 +53,45 @@ function chart(scale) {
   };
 }
 
+/**
+ * A checkpoint on the mature install: new windows 18 days ago, a tighter house since.
+ * "checkpoint-early" is the same job five days in, before there is a result.
+ */
+function withCheckpoint(dash, early) {
+  const day = (n) => date(NOW - n * 24 * H);
+  const n = early ? 5 : 18;
+  dash.checkpoint = {
+    id: day(n + 2), date: day(n + 2), era_start: day(n), kind: "envelope", label: "new windows", work_days: 2,
+    note: "Triple pane, whole house.", days: n, in_work_window: false, combined_with_previous: false, history: [],
+    facts: early
+      ? [{ key: "kwh_per_hdd", before: 1.12, now: 0.86, unit: "kwh_per_dd", changed: true, better: true }]
+      : [
+          { key: "time_constant", before: 19.0, now: 26.0, unit: "h", changed: true, better: true },
+          { key: "drift_cold", before: 1.62, now: 1.18, unit: "deg_per_h", changed: true, better: true },
+          { key: "heat_rate", before: 1.9, now: 2.0, unit: "deg_per_h", changed: false, better: null },
+          { key: "kwh_per_hdd", before: 1.12, now: 0.84, unit: "kwh_per_dd", changed: true, better: true },
+        ],
+    meter: early
+      ? { heat: { days_before: 30, days_after: 5 } }
+      : { heat: { days_before: 34, days_after: 16, before: 1.12, after: 0.84, pct: 0.25, settled: true } },
+    relearning: { model_pct: early ? 0.12 : 0.46, twin_days_needed: early ? 23 : 10 },
+    can_undo: true,
+  };
+  dash.twin.era = {
+    since: day(n), trusted: true, prior_gain: 1.04, prior_days: 30,
+    heat: early
+      ? { days: 5, outside_range: 0, before_kwh: 96.0, actual_kwh: 74.0, saved_kwh: 22.0, saved_cost: 3.15, saved_co2_g: 8360, pct: 0.229, band: 0.11, settled: false, days_needed: 9 }
+      : { days: 17, outside_range: 1, before_kwh: 331.0, actual_kwh: 247.0, saved_kwh: 84.0, saved_cost: 12.03, saved_co2_g: 31920, pct: 0.254, band: 0.07, settled: true, days_needed: 0 },
+  };
+  return dash;
+}
+
 function build(scenario) {
+  if (scenario.startsWith("checkpoint")) return withCheckpoint(buildBase("mature"), scenario === "checkpoint-early");
+  return buildBase(scenario);
+}
+
+function buildBase(scenario) {
   seed = 7;
   const mature = scenario === "mature";
   const now = NOW;
@@ -261,7 +299,7 @@ function build(scenario) {
 
 /** A fake hass: the registry holds the Control switch and one sensor. */
 function hass(scenario, { celsius = false, dark = false, control = true } = {}) {
-  const mature = scenario === "mature";
+  const mature = scenario !== "fresh";
   const states = {
     "switch.heat_pump_optimizer_control": { entity_id: "switch.heat_pump_optimizer_control", state: mature ? "on" : "off", attributes: {} },
     "sensor.heat_pump_optimizer_status": { entity_id: "sensor.heat_pump_optimizer_status", state: mature ? "controlling" : "watching", attributes: {} },

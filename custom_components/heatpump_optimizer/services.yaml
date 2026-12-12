@@ -184,3 +184,56 @@ ab_trial_result:
   description: >-
     Returns mean kWh per degree-day with control on and off, the difference and its uncertainty, and the daily figures.
 
+add_checkpoint:
+  name: Add checkpoint
+  description: >-
+    Records that the house or its equipment changed (new windows, insulation, a new heat pump). The model of the house starts again from that day, and the panel compares the house before and after. Earlier days are kept.
+  fields:
+    kind:
+      name: What changed
+      description: >-
+        envelope for windows, insulation or air sealing. equipment for a new heat pump or air handler. both for the two at once.
+      required: true
+      example: envelope
+      selector:
+        select:
+          options:
+            - envelope
+            - equipment
+            - both
+    label:
+      name: Label
+      description: >-
+        A short name shown on the panel, such as New windows.
+      example: New windows
+      selector:
+        text:
+    date:
+      name: Date
+      description: >-
+        The day the work began. Defaults to today. Enter it within a week of the work for a before-and-after figure.
+      example: "2026-12-03"
+      selector:
+        date:
+    work_days:
+      name: Days of work
+      description: >-
+        How many days the work took. Those days count for neither the old house nor the new one.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 30
+          mode: box
+    note:
+      name: Note
+      description: >-
+        Anything worth remembering about the work.
+      selector:
+        text:
+          multiline: true
+
+remove_checkpoint:
+  name: Remove latest checkpoint
+  description: >-
+    Takes the latest checkpoint back and restores the model from before it. Days recorded since are kept.

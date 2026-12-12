@@ -145,6 +145,16 @@ Profiler confidence falls when outdoor conditions move into temperatures the pro
 
 The number in **Learning progress** is smoothed. It rises with the measurement immediately, but a dip has to exceed about 10 points before the display follows it down. Control uses the raw value, so it can become more conservative before the displayed number changes.
 
+### I had new windows, insulation or a new heat pump installed. What should I do?
+
+Add a [checkpoint](../README.md#when-the-house-changes-checkpoints) with the `add_checkpoint` action. The model relearns the house from that day, and the Home and House tabs compare the house before and after. Without one, the old and new houses are averaged together and the forecast stays off for weeks.
+
+Use `reset_model` only when the learned model is wrong for some other reason. It discards the model without keeping anything to compare against.
+
+### The checkpoint card says "Too small to tell yet". Did the work do nothing?
+
+Not necessarily. It means the change so far is smaller than the margin of the comparison, or there are fewer than 14 days. Small jobs, mild weather and short spans all leave less to measure. The drawer on the House tab shows the margin and the meter's own before-and-after.
+
 ### Can I import my Beestat data?
 
 Yes. The [`import_thermostat_history`](services.md#heatpump_optimizerimport_thermostat_history) service reads Beestat's 5-minute export and adds earlier seasons to the twin's fit, to the Energy tab's runtime views and, with a whole-home meter, to the learned power draw. The house temperature is rebuilt from the export's room sensor columns, and days without sensor data feed the runtime views only.

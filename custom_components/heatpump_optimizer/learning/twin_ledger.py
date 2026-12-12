@@ -18,6 +18,8 @@ band exists for that reason.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import math
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -89,6 +91,19 @@ YOY_PRIOR_MIN_AGE = 300
 YOY_PRIOR_MAX_AGE = 430
 YOY_MIN_R2 = 0.6
 YOY_D_RANGE = range(0, 21)
+
+# Checkpoints: the old-house arm a new-era day carries, and when the change
+# since a checkpoint counts as settled.
+BEFORE_KEY = "before"
+ERA_MIN_DAYS = 14
+# A checkpoint entered late leaves days of the new house inside the old
+# house's model. Past this many, that model is not used for the comparison.
+ERA_MAX_MIXED_DAYS = 7
+OLD_MODEL_KEY = "old_model"
+_BASE_ATTRS = ("heat_differential", "cool_differential", "heat_balance_point", "rated_power_watts", "aux_power_watts")
+ERA_BAND_MIN = 0.05
+ERA_BAND_UNKNOWN = 0.35
+ERA_RANGE_MARGIN_F = 3.0
 
 ARM_ORDER = ("reference", "schedule", "plan", "warmer", "setback", "replay")
 ARM_LABELS = {
@@ -526,6 +541,227 @@ class TwinLedger:
         # there were enough uncontrolled days to build it, so the optimizer's
         # effect can still be measured after months of control.
         self.typical: dict[str, dict] = {}
+        # Checkpoints (learning/checkpoints.py): the house or its equipment
+        # changed on a known date. Days from ``era_start`` on belong to the
+        # house as it is now and are the only ones the fit and the statistics
+        # use. Days from ``era_checkpoint`` up to ``era_start`` are the work
+        # window, in neither era. ``prior_fit`` is the model of the house
+        # before the change, kept to simulate "the old house" on new days;
+        # ``prior`` is how well that model was checked and what it drew.
+        self.era_start: str | None = None
+        self.era_checkpoint: str | None = None
+        self.prior_fit: TwinFit | None = None
+        self.prior: dict = {}
+        # Set by an equipment checkpoint: earlier days keep the watts they had.
+        self.watts_frozen_before: str | None = None
+
+    # -- eras (checkpoints) ------------------------------------------------
+
+    def in_era(self, day: str) -> bool:
+        """Whether ``day`` belongs to the house as it is now."""
+        return self.era_start is None or day >= self.era_start
+
+    def _prior_watts(self) -> Watts | None:
+        w = (self.prior or {}).get("watts")
+        return _watts_of({"watts": w}) if w else None
+
+    def start_era(self, checkpoint: str, era_start: str, *, freeze_watts: bool, base_model: Any = None) -> dict:
+        """Begin a new era at a checkpoint. Returns what was known of the old house.
+
+        The fit's sums are undated, so they cannot be split at a date: the old
+        fit is kept whole as ``prior_fit`` and a new one starts from the days
+        on or after ``era_start`` that still have their inputs. Stored days
+        from the new era lose the runs the old model gave them and are
+        simulated again once the new fit is ready.
+        """
+        # The old house is graded on its own days only.
+        acc = accuracy([r for r in self.valid_records() if r["date"] < checkpoint][-WINDOW_DAYS:])
+        old = [r for r in self.valid_records(include_import=True) if r["date"] < checkpoint]
+        ranges: dict[str, list[float]] = {}
+        for rec in old:
+            out = rec["actual"].get("out")
+            if out is None:
+                continue
+            key = "heat" if is_heating_day(rec) else "cool"
+            lo, hi = ranges.get(key, [out, out])
+            ranges[key] = [min(lo, out), max(hi, out)]
+        last = [r for _, r in sorted(self.records.items()) if r["date"] < checkpoint]
+        self.prior = {
+            "gain": acc["gain"],
+            "daily_error": acc["daily_error"],
+            "grade": acc["grade"],
+            "days": acc["days"],
+            "watts": dict(last[-1]["watts"]) if last and freeze_watts else None,
+            "out": ranges,
+            # Days of the new house the old fit had already taken in.
+            "mixed_days": sum(1 for d in self.fit.dates if d >= checkpoint),
+            # The thermostat settings the old model's accuracy was measured with.
+            "base": {k: getattr(base_model, k) for k in _BASE_ATTRS if isinstance(getattr(base_model, k, None), (int, float))},
+        }
+        self.prior_fit = self.fit
+        self.fit = TwinFit(self.prior_fit.lat, self.prior_fit.lon)
+        self.era_checkpoint = checkpoint
+        self.era_start = era_start
+        self.watts_frozen_before = checkpoint if freeze_watts else None
+        self.fit.add_days(sorted((i for d, i in self.inputs.items() if d >= era_start), key=lambda i: i.date))
+        for d, rec in self.records.items():
+            if d < checkpoint:
+                continue
+            rec.pop(BEFORE_KEY, None)
+            if d in self.inputs:
+                rec["simulated"] = False
+                rec["warmup"] = False
+                rec["arms"] = {}
+                rec.pop("replay_hourly", None)
+            else:
+                # Cannot be run again: its old runs stay for the long-run
+                # totals, and are kept out of the new house's own figures.
+                rec[OLD_MODEL_KEY] = True
+        self.refresh_before(base_model)
+        self._today_cache = None
+        return dict(self.prior)
+
+    def adopt_era(self, other: TwinLedger) -> None:
+        """Take another ledger's era state (a working copy built for a replay or an import)."""
+        self.era_start = other.era_start
+        self.era_checkpoint = other.era_checkpoint
+        self.watts_frozen_before = other.watts_frozen_before
+        self.prior_fit = other.prior_fit
+        self.prior = other.prior
+
+    def undo_era(self, earlier: dict | None = None) -> None:
+        """Take the latest checkpoint back: the old fit returns and gains the days since.
+
+        ``earlier`` is the era state from before that checkpoint (an older
+        checkpoint's dates and its own prior model), None when there was none.
+        """
+        earlier = earlier or {}
+        checkpoint = self.era_checkpoint or ""
+        if self.prior_fit is not None:
+            self.fit = self.prior_fit
+        self.prior_fit = (
+            TwinFit.from_dict(earlier["prior_fit"], lat=self.fit.lat, lon=self.fit.lon)
+            if earlier.get("prior_fit")
+            else None
+        )
+        self.prior = earlier.get("prior") if isinstance(earlier.get("prior"), dict) else {}
+        self.era_start = earlier.get("era_start") or None
+        self.era_checkpoint = earlier.get("era_checkpoint") or None
+        self.watts_frozen_before = earlier.get("watts_frozen_before") or None
+        self.fit.add_days(
+            sorted((i for d, i in self.inputs.items() if d >= checkpoint and d not in self.fit.dates), key=lambda i: i.date)
+        )
+        for d, rec in self.records.items():
+            rec.pop(BEFORE_KEY, None)
+            rec.pop(OLD_MODEL_KEY, None)
+            if d >= checkpoint and d in self.inputs:
+                rec["simulated"] = False
+                rec["arms"] = {}
+        self.refresh_before()
+        self._today_cache = None
+
+    def _before_run(self, inputs: DayInputs, prev: DayInputs | None, base_model: Any, watts: Watts) -> dict | None:
+        """The old house on this day: the prior model, the day's real setpoints and weather."""
+        if self.prior_fit is None or not self.in_era(inputs.date):
+            return None
+        if not can_simulate(inputs) or inputs.indoor_start is None:
+            return None
+        base = (self.prior or {}).get("base")
+        model = self.prior_fit.model_for(inputs, SimpleNamespace(**base) if base else base_model)
+        if model is None:
+            return None
+        prev_date = (date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat()
+        start = ((self.records.get(prev_date) or {}).get(BEFORE_KEY) or {}).get("end")
+        sched = arm_schedules(inputs, tz=self.tz, step=self.degree_step)["replay"]
+        res = run_scenario(
+            model, inputs, sched, inputs.indoor_start if start is None else start, self.prior_fit.sun_for(inputs, prev)
+        )
+        return None if res is None else _arm_summary(res, inputs, self._prior_watts() or watts)
+
+    def refresh_before(self, base_model: Any = None) -> int:
+        """Run the old-house arm for new-era days that still have their inputs. Returns how many."""
+        done = 0
+        for d in sorted(self.inputs):
+            rec = self.records.get(d)
+            if rec is None or not self.in_era(d):
+                continue
+            prev = self.inputs.get((date.fromisoformat(d) - timedelta(days=1)).isoformat())
+            run = self._before_run(self.inputs[d], prev, base_model, _watts_of(rec))
+            if run is not None:
+                rec[BEFORE_KEY] = run
+                done += 1
+        return done
+
+    def era_change(self, rate: float | None = None, co2: float | None = None) -> dict | None:
+        """What the house uses now against what the old house would have, same days.
+
+        For each new-era day the old model is run with the day's real
+        setpoints and weather, corrected by how far that model ran from the
+        meter while it was current, and set against what the house actually
+        used. Heating and cooling days are judged apart, and only days whose
+        outdoor mean the old house was seen at count. ``rate`` and ``co2``
+        price both sides alike, so a change in tariff is not read as a change
+        in the house.
+        """
+        if self.prior_fit is None or self.era_start is None:
+            return None
+        gc = _gain_clamped(self.prior.get("gain"))
+        err = self.prior.get("daily_error")
+        prior_watts = self._prior_watts()
+        ranges = self.prior.get("out") or {}
+        out: dict[str, Any] = {
+            "since": self.era_start,
+            "trusted": self.prior.get("grade") in TRUSTED_GRADES
+            and int(self.prior.get("mixed_days") or 0) <= ERA_MAX_MIXED_DAYS,
+            "mixed_days": int(self.prior.get("mixed_days") or 0),
+            # How well the old house's model matched the meter while it was current.
+            "prior_gain": _r(self.prior.get("gain"), 3),
+            "prior_days": self.prior.get("days"),
+        }
+        for key in ("heat", "cool"):
+            before = actual = 0.0
+            n = skipped = 0
+            for d, rec in sorted(self.records.items()):
+                run = rec.get(BEFORE_KEY)
+                if run is None or not self.in_era(d):
+                    continue
+                a = rec["actual"]
+                if a.get("covered", 0.0) < VALID_COVERED_MIN or a.get("out_frac", 0.0) < VALID_OUTDOOR_FRAC:
+                    continue
+                if ("heat" if is_heating_day(rec) else "cool") != key:
+                    continue
+                seen = ranges.get(key)
+                if seen and a.get("out") is not None and not (seen[0] - ERA_RANGE_MARGIN_F <= a["out"] <= seen[1] + ERA_RANGE_MARGIN_F):
+                    skipped += 1
+                    continue
+                before += energy_kwh(run["heat_h"], run["cool_h"], run["aux_h"], prior_watts or _watts_of(rec)) / gc
+                actual += actual_e(rec)
+                n += 1
+            if not n and not skipped:
+                continue
+            saved = before - actual
+            pct = saved / before if before > 0 else None
+            # Day-to-day scatter on both sides: these days, and the days the old model's correction came from.
+            prior_n = max(1, int(self.prior.get("days") or 1))
+            band = (
+                max(ERA_BAND_MIN, (err if err is not None else ERA_BAND_UNKNOWN) * math.sqrt(1.0 / n + 1.0 / prior_n))
+                if n
+                else None
+            )
+            out[key] = {
+                "days": n,
+                "outside_range": skipped,
+                "before_kwh": _r(before, 1),
+                "actual_kwh": _r(actual, 1),
+                "saved_kwh": _r(saved, 1),
+                "saved_cost": None if rate is None else _r(saved * rate, 2),
+                "saved_co2_g": None if co2 is None else _r(saved * co2, 0),
+                "pct": _r(pct, 3),
+                "band": _r(band, 3),
+                "settled": bool(n >= ERA_MIN_DAYS and pct is not None and band is not None and abs(pct) > band),
+                "days_needed": max(0, ERA_MIN_DAYS - n),
+            }
+        return out
 
     def _typical_for(self, inputs: DayInputs) -> dict | None:
         season = "heat" if inputs.heat_h >= inputs.cool_h else "cool"
@@ -634,7 +870,10 @@ class TwinLedger:
     def _measured_watt_sums(self, before: str) -> dict[str, float]:
         cutoff = date.fromisoformat(before) - timedelta(days=WATTS_WINDOW_DAYS)
         sums = dict.fromkeys(_SUM_KEYS, 0.0)
+        frozen = self.watts_frozen_before
         for d, rec in self.records.items():
+            if frozen is not None and d < frozen <= before:
+                continue  # the old equipment's draw says nothing of the new
             if cutoff <= date.fromisoformat(d) <= date.fromisoformat(before):
                 for k, v in (rec.get("metered") or {}).items():
                     if k in sums:
@@ -666,7 +905,8 @@ class TwinLedger:
         """
         prev = self.inputs.get((date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat())
         self.inputs[inputs.date] = inputs
-        self.fit.add_day(inputs, prev, next_top)
+        if self.in_era(inputs.date):
+            self.fit.add_day(inputs, prev, next_top)
         if watt_sums is None:
             watt_sums = self._pending_watts.pop(inputs.date, None)
         sums = self._measured_watt_sums(inputs.date) if use_metered else dict.fromkeys(_SUM_KEYS, 0.0)
@@ -755,7 +995,12 @@ class TwinLedger:
             "ref": [ref_heat, ref_cool],
             "step": self.degree_step,
         }
-        model = self.fit.model_for(inputs, base_model)
+        before = self._before_run(inputs, prev, base_model, watts)
+        if before is not None:
+            rec[BEFORE_KEY] = before
+        # A day from before the latest checkpoint (an import, say) is run on the house it belonged to.
+        fit = self.fit if self.in_era(inputs.date) or self.prior_fit is None else self.prior_fit
+        model = fit.model_for(inputs, base_model)
         if model is None or not can_simulate(inputs) or inputs.indoor_start is None:
             return rec
         prev_date = (date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat()
@@ -763,7 +1008,7 @@ class TwinLedger:
         prev_ends = {a: r["end"] for a, r in prev_rec["arms"].items()} if prev_rec and prev_rec.get("simulated") else {}
         continuing = "replay" in prev_ends
         rec["warmup"] = not continuing
-        sun = self.fit.sun_for(inputs, prev)
+        sun = fit.sun_for(inputs, prev)
         schedules = arm_schedules(
             inputs, ref_heat=ref_heat, ref_cool=ref_cool, typical=typical, tz=self.tz, step=self.degree_step
         )
@@ -855,6 +1100,9 @@ class TwinLedger:
         model_aux = getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0
         changed = 0
         for d in sorted(self.records):
+            if self.watts_frozen_before is not None and d < self.watts_frozen_before:
+                # Different equipment drew those watts; a new fit must not rewrite them.
+                continue
             rec = self.records[d]
             sums = self._measured_watt_sums(d) if use_metered else dict.fromkeys(_SUM_KEYS, 0.0)
             fit_heat, fit_cool, fit_aux = fitted_watts(
@@ -906,7 +1154,7 @@ class TwinLedger:
         house_days = [d for d in days if d.signal == "house"]
         new = sorted((d for d in house_days if d.date not in self.records), key=lambda d: d.date)
         skipped = len(house_days) - len(new)
-        self.fit.add_days(new)
+        self.fit.add_days([d for d in new if self.in_era(d.date)])
         model_aux = getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0
         simulated = 0
         prev: DayInputs | None = None
@@ -1072,11 +1320,14 @@ class TwinLedger:
 
     # -- windows -----------------------------------------------------------
 
-    def valid_records(self, include_import: bool = False) -> list[dict]:
+    def valid_records(self, include_import: bool = False, all_eras: bool = False) -> list[dict]:
+        """Valid days of the house as it is now; ``all_eras`` reaches back past checkpoints."""
         return [
             r
-            for _, r in sorted(self.records.items())
-            if is_valid(r) and (include_import or r.get("source") != "import")
+            for d, r in sorted(self.records.items())
+            if is_valid(r)
+            and (include_import or r.get("source") != "import")
+            and (all_eras or (self.in_era(d) and not r.get(OLD_MODEL_KEY)))
         ]
 
     def window(self, n: int = WINDOW_DAYS) -> list[dict]:
@@ -1301,7 +1552,7 @@ class TwinLedger:
         if acc["grade"] not in TRUSTED_GRADES:
             return None
         gc = _gain_clamped(acc["gain"])
-        recs = [r for r in self.valid_records() if "schedule" in r["arms"]]
+        recs = [r for r in self.valid_records(all_eras=True) if "schedule" in r["arms"]]
         kwh = 0.0
         cost: float | None = 0.0
         grams: float | None = 0.0
@@ -1621,6 +1872,7 @@ class TwinLedger:
             "rate": rate,
             "co2": co2,
             "lifetime": self.lifetime(price=rate, co2=co2),
+            "era": self.era_change(rate, co2),
         }
 
     # -- persistence -------------------------------------------------------
@@ -1637,6 +1889,11 @@ class TwinLedger:
             "metered_backfilled": self.metered_backfilled,
             "degree_step": self.degree_step,
             "typical": self.typical,
+            "era_start": self.era_start,
+            "era_checkpoint": self.era_checkpoint,
+            "prior_fit": self.prior_fit.to_dict() if self.prior_fit is not None else None,
+            "prior": self.prior,
+            "watts_frozen_before": self.watts_frozen_before,
         }
 
     @classmethod
@@ -1670,6 +1927,12 @@ class TwinLedger:
         out.degree_step = float(data.get("degree_step", 1.0) or 1.0)
         typical = data.get("typical")
         out.typical = typical if isinstance(typical, dict) else {}
+        out.era_start = data.get("era_start") or None
+        out.era_checkpoint = data.get("era_checkpoint") or None
+        out.watts_frozen_before = data.get("watts_frozen_before") or None
+        out.prior = data.get("prior") if isinstance(data.get("prior"), dict) else {}
+        if data.get("prior_fit"):
+            out.prior_fit = TwinFit.from_dict(data["prior_fit"], lat=fit.lat, lon=fit.lon)
         return out
 
 

@@ -393,6 +393,8 @@ class DashboardMixin:
                 "basis": d.get("forecast_basis", "plan"),
                 "label": d.get("plan_label"),
                 "savings_pct": d.get("savings_pct"),
+                "planner": d.get("planner"),
+                "own_entries": (d.get("own_schedule_detail") or [])[:48],
             },
             "model": {
                 "confidence": d.get("profiler_confidence"),
@@ -409,6 +411,7 @@ class DashboardMixin:
                 "prediction_error": d.get("prediction_error"),
                 "tactical": {"state": d.get("tactical_state"), "correction": d.get("tactical_correction")},
             },
+            "checkpoint": self.checkpoint_payload() if hasattr(self, "checkpoint_payload") else None,
             "learning": {
                 "history_replayed": bool(d.get("history_bootstrap_completed")),
                 "model_pct": d.get("profiler_confidence"),
@@ -481,6 +484,10 @@ class DashboardMixin:
             if extra and extra not in entity_ids:
                 entity_ids.append(extra)
 
+        # Never reach back past a checkpoint: those days are another house.
+        days = self._history_days(days) if hasattr(self, "_history_days") else days
+        if days <= 0:
+            return None
         end = datetime.now(UTC).replace(second=0, microsecond=0)
         start = end - timedelta(days=days)
         try:

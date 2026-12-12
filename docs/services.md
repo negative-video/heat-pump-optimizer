@@ -146,6 +146,41 @@ The response has these keys:
 
 Imported days are used to fit the twin to your house. The twin's 30-day figures and its grade use only the days the integration recorded itself.
 
+### `heatpump_optimizer.add_checkpoint` / `remove_checkpoint`
+
+Records that the house or its equipment changed, so the model relearns from that day and the panel compares before with after. See [When the house changes](../README.md#when-the-house-changes-checkpoints) for what is relearned and how the change is measured.
+
+```yaml
+service: heatpump_optimizer.add_checkpoint
+data:
+  kind: equipment
+  label: New heat pump
+  date: "2026-12-03"
+  work_days: 1
+  note: 3 ton variable speed, 10 kW strips.
+```
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `kind` | yes | `envelope`, `equipment` or `both` |
+| `label` | no | Short name shown on the panel. Defaults to a name for the kind. |
+| `date` | no | Day the work began, `YYYY-MM-DD`. Defaults to today. |
+| `work_days` | no | Days the job took, 0 to 30. They count for neither house. |
+| `note` | no | Free text, kept with the checkpoint. |
+
+The call fails, and changes nothing, when the date is in the future, is on or before the day an earlier checkpoint took effect, or `work_days` is out of range.
+
+The response:
+
+| Key | Meaning |
+|-----|---------|
+| `checkpoint` | `id`, `date`, `era_start` (the first day of the changed house), `kind`, `label`, `work_days`, `note` |
+| `combined_with_previous` | True when the checkpoint is less than 30 days after the last one. The two are then measured together. |
+
+`remove_checkpoint` takes no fields. It removes the latest checkpoint and restores the thermal model, the backup heat threshold and, for an equipment checkpoint, the power fit and duct detector, as they were just before it. The twin gets its old model back with the days since added. Forecast scores are not restored. The response has `removed` (the checkpoint, or null when there was none) and `restored` (false when the stored model had already been let go, which happens to every checkpoint but the latest).
+
+After a checkpoint, `reset_model` and `rebootstrap` also replay history only from the checkpoint on.
+
 ## Events
 
 The integration fires these events:

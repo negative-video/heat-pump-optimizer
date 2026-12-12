@@ -21,6 +21,7 @@ from .dashboard_archive import DashboardArchive
 from .engine.indoor_signal import IndoorSignal
 from .learning.ab_trial import ABTrial
 from .learning.aux_heat_learner import AuxHeatLearner
+from .learning.checkpoints import CheckpointLog
 from .learning.energy_baseline import EnergyBaseline
 from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
@@ -34,6 +35,9 @@ if TYPE_CHECKING:
     pass
 
 _LOGGER = logging.getLogger(__name__)
+
+# Under an hour of history is not worth a replay.
+MIN_REPLAY_DAYS = 1.0 / 24.0
 
 
 class PersistenceMixin:
@@ -96,6 +100,7 @@ class PersistenceMixin:
             "_history_bootstrap_completed": self._history_bootstrap_completed,
             "_bootstrap_retry_count": self._bootstrap_retry_count,
             "indoor_signal": self.indoor_signal.to_dict(),
+            "checkpoints": self.checkpoints.to_dict(),
         }
         await self._store.async_save(data)
 
@@ -124,6 +129,11 @@ class PersistenceMixin:
                 self._STATE_SCHEMA_VERSION,
             )
             # Add migration logic here when _STATE_SCHEMA_VERSION is bumped
+        if "checkpoints" in stored:
+            try:
+                self.checkpoints = CheckpointLog.from_dict(stored["checkpoints"])
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning("Failed to restore checkpoints", exc_info=True)
         if stored.get("forced_occupancy_mode") is not None:
             try:
                 self.occupancy.force_mode(OccupancyMode(stored["forced_occupancy_mode"]))
@@ -302,6 +312,15 @@ class PersistenceMixin:
         # never mix.
         thermostat_sensors = set(getattr(self.sensor_hub, "_thermostat_temp_entities", None) or ())
 
+        # Never reach back past a checkpoint: those days are another house.
+        replay_days = self._history_days(DEFAULT_HISTORY_BOOTSTRAP_DAYS)
+        if replay_days < MIN_REPLAY_DAYS:
+            _LOGGER.info("History bootstrap: nothing to replay since the checkpoint; learning live")
+            self._history_bootstrap_result = "ok"
+            self._history_bootstrap_completed = True
+            await self._persist_state()
+            return
+
         result = await async_bootstrap_from_history(
             hass=self.hass,
             climate_entity_id=self.climate_entity_id,
@@ -310,7 +329,7 @@ class PersistenceMixin:
             wind_speed_entity=getattr(self.sensor_hub, "_wind_speed_entity", None),
             humidity_entities=self.sensor_hub._outdoor_humidity_entities,
             profiler=self.profiler,
-            max_days=DEFAULT_HISTORY_BOOTSTRAP_DAYS,
+            max_days=replay_days,
             indoor_temp_entities=list(self.sensor_hub._indoor_temp_entities),
             attic_temp_entity=getattr(self.sensor_hub, "_attic_temp_entity", None),
             thermostat_temp_entities=thermostat_sensors,

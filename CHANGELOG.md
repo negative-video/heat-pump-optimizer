@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.0
+
+### Added
+
+- **Checkpoints: tell the integration the house changed.** After new windows, insulation, air sealing or a new heat pump, the `heatpump_optimizer.add_checkpoint` action marks the date. Learning restarts from that day, and the house before the work is kept as a model. Each day since is then run through that old model with the real weather and settings, so the Home and House tabs can say "Since new windows: heating 25% less" with the cost and CO₂ beside it, and the House tab lists what changed: how long the house holds its heat, drift on a cold night, heating and cooling rate, and after an equipment change the draw. No figure is shown until 14 days are in and the change is larger than the model's own error; a meter-only cross-check rides with it. Make the checkpoint within a week of the work; later than that, only the meter cross-check is shown. `remove_checkpoint` undoes the latest one. See the README.
+- **The plan, beside your settings.** While the integration is not in control, the Today chart has a **Your settings | The plan** switch that shows the setpoints the scheduler would choose and what they would do, with what it weighed in a drawer.
+
+### Changed
+
+- **The dashboard says less and shows more of the house.** Each tab leads with facts about the house. Facts about the model (bias, forecast error, sample counts, audit tables) are one click down in that tab's **How we know** drawer. A modeled figure carries one line saying how well it is checked. Cards with nothing to report are left out, a figure appears in one place, and finished setup steps collapse to a line.
+- **Savings on Home are two figures:** against holding one temperature, and saved by control.
+
+### Fixed
+
+- **No more 30-hour days on the heating hours chart.** Backup heat runs alongside the compressor, so its hours were counted twice.
+- **The Today chart draws how much of each coming hour the system is expected to run**, not only whether it is on at the top of the hour.
+
 ## 0.11.2
 
 ### Fixed

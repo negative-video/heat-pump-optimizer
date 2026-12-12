@@ -72,6 +72,16 @@ class DataBuilderMixin:
             for entry in schedule.entries
         ]
 
+    def _build_own_schedule_detail(self) -> list[dict] | None:
+        """The thermostat's own expected setpoints, when the forecast follows them."""
+        entries = getattr(self, "_own_schedule_entries", None)
+        if getattr(self, "_forecast_basis", "plan") != "thermostat" or not entries:
+            return None
+        return [
+            {"start": e.start_time.isoformat(), "end": e.end_time.isoformat(), "target_temp": e.target_temp, "mode": e.mode}
+            for e in entries
+        ]
+
     def _build_forecast_detail(self, schedule) -> list[dict] | None:
         """Build forecast simulation points for the schedule sensor's attributes."""
         if not schedule or not schedule.simulation:
@@ -89,8 +99,11 @@ class DataBuilderMixin:
                     )
 
         # Subsample to one point per hour (optimizer uses 5-min
-        # steps producing ~288 points).
+        # steps producing ~288 points). ``run_min`` is the running time from
+        # each point to the next, so the panel can draw how much of the hour
+        # runs, not only whether the system is on at the top of it.
         result = []
+        starts: list[float] = []
         seen_hours: set[int] = set()
         for pt in schedule.simulation:
             hour_key = int(pt.time.timestamp()) // 3600
@@ -108,6 +121,10 @@ class DataBuilderMixin:
                 entry["comfort_min"] = bounds[0]
                 entry["comfort_max"] = bounds[1]
             result.append(entry)
+            starts.append(float(pt.cumulative_runtime_minutes))
+        starts.append(float(schedule.simulation[-1].cumulative_runtime_minutes))
+        for i, entry in enumerate(result):
+            entry["run_min"] = round(max(0.0, starts[i + 1] - starts[i]))
         return result
 
     def _build_weather_forecast(self) -> list[dict] | None:
@@ -195,6 +212,7 @@ class DataBuilderMixin:
             # Which candidate the planner shipped ("flat" on a normal day) and
             # whether it handed the thermostat a heat floor / cool ceiling pair.
             "plan_label": schedule.plan_label if schedule else None,
+            "planner": getattr(schedule, "planner", None) if schedule else None,
             "dual_setpoint": schedule.dual_setpoint if schedule else False,
             "last_optimization": (
                 self.strategic.last_optimization_time.isoformat() if self.strategic.last_optimization_time else None
@@ -253,6 +271,7 @@ class DataBuilderMixin:
             ),
             "forecast_deviation": self._compute_forecast_deviation(),
             "schedule_detail": self._build_schedule_detail(schedule),
+            "own_schedule_detail": self._build_own_schedule_detail(),
             "forecast_detail": self._build_forecast_detail(schedule),
             "forecast_basis": getattr(self, "_forecast_basis", "plan"),
             # SensorHub diagnostics

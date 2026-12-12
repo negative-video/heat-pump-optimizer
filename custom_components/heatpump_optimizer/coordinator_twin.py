@@ -147,6 +147,8 @@ class TwinMixin:
         base_model = self._get_active_model()
         self.twin_ledger.close_day(day, base_model=base_model, next_top=next_top, **self._twin_close_kwargs())
         self._twin_summary_cache = None
+        if hasattr(self, "_checkpoint_day_rolled"):
+            self._checkpoint_day_rolled(now.astimezone(self.twin_ledger.tz).date().isoformat())
         # The day just closed may have given the fit enough days to simulate
         # the stored days it could not before. Run them now, not at the next
         # restart.
@@ -177,6 +179,8 @@ class TwinMixin:
         follows the thermostat, so that is what the forecast should follow.
         None when there is nothing to simulate from.
         """
+        # The setpoints this forecast follows, kept for the panel's "Your settings" view.
+        self._own_schedule_entries = None
         indoor = getattr(thermo_state, "indoor_temp", None)
         if indoor is None or not forecast or end <= now:
             return None
@@ -189,6 +193,7 @@ class TwinMixin:
         entries = expected_entries(self.twin_ledger.inputs.values(), now, end, self.twin_ledger.tz, current)
         if not entries:
             return None
+        self._own_schedule_entries = entries
         action = getattr(thermo_state, "hvac_action", None)
         running = {"heating": "heat", "cooling": "cool"}.get(action)
         offset = getattr(self, "_thermostat_offset_at", None)
@@ -310,12 +315,14 @@ class TwinMixin:
             return
         self._twin_set_location()
         snapshot = self.twin_ledger.to_dict()
+        live_ledger = self.twin_ledger
         tz = self.twin_ledger.tz
         base_model = self._get_active_model()
         kwargs = self._twin_close_kwargs()
 
         def _run() -> TwinLedger:
             tmp = TwinLedger.from_dict({"fit": snapshot.get("fit")}, tz)
+            tmp.adopt_era(live_ledger)
             finished = replay_twin_history(tmp, series)
             tmp.fit.add_days([d for d, _ in finished])
             for day, next_top in finished:
@@ -414,12 +421,21 @@ class TwinMixin:
         """Adopt a ledger built in an executor job, keeping what the live one
         gained meanwhile (a day closed while the job ran)."""
         live = self.twin_ledger
+        # The working copy may have been built without the checkpoint state.
+        if tmp.era_checkpoint != live.era_checkpoint:
+            # A checkpoint was made or removed while the job ran: its fit and
+            # its runs for the days since belong to the other house.
+            tmp.fit = live.fit
+            since = live.era_checkpoint or tmp.era_checkpoint or ""
+            for d in [d for d in tmp.records if d >= since and d in live.records]:
+                tmp.records[d] = live.records[d]
+        tmp.adopt_era(live)
         for d, rec in live.records.items():
             tmp.records.setdefault(d, rec)
         for d, inp in live.inputs.items():
             tmp.inputs.setdefault(d, inp)
         for d in sorted(live.fit.dates):
-            if d not in tmp.fit.dates and d in live.inputs:
+            if d not in tmp.fit.dates and d in live.inputs and tmp.in_era(d):
                 tmp.fit.add_day(live.inputs[d])
         if not take_open or tmp._open is None:
             tmp._open = live._open

@@ -185,12 +185,13 @@ def fit_runtime_to_weather(
 
     ``y = intercept + slope * x`` with ``x = max(0, balance - mean_outdoor)``
     (``max(0, mean_outdoor - balance)`` when ``cooling``), the balance chosen
-    by grid search over ``balance_range``. By default ``y`` is heating plus
-    aux hours. ``driver(day, b)`` replaces the degree formula (the twin's
+    by grid search over ``balance_range``. By default ``y`` is heating hours.
+    Backup heat runs alongside the compressor, so its hours are already inside
+    them; adding the two put 30-hour days on the chart. ``driver(day, b)`` replaces the degree formula (the twin's
     indoor-aware year-over-year fit). Returns None until there are enough
     days, and enough of them active, for the slope to mean anything.
     """
-    get = value or (lambda d: d["heat"] + d["aux"])
+    get = value or (lambda d: d["heat"])
     points = [(d, get(d)) for d in days if d.get("out") is not None]
     if len(points) < min_days or sum(1 for _, y in points if y > active_threshold) < min_active_days:
         return None
@@ -249,6 +250,16 @@ class DashboardArchive:
         self._last_heat_setpoint: float | None = None
         self._open_recovery: dict[str, Any] | None = None
         self._recoveries: list[dict[str, Any]] = []
+        # First day of the house as it is now (a checkpoint): the trend line
+        # is fitted from this day on. Earlier days stay on the chart.
+        self.era_start: str | None = None
+
+    def start_era(self, start: str | None, drop_scores: bool = True) -> None:
+        """Fit the weather trend from ``start`` on. Forecast scores earned by the old model are dropped."""
+        self.era_start = start
+        if start is not None and drop_scores:
+            self._samples = []
+            self._pending = []
 
     # ── Forecast scoring ─────────────────────────────────────────────
 
@@ -606,7 +617,10 @@ class DashboardArchive:
             "hours": self._hours[-24 * 35 :],
             "days": days,
             "today": today,
-            "fit": fit_runtime_to_weather(days),
+            "fit": fit_runtime_to_weather(
+                [d for d in days if self.era_start is None or d["d"] >= self.era_start]
+            ),
+            "era_start": self.era_start,
             "aux_day_hours": AUX_DAY_HOURS,
             "recoveries": self._recoveries[-40:],
             "open_recovery": self._open_recovery,
@@ -623,6 +637,7 @@ class DashboardArchive:
             "last_heat_setpoint": self._last_heat_setpoint,
             "open_recovery": self._open_recovery,
             "recoveries": self._recoveries,
+            "era_start": self.era_start,
         }
 
     @classmethod
@@ -642,4 +657,5 @@ class DashboardArchive:
         open_ = data.get("open_recovery")
         archive._open_recovery = open_ if isinstance(open_, dict) and "start" in open_ else None
         archive._recoveries = [r for r in data.get("recoveries") or [] if isinstance(r, dict)][-MAX_RECOVERIES:]
+        archive.era_start = data.get("era_start") or None
         return archive

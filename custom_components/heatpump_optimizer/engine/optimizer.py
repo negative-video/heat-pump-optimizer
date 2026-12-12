@@ -295,6 +295,7 @@ class ScheduleOptimizer:
             plan_label=chosen.label,
             baseline_kwh=flat.energy_kwh,
             optimized_kwh=chosen.energy_kwh,
+            planner=result.summary(),
         )
 
     @staticmethod

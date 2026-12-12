@@ -191,6 +191,7 @@ from .learning.performance_profiler import PerformanceProfiler
 from .learning.solar_adjuster import SolarAdjuster
 from .learning.strip_signal import DuctStripDetector
 from .learning.thermal_profile import derive_thermal_profile, thermal_mass_for
+from .coordinator_checkpoint import CheckpointMixin
 from .learning.twin_ledger import TwinLedger
 from .savings_tracker import SavingsTracker
 
@@ -221,6 +222,7 @@ class HeatPumpOptimizerCoordinator(
     DashboardMixin,
     TwinMixin,
     PowerFitMixin,
+    CheckpointMixin,
     DataUpdateCoordinator,
 ):
     """Coordinator that manages the full optimization lifecycle."""
@@ -614,6 +616,7 @@ class HeatPumpOptimizerCoordinator(
         # Storage
         self._store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._init_power_fit()
+        self._init_checkpoints()
         self._unsub_state_listener = None
         self._unsub_occupancy_listener = None
 

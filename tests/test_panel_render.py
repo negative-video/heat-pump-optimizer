@@ -67,14 +67,10 @@ def test_key_text_on_each_tab(report):
         "Turn off control",
         "Today so far",
         "$1.35",
-        "What the optimizer saved",
         "$5.47",
-        "Compared with holding 68°",
-        "1° warmer costs",
-        "1° cooler saves",
+        "Against holding 68°",
+        "How we know",
         "Learning",
-        "First hours",
-        "A new season",
     ):
         assert text in home, text
     assert "Last 24 hours and next 24" in run["today"]["text"]
@@ -88,9 +84,9 @@ def test_key_text_on_each_tab(report):
         "Model coverage",
     ):
         assert text in run["house"]["text"], text
-    for text in ("Meter check", "The meter agrees with the twin.", "Morning warm-ups", "Running hours by month"):
+    for text in ("Meter check", "Morning warm-ups", "How we know", "Running hours by month"):
         assert text in run["energy"]["text"], text
-    for text in ("Actual against the twin, daily", "Cost of a degree", "Backup heat", "Twin accuracy"):
+    for text in ("Actual against the twin, daily", "Cost of a degree", "How we know"):
         assert text in run["savings"]["text"], text
 
 
@@ -107,22 +103,35 @@ def test_celsius_install_shows_one_unit(report):
         assert "°F" not in info["text"], tab
     assert "Indoor °C" in run["today"]["text"]
     assert re.search(r"5,47\s€", run["home"]["text"])  # the locale's decimal comma and currency
-    assert "Compared with holding 20,0°" in run["home"]["text"]
+    assert "Against holding 20,0°" in run["home"]["text"]
 
 
 def test_a_new_install_says_what_is_missing(report):
     home = report["fresh-1280"]["tabs"]["home"]["text"]
     for text in (
         "Watching",
-        "never changes your thermostat",
+        "The thermostat is not changed.",
         "Turn on control",
-        "Add an electricity rate",
+        "add an electricity rate",
         "about 1 day to go",
         "about 21 days to go",
     ):
         assert text in home, text
     assert "Cost" not in home.split("Savings")[0]  # no cost tile without a rate
-    assert "Not enough to compare yet." in report["fresh-1280"]["tabs"]["energy"]["text"]
+    assert home.count("The twin needs about 14 more days of data.") == 1  # said once
+    assert "Meter check" in report["fresh-1280"]["tabs"]["energy"]["text"]  # in the drawer until it has a result
+    assert "Since " not in home  # no checkpoint, no card
+
+
+def test_a_checkpoint_shows_the_change_and_holds_back_early(report):
+    run = report["checkpoint-1280"]["tabs"]
+    for text in ("Since new windows", "25% less", "How we know"):
+        assert text in run["home"]["text"], text
+    for text in ("Since new windows", "Before", "Now"):
+        assert text in run["house"]["text"], text
+    early = report["checkpoint-early-390"]["tabs"]["home"]["text"]
+    assert "Since new windows" in early and "more days needed" in early
+    assert "% less" not in early.split("Since new windows")[1].split("How we know")[0]
 
 
 def test_keyboard_touch_and_control(report):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import date
 
 import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
@@ -11,6 +12,8 @@ from homeassistant.exceptions import HomeAssistantError
 from .adapters.occupancy import OccupancyMode
 from .const import DOMAIN
 from .coordinator import HeatPumpOptimizerCoordinator
+from .learning.checkpoints import KINDS as CHECKPOINT_KINDS
+from .learning.checkpoints import CheckpointError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,6 +31,8 @@ SERVICE_START_AB_TRIAL = "start_ab_trial"
 SERVICE_STOP_AB_TRIAL = "stop_ab_trial"
 SERVICE_AB_TRIAL_RESULT = "ab_trial_result"
 SERVICE_IMPORT_THERMOSTAT_HISTORY = "import_thermostat_history"
+SERVICE_ADD_CHECKPOINT = "add_checkpoint"
+SERVICE_REMOVE_CHECKPOINT = "remove_checkpoint"
 
 
 async def async_setup_services(hass: HomeAssistant) -> None:
@@ -108,6 +113,30 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             return await coordinator.async_import_thermostat_history(path)
         except (OSError, UnicodeDecodeError) as err:
             raise HomeAssistantError(f"Could not read {path}: {err}") from err
+
+    async def handle_add_checkpoint(call: ServiceCall) -> dict:
+        coordinator = await _get_coordinator()
+        if not coordinator:
+            return {}
+        day = call.data.get("date")
+        _LOGGER.info("Service call: add checkpoint (%s)", call.data["kind"])
+        try:
+            return await coordinator.async_add_checkpoint(
+                call.data["kind"],
+                label=call.data.get("label", ""),
+                day=day.isoformat() if hasattr(day, "isoformat") else day,
+                work_days=call.data.get("work_days", 0),
+                note=call.data.get("note", ""),
+            )
+        except CheckpointError as err:
+            raise HomeAssistantError(f"Checkpoint not recorded: {err}") from err
+
+    async def handle_remove_checkpoint(call: ServiceCall) -> dict:
+        coordinator = await _get_coordinator()
+        if not coordinator:
+            return {}
+        _LOGGER.info("Service call: remove the latest checkpoint")
+        return await coordinator.async_remove_checkpoint()
 
     async def handle_set_constraint(call: ServiceCall) -> None:
         coordinator = await _get_coordinator()
@@ -217,6 +246,27 @@ async def async_setup_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN,
+        SERVICE_ADD_CHECKPOINT,
+        handle_add_checkpoint,
+        schema=vol.Schema(
+            {
+                vol.Required("kind"): vol.In(list(CHECKPOINT_KINDS)),
+                vol.Optional("label", default=""): str,
+                vol.Optional("date"): vol.Any(str, date),
+                vol.Optional("work_days", default=0): vol.Coerce(int),
+                vol.Optional("note", default=""): str,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REMOVE_CHECKPOINT,
+        handle_remove_checkpoint,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
         SERVICE_SET_CONSTRAINT,
         handle_set_constraint,
         schema=vol.Schema(
@@ -272,3 +322,5 @@ async def async_unload_services(hass: HomeAssistant) -> None:
     hass.services.async_remove(DOMAIN, SERVICE_STOP_AB_TRIAL)
     hass.services.async_remove(DOMAIN, SERVICE_AB_TRIAL_RESULT)
     hass.services.async_remove(DOMAIN, SERVICE_IMPORT_THERMOSTAT_HISTORY)
+    hass.services.async_remove(DOMAIN, SERVICE_ADD_CHECKPOINT)
+    hass.services.async_remove(DOMAIN, SERVICE_REMOVE_CHECKPOINT)

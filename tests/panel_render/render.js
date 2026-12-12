@@ -29,6 +29,9 @@ const RUNS = [
   { name: "phone-390", scenario: "mature", width: 390 },
   { name: "celsius-1280", scenario: "mature", width: 1280, celsius: true },
   { name: "fresh-1280", scenario: "fresh", width: 1280 },
+  // The house changed: the before-and-after cards, with a result and before one.
+  { name: "checkpoint-1280", scenario: "checkpoint", width: 1280 },
+  { name: "checkpoint-early-390", scenario: "checkpoint-early", width: 390 },
   // about:blank denies localStorage, which the panel must survive.
   { name: "fresh-phone-390", scenario: "fresh", width: 390, dark: true, celsius: true, noStorage: true },
 ];

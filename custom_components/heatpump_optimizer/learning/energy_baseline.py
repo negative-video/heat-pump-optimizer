@@ -252,6 +252,10 @@ class EnergyBaseline:
 
     def __init__(self) -> None:
         self._days: list[DayEnergyRecord] = []
+        # First day of the house as it is now (a checkpoint). Earlier days are
+        # kept, for the before-and-after comparison, but the slopes describe
+        # today's house and are fitted from this day on.
+        self.era_start: str | None = None
 
         # Current (incomplete) day accumulator
         self._current_date: str | None = None
@@ -443,7 +447,16 @@ class EnergyBaseline:
 
     def population(self, label: str) -> list[DayEnergyRecord]:
         """Usable completed days belonging to one population."""
-        return [d for d in self._days if d.usable and d.label == label]
+        return [
+            d
+            for d in self._days
+            if d.usable and d.label == label and (self.era_start is None or d.date >= self.era_start)
+        ]
+
+    def set_era(self, start: str | None) -> None:
+        """Fit the slopes from ``start`` on; None reads every day again."""
+        self.era_start = start
+        self._cached_fit = None
 
     def fit(self) -> BaselineFit:
         """Learned baseline slopes, preferring measured days over the seed."""
@@ -599,6 +612,7 @@ class EnergyBaseline:
         return {
             "days": [d.to_dict() for d in self._days],
             "seed": self._seed.to_dict() if self._seed is not None else None,
+            "era_start": self.era_start,
             "current": {
                 "date": self._current_date,
                 "kwh": self._day_kwh,
@@ -624,6 +638,7 @@ class EnergyBaseline:
                 baseline._seed = BaselineFit.from_dict(seed)
             except (KeyError, TypeError, ValueError):
                 baseline._seed = None
+        baseline.era_start = data.get("era_start") or None
         current = data.get("current") or {}
         baseline._current_date = current.get("date")
         baseline._day_kwh = float(current.get("kwh", 0.0))

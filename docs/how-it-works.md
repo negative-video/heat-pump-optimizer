@@ -161,6 +161,46 @@ The meter check compares the twin's figure for question 1 with metered energy.
 
 The meter check needs both kinds of days, so it has a result only after a period with control off and then a period with control on.
 
+## Checkpoints
+
+A checkpoint marks a day the house or its equipment changed. The days before it are one era, the days after it another. Code: `learning/checkpoints.py` (the record and the arithmetic) and `coordinator_checkpoint.py` (applying one).
+
+### Why a reset is not enough
+
+Most of what is learned falls into two kinds:
+
+- **Undated sums.** The profiler's bins and the twin's fit are running totals. A day cannot be taken back out of them, so they cannot be split at a date. A checkpoint keeps the old ones whole and starts new ones.
+- **Dated records.** Twin day records, hourly power readings, energy days and runtime days each carry their date. A checkpoint deletes none of them. Each store is told the first day of the current era and reads from there.
+
+Three paths would otherwise put the old house back into the new model, and each is closed:
+
+| Path | What a checkpoint does |
+|------|------------------------|
+| History replay after a reset or a reload (10 days of recorder history) | Replays reach back no further than the era's first day. A checkpoint made today replays nothing. |
+| Re-pricing stored days on every start | After an equipment change, days before the checkpoint keep their watts. |
+| A Beestat import of older days | Imported days from before the checkpoint are simulated on the old model and stay out of the new fit and today's statistics. |
+
+### The comparison
+
+The twin keeps the old fit as the prior model, with how it scored against the meter over its last 30 days (its gain and its daily error) and the range of daily mean outdoor temperatures it was seen at, for heating and cooling days apart.
+
+For each day of the new era, the prior model is run with the day's real setpoints, weather and sun. That run is stored on the day as the `before` arm. The change is then:
+
+```
+before = sum of the prior model's energy on those days / prior gain
+saved  = before - metered or runtime energy actually used
+```
+
+Dividing by the prior gain corrects for how far the old model ran from the meter while it was current. After an equipment change the prior model's runtime is priced at the old equipment's watts.
+
+The margin is the old model's daily error times `sqrt(1/n + 1/m)`, where `n` is the days compared and `m` the days the gain came from, and never less than 5%. A change inside the margin, or fewer than 14 days, is reported as not settled, and the panel shows no number. Days whose mean outdoor temperature falls more than 3°F outside what the old house was seen at are counted and left out.
+
+The cross-check fits energy per degree-day through the origin on each side, over days whose degree-days both sides cover, with at least 7 days each. A difference under 10% is called scatter.
+
+### Taking one back
+
+The latest checkpoint stores the profiler, the backup heat learner, the duct detector, the power fit and the twin's earlier era state. Removing it puts those back. The twin's old fit returns and the days since are added to it. When a second checkpoint is added, the first lets its stored learners go, so only the latest can be taken back.
+
 ## Data flow
 
 ```

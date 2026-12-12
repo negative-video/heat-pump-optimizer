@@ -47,6 +47,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 from .data_types import ForecastPoint, ScheduleEntry, SimulationPoint
 
@@ -130,6 +131,61 @@ class PlanResult:
     gate_open: bool
     gate_reason: str
     candidates_evaluated: int = 1
+    # Every candidate priced, flat first. Just the flat one when the gate is shut.
+    candidates: list[PlanCandidate] = field(default_factory=list)
+
+    def summary(self, limit: int = 12) -> dict[str, Any]:
+        """What the planner weighed and what its choice would do, for the panel.
+
+        The chosen plan's own trajectory is kept here because the forecast the
+        panel draws follows the thermostat's schedule whenever the optimizer
+        is not the one in control.
+        """
+
+        def row(c: PlanCandidate) -> dict[str, Any]:
+            return {
+                "label": c.label,
+                "kwh": round(c.energy_kwh, 2),
+                "runtime_min": round(c.runtime_minutes),
+                "aux_min": round(c.aux_minutes),
+                "excursion": round(c.excursion_degree_minutes),
+                "chosen": c is self.chosen,
+            }
+
+        ranked = sorted(self.candidates or [self.flat], key=lambda c: c.rank_key)
+        hours: list[dict[str, Any]] = []
+        last_key = None
+        for pt in self.chosen.simulation:
+            key = int(pt.time.timestamp()) // 3600
+            if key != last_key:
+                hours.append(
+                    {
+                        "time": pt.time.isoformat(),
+                        "indoor": round(pt.indoor_temp, 1),
+                        "_run": pt.cumulative_runtime_minutes,
+                        "_aux": pt.cumulative_aux_minutes,
+                    }
+                )
+                last_key = key
+        end = self.chosen.simulation[-1] if self.chosen.simulation else None
+        for i, h in enumerate(hours):
+            nxt = hours[i + 1] if i + 1 < len(hours) else None
+            run_to = nxt["_run"] if nxt else end.cumulative_runtime_minutes
+            aux_to = nxt["_aux"] if nxt else end.cumulative_aux_minutes
+            h["run_min"] = round(max(0.0, run_to - h["_run"]))
+            h["aux_min"] = round(max(0.0, aux_to - h["_aux"]))
+        for h in hours:
+            del h["_run"], h["_aux"]
+        return {
+            "gate_open": self.gate_open,
+            "gate_reason": self.gate_reason,
+            "chosen": self.chosen.label,
+            "flat_kwh": round(self.flat.energy_kwh, 2),
+            "chosen_kwh": round(self.chosen.energy_kwh, 2),
+            "candidates": [row(c) for c in ranked[:limit]],
+            "candidates_evaluated": self.candidates_evaluated,
+            "hours": hours[:24],
+        }
 
 
 class SchedulePlanner:
@@ -205,6 +261,7 @@ class SchedulePlanner:
                 flat=flat,
                 gate_open=False,
                 gate_reason=gate_reason,
+                candidates=[flat],
             )
 
         candidates = [flat]
@@ -254,6 +311,7 @@ class SchedulePlanner:
             gate_open=True,
             gate_reason=gate_reason,
             candidates_evaluated=len(candidates),
+            candidates=candidates,
         )
 
     # ── Schedule construction ──────────────────────────────────────
