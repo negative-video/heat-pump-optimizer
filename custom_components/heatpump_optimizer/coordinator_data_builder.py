@@ -78,7 +78,12 @@ class DataBuilderMixin:
         if getattr(self, "_forecast_basis", "plan") != "thermostat" or not entries:
             return None
         return [
-            {"start": e.start_time.isoformat(), "end": e.end_time.isoformat(), "target_temp": e.target_temp, "mode": e.mode}
+            {
+                "start": e.start_time.isoformat(),
+                "end": e.end_time.isoformat(),
+                "target_temp": e.target_temp,
+                "mode": e.mode,
+            }
             for e in entries
         ]
 

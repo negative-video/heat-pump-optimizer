@@ -826,7 +826,8 @@ class TestCoordinatorCheckpoint:
         assert c.duct_strip_detector._band_runs == {30: 9}
         assert c.power_hours.era_start is None
         assert c.energy_baseline.era_start is None and c.dashboard_archive.era_start is None
-        assert len(c.dashboard_archive._samples) == 1  # scores earned since are kept
+        # Scores from before the checkpoint come back, ahead of those earned since.
+        assert [s[0] for s in c.dashboard_archive._samples] == [1, 9]
         assert c.twin_ledger.era_start is None
         c._reprice_stored_days.assert_called_once()
         assert c.checkpoint_payload() is None
@@ -1031,3 +1032,48 @@ class TestReviewFixes:
         assert c._bootstrap_retry_unsub is None
         assert c.strip_estimates == {"2026-11-01": 1.0, "2026-12-08": 2.0, "2026-12-10": 3.0}
         assert [d["d"] for d in c.power_review] == ["2026-11-01", "2026-12-08"]
+
+
+# ── Found by a checkpoint on the live house ──────────────────────────
+
+
+class TestLiveRunFixes:
+    def test_an_idle_mild_day_counts_toward_the_season_the_old_house_needed(self):
+        from custom_components.heatpump_optimizer.learning.twin_ledger import _era_season
+
+        idle = {"actual": {"heat_h": 0.0, "aux_h": 0.0, "cool_h": 0.0, "out": 62.0}}
+        assert _era_season(idle, {"heat_h": 1.3, "aux_h": 0.0, "cool_h": 0.0}) == "heat"
+        assert _era_season(idle, {"heat_h": 0.0, "aux_h": 0.0, "cool_h": 2.0}) == "cool"
+        assert _era_season(idle, {"heat_h": 0.0, "aux_h": 0.0, "cool_h": 0.0}) == "cool"  # 62 F, nothing needed
+        ran = {"actual": {"heat_h": 0.0, "aux_h": 0.0, "cool_h": 3.0, "out": 80.0}}
+        assert _era_season(ran, {"heat_h": 1.0, "aux_h": 0.0, "cool_h": 0.0}) == "cool"
+
+    def test_undo_puts_back_the_runs_days_had_before(self, old_house):
+        led, days, _ = _ledger(old_house)
+        back = days[-6].date
+        kept = copy.deepcopy({d: r for d, r in led.records.items() if d >= back})
+        before = led.accuracy()
+        led.start_era(back, back, freeze_watts=False)
+        assert all(not led.records[d]["arms"] for d in kept if d in led.inputs)
+        led.undo_era({"records": kept})
+        assert {d: led.records[d]["arms"] for d in kept} == {d: r["arms"] for d, r in kept.items()}
+        assert led.accuracy() == before
+
+    def test_the_houses_figures_wait_until_the_model_has_relearned(self, clock):
+        c = _Coordinator()
+        c.profiler.confidence = lambda: 0.64
+        _run(c.async_add_checkpoint(KIND_ENVELOPE, "New windows", "2026-12-04"))
+        c.profiler.confidence = lambda: 0.47  # a week of relearning on the same house
+        out = c.checkpoint_payload()
+        assert out["facts"] == []
+        assert out["relearning"]["facts_ready"] is False and out["relearning"]["facts_days_needed"] == 7
+
+    def test_the_houses_figures_show_once_it_has(self, clock):
+        c = _Coordinator()
+        c.profiler.confidence = lambda: 0.64
+        _run(c.async_add_checkpoint(KIND_ENVELOPE, "New windows", "2026-11-20"))
+        c.profiler.confidence = lambda: 0.60
+        out = c.checkpoint_payload()
+        assert out["relearning"]["facts_ready"] is True
+        assert {r["key"] for r in out["facts"]} >= {"time_constant"}
+        assert not {r["key"] for r in out["facts"]} & {"kwh_per_hdd", "kwh_per_cdd"}  # no meter days yet

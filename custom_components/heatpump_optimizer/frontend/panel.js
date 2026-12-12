@@ -914,7 +914,14 @@ function checkpointCard(d) {
   const R = cp.relearning || {};
   const facts = factsTable(cp);
   const relearn = [];
-  if (num(R.model_pct) != null && R.model_pct < 0.5) relearn.push(`the response model is ${fmt(R.model_pct * 100, 0)}% covered`);
+  // The house's own figures wait until the new model has caught up with the old one.
+  if (R.facts_ready === false)
+    relearn.push(
+      R.facts_days_needed
+        ? `the house's figures need ${plural(R.facts_days_needed, "more day", "more days")}`
+        : `the house's figures need more varied weather (${fmt((R.model_pct || 0) * 100, 0)}% covered)`,
+    );
+  else if (num(R.model_pct) != null && R.model_pct < 0.5) relearn.push(`the response model is ${fmt(R.model_pct * 100, 0)}% covered`);
   if (R.twin_days_needed) relearn.push(`the savings twin needs ${plural(R.twin_days_needed, "more day", "more days")}`);
   const combined = cp.combined_with_previous ? " Two changes less than a month apart are measured together." : "";
   return card(
@@ -1736,14 +1743,20 @@ function powerChart(d, W) {
   const xs = all.map((p) => tA(p.t));
   const xLo = Math.floor((Math.min(...xs) - 1) / step) * step;
   const xHi = Math.ceil((Math.max(...xs) + 1) / step) * step;
-  const yHi = Math.ceil(Math.max(...all.map((p) => p.kw)) + 0.5);
+  // The draw moves by tenths of a kilowatt, so the axis covers the readings
+  // (not zero up) and each point carries its figure.
+  const kws = all.map((p) => p.kw);
+  let yLo = Math.max(0, Math.floor((Math.min(...kws) - 0.2) * 2) / 2);
+  let yHi = Math.ceil((Math.max(...kws) + 0.3) * 2) / 2;
+  if (yHi - yLo < 1) yHi = yLo + 1;
+  const values = (list, sx, sy) => list.map((p) => label(sx(tA(p.t)), sy(p.kw) - 9, fmt(p.kw, 2), { anchor: "middle" })).join("");
   const mk = (list, cls, word) => list.map((p) => ({ x: tA(p.t), y: p.kw, r: 4, cls, title: `${word} near ${temp(p.t, 0)}: ${fmt(p.kw, 2)} kW, from ${fmt(p.hours, 0)} h` }));
   const line = (list, cls, sx, sy) => (list.length > 1 ? `<path d="${path(list.map((p) => [sx(tA(p.t)), sy(p.kw)]))}" class="ln ${cls} thin"/>` : "");
   const facts = [];
   if (num(f.strip_kw) != null) facts.push(`<span>backup heat adds ${fmt(f.strip_kw, 1)} kW</span>`);
   return (
     legend([heat.length && ["k-dot k-heat", "Heating"], cool.length && ["k-dot k-cool", "Cooling"]]) +
-    scatter({ key: "power", W, h: 210, label: "Heat pump power draw against outdoor temperature", x: { lo: xLo, hi: xHi, tick: (v) => `${tickLabel(v)}°` }, y: { lo: 0, hi: yHi, unit: "kW while running" }, points: [...mk(heat, "heat", "Heating"), ...mk(cool, "cool", "Cooling")], under: (sx, sy) => line(heat, "heat", sx, sy) + line(cool, "cool", sx, sy) }) +
+    scatter({ key: "power", W, h: 210, label: "Heat pump power draw against outdoor temperature", x: { lo: xLo, hi: xHi, tick: (v) => `${tickLabel(v)}°` }, y: { lo: yLo, hi: yHi, unit: "kW while running" }, points: [...mk(heat, "heat", "Heating"), ...mk(cool, "cool", "Cooling")], under: (sx, sy) => line(heat, "heat", sx, sy) + line(cool, "cool", sx, sy) + values(heat, sx, sy) + values(cool, sx, sy) }) +
     (facts.length ? `<div class="statline">${facts.join("")}</div>` : "")
   );
 }

@@ -64,7 +64,7 @@ function withCheckpoint(dash, early) {
     id: day(n + 2), date: day(n + 2), era_start: day(n), kind: "envelope", label: "new windows", work_days: 2,
     note: "Triple pane, whole house.", days: n, in_work_window: false, combined_with_previous: false, history: [],
     facts: early
-      ? [{ key: "kwh_per_hdd", before: 1.12, now: 0.86, unit: "kwh_per_dd", changed: true, better: true }]
+      ? []
       : [
           { key: "time_constant", before: 19.0, now: 26.0, unit: "h", changed: true, better: true },
           { key: "drift_cold", before: 1.62, now: 1.18, unit: "deg_per_h", changed: true, better: true },
@@ -74,7 +74,7 @@ function withCheckpoint(dash, early) {
     meter: early
       ? { heat: { days_before: 30, days_after: 5 } }
       : { heat: { days_before: 34, days_after: 16, before: 1.12, after: 0.84, pct: 0.25, settled: true } },
-    relearning: { model_pct: early ? 0.12 : 0.46, twin_days_needed: early ? 23 : 10 },
+    relearning: { model_pct: early ? 0.12 : 0.61, twin_days_needed: early ? 23 : 10, facts_ready: !early, facts_days_needed: early ? 9 : 0 },
     can_undo: true,
   };
   dash.twin.era = {

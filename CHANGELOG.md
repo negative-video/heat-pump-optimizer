@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.12.1
+
+Found by making and removing a checkpoint on the development house.
+
+### Fixed
+
+- **A checkpoint no longer calls an unchanged house better or worse after a week.** The house's own figures (time constant, drift, heating rate) wait until the new model has 14 days and has caught up with the old one's coverage; energy per degree-day waits for 7 metered days.
+- **A mild day with no runtime counts toward the season the old house would have needed.** It used to count as a cooling day, which put a cooling figure on a December checkpoint.
+- **Removing a checkpoint puts back the forecast scores and the twin's runs** for the days since, as they were. Scores were lost and the days were simulated again, which moved the twin's grade.
+
+### Changed
+
+- **The power draw chart covers the readings, not zero up, and each point carries its figure.** A draw that moves by tenths of a kilowatt was a flat line.
+
 ## 0.12.0
 
 ### Added

@@ -18,11 +18,10 @@ band exists for that reason.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import math
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -435,6 +434,22 @@ def is_valid(rec: dict) -> bool:
     return a.get("covered", 0.0) >= VALID_COVERED_MIN and a.get("out_frac", 0.0) >= VALID_OUTDOOR_FRAC
 
 
+def _era_season(rec: dict, before: dict) -> str:
+    """Which season a day counts toward in a before-and-after comparison.
+
+    A day the system never ran has no season of its own: it takes the one the
+    old house would have needed, so a mild December day the old house would
+    have heated on is a heating day, not a cooling one.
+    """
+    a = rec["actual"]
+    if a["heat_h"] + a["aux_h"] + a["cool_h"] == 0:
+        heat = before.get("heat_h", 0.0) + before.get("aux_h", 0.0)
+        cool = before.get("cool_h", 0.0)
+        if heat or cool:
+            return "heat" if heat >= cool else "cool"
+    return "heat" if is_heating_day(rec) else "cool"
+
+
 def is_heating_day(rec: dict) -> bool:
     """Heating day: more heating than cooling runtime (section 5.3). A day
     with no runtime at all counts as heating when it averaged below 60 F."""
@@ -596,7 +611,9 @@ class TwinLedger:
             # Days of the new house the old fit had already taken in.
             "mixed_days": sum(1 for d in self.fit.dates if d >= checkpoint),
             # The thermostat settings the old model's accuracy was measured with.
-            "base": {k: getattr(base_model, k) for k in _BASE_ATTRS if isinstance(getattr(base_model, k, None), (int, float))},
+            "base": {
+                k: getattr(base_model, k) for k in _BASE_ATTRS if isinstance(getattr(base_model, k, None), (int, float))
+            },
         }
         self.prior_fit = self.fit
         self.fit = TwinFit(self.prior_fit.lat, self.prior_fit.lon)
@@ -649,12 +666,21 @@ class TwinLedger:
         self.era_checkpoint = earlier.get("era_checkpoint") or None
         self.watts_frozen_before = earlier.get("watts_frozen_before") or None
         self.fit.add_days(
-            sorted((i for d, i in self.inputs.items() if d >= checkpoint and d not in self.fit.dates), key=lambda i: i.date)
+            sorted(
+                (i for d, i in self.inputs.items() if d >= checkpoint and d not in self.fit.dates), key=lambda i: i.date
+            )
         )
-        for d, rec in self.records.items():
+        kept = earlier.get("records") if isinstance(earlier.get("records"), dict) else {}
+        for d in list(self.records):
+            rec = self.records[d]
             rec.pop(BEFORE_KEY, None)
             rec.pop(OLD_MODEL_KEY, None)
-            if d >= checkpoint and d in self.inputs:
+            if d < checkpoint:
+                continue
+            if d in kept:
+                # The runs this day had before the checkpoint come back as they were.
+                self.records[d] = kept[d]
+            elif d in self.inputs:
                 rec["simulated"] = False
                 rec["arms"] = {}
         self.refresh_before()
@@ -728,10 +754,14 @@ class TwinLedger:
                 a = rec["actual"]
                 if a.get("covered", 0.0) < VALID_COVERED_MIN or a.get("out_frac", 0.0) < VALID_OUTDOOR_FRAC:
                     continue
-                if ("heat" if is_heating_day(rec) else "cool") != key:
+                if _era_season(rec, run) != key:
                     continue
                 seen = ranges.get(key)
-                if seen and a.get("out") is not None and not (seen[0] - ERA_RANGE_MARGIN_F <= a["out"] <= seen[1] + ERA_RANGE_MARGIN_F):
+                if (
+                    seen
+                    and a.get("out") is not None
+                    and not (seen[0] - ERA_RANGE_MARGIN_F <= a["out"] <= seen[1] + ERA_RANGE_MARGIN_F)
+                ):
                     skipped += 1
                     continue
                 before += energy_kwh(run["heat_h"], run["cool_h"], run["aux_h"], prior_watts or _watts_of(rec)) / gc

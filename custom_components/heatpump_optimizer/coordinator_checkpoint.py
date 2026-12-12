@@ -15,6 +15,7 @@ See learning/checkpoints.py for what a checkpoint is. Applying one:
 
 from __future__ import annotations
 
+import copy
 import logging
 from datetime import date, datetime, time
 from typing import Any
@@ -22,7 +23,7 @@ from typing import Any
 from homeassistant.util import dt as dt_util
 
 from .learning.aux_heat_learner import AuxHeatLearner
-from .learning.checkpoints import Checkpoint, CheckpointLog, compare_facts, degree_day_change
+from .learning.checkpoints import CROSS_MIN_DAYS, Checkpoint, CheckpointLog, compare_facts, degree_day_change
 from .learning.energy_baseline import MIN_BASELINE_DAYS, SOURCE_MEASURED
 from .learning.performance_profiler import PerformanceProfiler
 from .learning.power_fit import PowerFit
@@ -31,6 +32,12 @@ from .learning.strip_signal import DuctStripDetector
 _LOGGER = logging.getLogger(__name__)
 
 _CHART_MODES = ("resist", "heat_1", "cool_1")
+# The house's own figures are compared once the new model has this many days
+# and this share of the old model's coverage.
+FACT_MIN_DAYS = 14
+FACT_MIN_SHARE = 0.9
+_METER_FACTS = {"kwh_per_hdd": "heat", "kwh_per_cdd": "cool"}
+_EQUIPMENT_FACTS = ("heat_kw", "cool_kw", "strip_kw", "aux_threshold")
 
 
 class CheckpointMixin:
@@ -136,7 +143,11 @@ class CheckpointMixin:
             "duct_strip_detector": self.duct_strip_detector.to_dict(),
             "power_fit": self.power_fit.to_dict() if getattr(self, "power_fit", None) is not None else None,
             "power_era": self.power_hours.era_start,
+            # Forecast scores are dropped at a checkpoint; undo brings them back.
+            "scores": list(self.dashboard_archive._samples),
             "twin": {
+                # Runs of the days since the change, as they stand now.
+                "records": copy.deepcopy({d: r for d, r in ledger.records.items() if d >= day}),
                 "era_start": ledger.era_start,
                 "era_checkpoint": ledger.era_checkpoint,
                 "watts_frozen_before": ledger.watts_frozen_before,
@@ -156,9 +167,7 @@ class CheckpointMixin:
             restore=restore,
         )
         cp.window_closed = cp.era_start <= today
-        _LOGGER.warning(
-            "Checkpoint %s (%s, %s): relearning the house from %s", cp.id, cp.kind, cp.label, cp.era_start
-        )
+        _LOGGER.warning("Checkpoint %s (%s, %s): relearning the house from %s", cp.id, cp.kind, cp.label, cp.era_start)
 
         # The thermal model: undated sums, so it starts again.
         self._fresh_thermal_model()
@@ -182,9 +191,7 @@ class CheckpointMixin:
             self._power_rows_signature = None
 
         # The twin keeps the old house's model beside the new one.
-        self.twin_ledger.start_era(
-            cp.date, cp.era_start, freeze_watts=cp.resets_equipment, base_model=old_model
-        )
+        self.twin_ledger.start_era(cp.date, cp.era_start, freeze_watts=cp.resets_equipment, base_model=old_model)
         self._twin_summary_cache = None
 
         self._point_records_at(
@@ -265,6 +272,8 @@ class CheckpointMixin:
         self._point_records_at(
             earlier.era_start if earlier is not None else None, saved.get("power_era"), drop_scores=False
         )
+        if isinstance(saved.get("scores"), list):
+            self.dashboard_archive._samples = saved["scores"] + self.dashboard_archive._samples
         self._link_energy_baseline()
         try:
             self._reprice_stored_days()
@@ -296,25 +305,38 @@ class CheckpointMixin:
             return None
         today = dt_util.now().date()
         days = [
-            {"date": d.date, "kwh": d.kwh, "hdd": d.hdd, "cdd": d.cdd}
-            for d in self.energy_baseline.days
-            if d.usable
+            {"date": d.date, "kwh": d.kwh, "hdd": d.hdd, "cdd": d.cdd} for d in self.energy_baseline.days if d.usable
         ]
         fit = self.twin_ledger.fit.summary()
         earlier = log.items[-2] if len(log.items) > 1 else None
+        since = max(0, (today - date.fromisoformat(cp.era_start)).days)
+        meter = degree_day_change(days, cp.date, cp.era_start)
+        # A model that has only begun to relearn reads differently from the
+        # old one on an unchanged house. Its figures wait until it has caught up.
+        now_conf = self.profiler.confidence()
+        relearned = since >= FACT_MIN_DAYS and now_conf >= FACT_MIN_SHARE * float(cp.before.get("confidence") or 0.0)
+        facts = []
+        for row in compare_facts(cp.before, self._house_facts(), equipment=cp.resets_equipment):
+            if row["key"] in _METER_FACTS:
+                ready = int((meter.get(_METER_FACTS[row["key"]]) or {}).get("days_after") or 0) >= CROSS_MIN_DAYS
+            else:
+                ready = relearned or row["key"] in _EQUIPMENT_FACTS
+            if ready:
+                facts.append(row)
         return {
             **cp.summary(),
-            "days": max(0, (today - date.fromisoformat(cp.era_start)).days),
+            "days": since,
             "in_work_window": today.isoformat() < cp.era_start,
             "combined_with_previous": bool(
-                earlier is not None
-                and (date.fromisoformat(cp.date) - date.fromisoformat(earlier.era_start)).days < 30
+                earlier is not None and (date.fromisoformat(cp.date) - date.fromisoformat(earlier.era_start)).days < 30
             ),
             "history": [c.summary() for c in log.items[:-1]],
-            "facts": compare_facts(cp.before, self._house_facts(), equipment=cp.resets_equipment),
-            "meter": degree_day_change(days, cp.date, cp.era_start),
+            "facts": facts,
+            "meter": meter,
             "relearning": {
-                "model_pct": round(self.profiler.confidence(), 3),
+                "facts_ready": relearned,
+                "facts_days_needed": max(0, FACT_MIN_DAYS - since),
+                "model_pct": round(now_conf, 3),
                 "twin_days_needed": fit.get("days_needed"),
             },
             "can_undo": bool(cp.restore),

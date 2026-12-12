@@ -215,6 +215,7 @@ The proof is one click down, in the House tab's **How we know** drawer: both sid
 - **Only weather both houses saw.** A day colder or hotter than anything the old house was measured in is left out, and the drawer says how many were.
 - **Heating and cooling apart.** A job done in December says nothing about cooling until summer. The cooling figure appears on its own when there are cooling days.
 - **Only a checked model.** If the old model was not within its accuracy grade when the checkpoint was made, the main figure is withheld and the meter cross-check is all you get.
+- **No verdict from a half-learned model.** The house's own figures (time constant, drift, heating rate) appear once the new model has 14 days and has caught up with the old one's coverage. Before that, the same house would read as changed.
 - **Only a clean old model.** Make the checkpoint within a week of the work. Until you do, the model keeps learning the changed house as if it were the old one. Entered more than 7 days late, the main figure is withheld and the meter cross-check is all you get.
 
 Five days after the same job, the card shows a dash and says what it is waiting for:

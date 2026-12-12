@@ -147,6 +147,7 @@ from .const import (
 from .controllers.strategic import StrategicPlanner
 from .controllers.tactical import TacticalController, TacticalState
 from .controllers.watchdog import WatchdogController
+from .coordinator_checkpoint import CheckpointMixin
 from .coordinator_dashboard import DashboardMixin
 from .coordinator_data_builder import DataBuilderMixin
 from .coordinator_helpers import HelpersMixin
@@ -191,7 +192,6 @@ from .learning.performance_profiler import PerformanceProfiler
 from .learning.solar_adjuster import SolarAdjuster
 from .learning.strip_signal import DuctStripDetector
 from .learning.thermal_profile import derive_thermal_profile, thermal_mass_for
-from .coordinator_checkpoint import CheckpointMixin
 from .learning.twin_ledger import TwinLedger
 from .savings_tracker import SavingsTracker
 

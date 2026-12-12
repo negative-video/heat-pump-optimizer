@@ -362,6 +362,12 @@ def compare_facts(before: dict[str, Any], now: dict[str, Any], *, equipment: boo
             pair = _power_at((before.get("power") or {}).get(mode), (now.get("power") or {}).get(mode))
             if pair:
                 add(f"{mode}_kw", pair[0], pair[1], "kw", True)
-        add("strip_kw", (before.get("power") or {}).get("strip_kw"), (now.get("power") or {}).get("strip_kw"), "kw", True)
+        add(
+            "strip_kw",
+            (before.get("power") or {}).get("strip_kw"),
+            (now.get("power") or {}).get("strip_kw"),
+            "kw",
+            True,
+        )
         add("aux_threshold", before.get("aux_threshold"), now.get("aux_threshold"), "deg", True, 0)
     return rows

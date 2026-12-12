@@ -617,9 +617,7 @@ class DashboardArchive:
             "hours": self._hours[-24 * 35 :],
             "days": days,
             "today": today,
-            "fit": fit_runtime_to_weather(
-                [d for d in days if self.era_start is None or d["d"] >= self.era_start]
-            ),
+            "fit": fit_runtime_to_weather([d for d in days if self.era_start is None or d["d"] >= self.era_start]),
             "era_start": self.era_start,
             "aux_day_hours": AUX_DAY_HOURS,
             "recoveries": self._recoveries[-40:],
