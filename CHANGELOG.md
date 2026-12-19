@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.2
+
+### Fixed
+
+- **The twin and the forecast now start heating early, as the thermostat does.** An Ecobee with Smart Recovery begins warming hours before a scheduled step while still showing the old setpoint. The twin waited for the step, then had a large gap to close in the cold and called for strip heat the house never used: 4 times the real strip hours on the development house, which dropped the twin's grade to poor and hid the savings figures. The simulated thermostat now starts once the time it needs is all the time left, on the compressor alone, and only when the house's own days show the thermostat doing it. Stored days are run again on the first start.
+
 ## 0.12.1
 
 Found by making and removing a checkpoint on the development house.

@@ -171,7 +171,9 @@ class TestTypicalPerSeason:
 
 
 class TestLifetime:
-    def test_none_until_trusted(self):
+    def test_none_until_trusted(self, monkeypatch):
+        real = tl.accuracy
+        monkeypatch.setattr(tl, "accuracy", lambda recs: {**real(recs), "grade": "poor"})
         assert _priced_ledger().lifetime() is None
 
     def test_sums_controlled_days(self, monkeypatch):

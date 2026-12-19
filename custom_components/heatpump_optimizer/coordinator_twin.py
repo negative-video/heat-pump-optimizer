@@ -197,7 +197,8 @@ class TwinMixin:
         action = getattr(thermo_state, "hvac_action", None)
         running = {"heating": "heat", "cooling": "cool"}.get(action)
         offset = getattr(self, "_thermostat_offset_at", None)
-        return ThermalSimulator(model, offset=offset).simulate(
+        # A thermostat that starts early for its schedule is forecast doing so.
+        return ThermalSimulator(model, offset=offset, preheat=self.twin_ledger.preheat).simulate(
             indoor,
             forecast,
             entries,

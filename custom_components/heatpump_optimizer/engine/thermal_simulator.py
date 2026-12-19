@@ -44,6 +44,17 @@ AUX_DROOP_F = 1.5
 # point; above it the compressor has capacity to spare.
 AUX_BALANCE_MARGIN_F = 5.0
 
+# Early start ("smart recovery"). A thermostat running its own program starts
+# ahead of a scheduled step toward comfort, so the house is there when the
+# step arrives. The setpoint it reports does not move until the step.
+# A step smaller than this is not worth starting early for.
+PREHEAT_STEP_F = 1.5
+# The thermostat looks no further ahead than this.
+PREHEAT_MAX_LEAD_MIN = 360.0
+# Below this rate (F per hour) the system is taken as unable to close the
+# gap, and the early start goes out to the full look-ahead.
+PREHEAT_MIN_RATE = 0.05
+
 # Two opt-in model hooks (docs/internal/TWIN_STATS_SPEC.md 3.6). A model that
 # defines neither, such as PerformanceModel, simulates exactly as before.
 #
@@ -59,10 +70,19 @@ AUX_BALANCE_MARGIN_F = 5.0
 class ThermalSimulator:
     """Simulates indoor temperature forward in time."""
 
-    def __init__(self, model: PerformanceModel, offset: Callable[[datetime], float] | None = None):
+    def __init__(
+        self,
+        model: PerformanceModel,
+        offset: Callable[[datetime], float] | None = None,
+        preheat: bool = False,
+    ):
         self.model = model
         # b(t): what the thermostat reads above the house at time t.
         self.offset = offset
+        # Whether the simulated thermostat starts early for a scheduled step
+        # (see PREHEAT_STEP_F). Off for setpoints the optimizer writes as
+        # holds: a thermostat only starts early for its own program.
+        self.preheat = bool(preheat)
 
     def _offset_at(self, when: datetime) -> float:
         return self.offset(when) if self.offset is not None else 0.0
@@ -116,6 +136,8 @@ class ThermalSimulator:
         if not isinstance(aux_rule, dict):
             aux_rule = None
         heat_run_minutes = 0.0  # compressor heating without a break, this call
+        steps = self._comfort_steps(schedule) if self.preheat and not passive_only else []
+        recovering: tuple[datetime, str, float] | None = None  # the step being started early for
 
         while current_time <= end_time:
             if begin_step is not None:
@@ -136,7 +158,24 @@ class ThermalSimulator:
                 active_mode = "off"
                 rate = self.model.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
             else:
-                step_mode, target, hvac_on = self._thermostat_step(entry, observed, hvac_on, active_mode)
+                early = None
+                if steps:
+                    if recovering is not None and current_time >= recovering[0]:
+                        recovering = None
+                    if recovering is None:
+                        recovering = self._preheat_due(steps, current_time, observed, outdoor_temp, indoor_temp)
+                    if recovering is not None:
+                        early = self._preheat_running(recovering, observed, hvac_on, active_mode)
+                if early is not None:
+                    # Running for the coming setpoint. Strips are still judged
+                    # against the setpoint in force, which the house is at or
+                    # above, so an early start is the compressor's alone.
+                    step_mode, hvac_on = early, True
+                    target = self._entry_target(entry, early)
+                    if target is None:
+                        target = recovering[2]
+                else:
+                    step_mode, target, hvac_on = self._thermostat_step(entry, observed, hvac_on, active_mode)
                 active_mode = step_mode
                 if not hvac_on or step_mode == "off":
                     rate = self.model.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
@@ -187,6 +226,81 @@ class ThermalSimulator:
             current_time += timedelta(minutes=dt_minutes)
 
         return results
+
+    # ── Early start for a scheduled step ───────────────────────────
+
+    @staticmethod
+    def _entry_target(entry: ScheduleEntry, mode: str) -> float | None:
+        """The entry's heat or cool setpoint, None when it has none for ``mode``."""
+        if entry.target_temp_low is not None and entry.target_temp_high is not None:
+            return entry.target_temp_low if mode == "heat" else entry.target_temp_high
+        return entry.target_temp if entry.mode == mode else None
+
+    def _comfort_steps(self, schedule: list[ScheduleEntry]) -> list[tuple[datetime, str, float]]:
+        """``(time, mode, new setpoint)`` for each scheduled step toward comfort.
+
+        A heat setpoint going up, or a cool setpoint coming down, by at least
+        ``PREHEAT_STEP_F`` between one entry and the next.
+        """
+        steps: list[tuple[datetime, str, float]] = []
+        for before, after in zip(schedule, schedule[1:], strict=False):
+            if before.end_time != after.start_time:
+                continue
+            for mode, sign in (("heat", 1.0), ("cool", -1.0)):
+                old = self._entry_target(before, mode)
+                new = self._entry_target(after, mode)
+                if old is not None and new is not None and sign * (new - old) >= PREHEAT_STEP_F - 1e-9:
+                    steps.append((after.start_time, mode, new))
+        return steps
+
+    def _preheat_due(
+        self,
+        steps: list[tuple[datetime, str, float]],
+        now: datetime,
+        observed: float,
+        outdoor_temp: float,
+        indoor_temp: float,
+    ) -> tuple[datetime, str, float] | None:
+        """The next step, if it is time to start for it.
+
+        The thermostat starts once the time it expects to need, the gap to
+        the coming setpoint over the rate the system manages in this weather,
+        is all the time that is left.
+        """
+        for step in steps:
+            when, mode, target = step
+            minutes = (when - now).total_seconds() / 60.0
+            if minutes <= 0:
+                continue
+            if minutes > PREHEAT_MAX_LEAD_MIN:
+                return None
+            if mode == "heat":
+                gap = target - observed
+                rate = self.model.heating_delta(outdoor_temp, indoor_temp)
+                slack = max(self.model.heat_differential, MIN_DIFFERENTIAL_F) / 2
+            else:
+                gap = observed - target
+                rate = -self.model.cooling_delta(outdoor_temp, indoor_temp)
+                slack = max(self.model.cool_differential, MIN_DIFFERENTIAL_F) / 2
+            if gap <= slack:
+                return None
+            need = gap / rate * 60.0 if rate > PREHEAT_MIN_RATE else PREHEAT_MAX_LEAD_MIN
+            return step if need >= minutes else None
+        return None
+
+    def _preheat_running(
+        self,
+        step: tuple[datetime, str, float],
+        observed: float,
+        hvac_on: bool,
+        active_mode: str,
+    ) -> str | None:
+        """``"heat"`` or ``"cool"`` while the early start is running, else None."""
+        _when, mode, target = step
+        on = hvac_on and active_mode == mode
+        if mode == "heat":
+            return "heat" if self._should_heat(observed, target, currently_on=on) else None
+        return "cool" if self._should_cool(observed, target, currently_on=on) else None
 
     # ── Stateful thermostat ────────────────────────────────────────
 

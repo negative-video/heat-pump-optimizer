@@ -40,6 +40,7 @@ from ..engine.twin import (
     classify_aux,
     energy_kwh,
     hourly_kwh,
+    learn_preheat,
     resolve_watts,
     run_scenario,
     setpoint_row,
@@ -545,6 +546,7 @@ class TwinLedger:
         self._last_sample: datetime | None = None
         self._heat_run_min = 0.0
         self._today_cache: tuple[str, dict] | None = None
+        self._preheat_cache: tuple[tuple[int, str], bool] | None = None
         # Metered compressor watt sums of days finished but not yet closed.
         self._pending_watts: dict[str, dict[str, float]] = {}
         # Set once stored days have had their metered watts filled from the
@@ -700,7 +702,12 @@ class TwinLedger:
         start = ((self.records.get(prev_date) or {}).get(BEFORE_KEY) or {}).get("end")
         sched = arm_schedules(inputs, tz=self.tz, step=self.degree_step)["replay"]
         res = run_scenario(
-            model, inputs, sched, inputs.indoor_start if start is None else start, self.prior_fit.sun_for(inputs, prev)
+            model,
+            inputs,
+            sched,
+            inputs.indoor_start if start is None else start,
+            self.prior_fit.sun_for(inputs, prev),
+            preheat=self.preheat,
         )
         return None if res is None else _arm_summary(res, inputs, self._prior_watts() or watts)
 
@@ -1038,6 +1045,8 @@ class TwinLedger:
         prev_ends = {a: r["end"] for a, r in prev_rec["arms"].items()} if prev_rec and prev_rec.get("simulated") else {}
         continuing = "replay" in prev_ends
         rec["warmup"] = not continuing
+        preheat = self.preheat
+        rec["preheat"] = preheat
         sun = fit.sun_for(inputs, prev)
         schedules = arm_schedules(
             inputs, ref_heat=ref_heat, ref_cool=ref_cool, typical=typical, tz=self.tz, step=self.degree_step
@@ -1046,7 +1055,15 @@ class TwinLedger:
             if arms is not None and arm not in arms:
                 continue
             start = prev_ends.get(arm, prev_ends.get("replay")) if continuing else None
-            res = run_scenario(model, inputs, sched, inputs.indoor_start if start is None else start, sun)
+            res = run_scenario(
+                model,
+                inputs,
+                sched,
+                inputs.indoor_start if start is None else start,
+                sun,
+                # The plan's setpoints would be written as holds, which a thermostat does not start early for.
+                preheat=preheat and arm != "plan",
+            )
             if res is None:
                 continue
             rec["arms"][arm] = _arm_summary(res, inputs, watts)
@@ -1244,12 +1261,27 @@ class TwinLedger:
             elif age > INPUTS_KEEP_DAYS:
                 self.records[d].pop("replay_hourly", None)
 
+    @property
+    def preheat(self) -> bool:
+        """Whether this thermostat starts early for its scheduled steps (``learn_preheat``)."""
+        key = (len(self.inputs), max(self.inputs, default=""))
+        if self._preheat_cache is None or self._preheat_cache[0] != key:
+            self._preheat_cache = (key, learn_preheat(self.inputs.values()))
+        return self._preheat_cache[1]
+
     def pending_dates(self) -> list[str]:
-        """Live or recorder days that kept their inputs but were never simulated."""
+        """Live or recorder days that kept their inputs and need a run.
+
+        Never simulated, or simulated before the ledger learned (or
+        unlearned) that the thermostat starts early for its schedule.
+        """
+        preheat = self.preheat
         return [
             d
             for d, rec in sorted(self.records.items())
-            if not rec.get("simulated") and rec.get("source") != "import" and d in self.inputs
+            if rec.get("source") != "import"
+            and d in self.inputs
+            and (not rec.get("simulated") or bool(rec.get("preheat")) != preheat)
         ]
 
     def simulate_pending(

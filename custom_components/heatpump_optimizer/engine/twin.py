@@ -80,6 +80,18 @@ RECOVERY_RAMP_GAP_MIN = 60
 
 AUX_CLASSES = ("recovery", "cold", "other")
 
+# Early start (the thermostat begins ahead of a scheduled step, while the
+# setpoint it reports stays put). Whether this thermostat does it is read
+# from the day records: the hour before a step either shows the system
+# running with the house already past the old setpoint, or shows it idle
+# with the house well short of the new one.
+PREHEAT_MIN_RUN_MIN = 10.0  # running at least this long before the step
+PREHEAT_PAST_F = 0.5  # and the house this far past the old setpoint: an early start
+PREHEAT_SHORT_F = 1.5  # idle with the house this far short of the new one: no early start
+PREHEAT_IDLE_MIN = 5.0
+PREHEAT_LEARN_STEPS = 14  # the most recent steps that say either way
+PREHEAT_MIN_SEEN = 3
+
 MODES = ("heat", "cool", "heat_cool", "off")
 
 # Beestat "System Mode" to thermostat hvac_mode.
@@ -814,8 +826,13 @@ def run_scenario(
     schedule: list[list],
     start_temp: float,
     sun: list[tuple] | None = None,
+    preheat: bool = False,
 ) -> DayResult | None:
     """Simulate one arm's schedule over one day.
+
+    ``preheat``: the thermostat starts early for the schedule's steps
+    (``learn_preheat``). For the arms that are the thermostat's own program,
+    not the plan arm, whose setpoints the optimizer would write as holds.
 
     ``sun`` is the day's sun series (``twin_house.sun_series``), shared by
     every arm. A model with ``with_sun`` gets its own copy reading from it,
@@ -835,7 +852,7 @@ def run_scenario(
     # day's recorded offset, with the schedule. ``start_temp`` and
     # ``end_temp`` are H, so continuous runs carry the house across days.
     offset = inputs.offset_at()
-    simulator = ThermalSimulator(model, offset=offset)
+    simulator = ThermalSimulator(model, offset=offset, preheat=preheat)
     points = simulator.simulate(start_temp + offset(start), forecast, entries, dt_minutes=float(STEP_MINUTES))
     end_temp = points[-1].house_temp if points and points[-1].house_temp is not None else start_temp
     # The last point sits on the end instant; it belongs to the next day.
@@ -887,6 +904,7 @@ def run_continuous(
     *,
     model_for: Callable[[DayInputs], object] | None = None,
     sun_for: Callable[[DayInputs, DayInputs | None], list[tuple] | None] | None = None,
+    preheat: bool = False,
     **schedule_kwargs,
 ) -> list[dict]:
     """Simulate arms day after day, each from its own previous end temperature.
@@ -928,7 +946,7 @@ def run_continuous(
             start_temp = prev_end.get(arm, prev_end.get("replay")) if continuing else None
             if start_temp is None:
                 start_temp = d.indoor_start
-            res = run_scenario(day_model, d, sched, start_temp, sun)
+            res = run_scenario(day_model, d, sched, start_temp, sun, preheat=preheat and arm != "plan")
             if res is None:
                 continue
             record["results"][arm] = res
@@ -936,6 +954,86 @@ def run_continuous(
         record["simulated"] = "replay" in record["results"]
         prev_day, prev_end = d, ends if record["simulated"] else {}
     return out
+
+
+# ── Early start before a scheduled step ────────────────────────────
+
+
+def comfort_steps(setpoints: list[list]) -> list[tuple[float, str, float, float]]:
+    """``(minute, mode, old, new)`` for each single jump toward comfort.
+
+    A heat setpoint going up, or a cool setpoint coming down, by at least
+    ``RECOVERY_STEP_F`` from one row to the next.
+    """
+    steps: list[tuple[float, str, float, float]] = []
+    prev: tuple[str, float | None, float | None] | None = None
+    for row in setpoints:
+        cur = _effective_row(row[1], row[2], row[3])
+        if prev is not None and float(row[0]) > 0:
+            if prev[1] is not None and cur[1] is not None and cur[1] - prev[1] >= RECOVERY_STEP_F - 1e-9:
+                steps.append((float(row[0]), "heat", prev[1], cur[1]))
+            if prev[2] is not None and cur[2] is not None and prev[2] - cur[2] >= RECOVERY_STEP_F - 1e-9:
+                steps.append((float(row[0]), "cool", prev[2], cur[2]))
+        prev = cur
+    return steps
+
+
+def preheat_evidence(day: DayInputs) -> list[bool]:
+    """What each of the day's steps says about early starts: True, it started early; False, it did not.
+
+    A step that says nothing either way (the house was already there, or the
+    system was only holding the old setpoint) is left out. Read from the
+    hourly record: the minutes the system ran in the step's hour before the
+    step, and how the house, as the thermostat saw it, sat against the old
+    and new setpoints in that hour.
+    """
+    out: list[bool] = []
+    seen = day.observed_indoor()
+    for minute, mode, old, new in comfort_steps(day.setpoints):
+        h = int((minute - 1e-9) // 60)
+        if h < 1 or h >= day.hours:
+            continue
+        run = day.heat_min if mode == "heat" else day.cool_min
+        temp = seen[h] if h < len(seen) else None
+        if temp is None or h >= len(run):
+            continue
+        before = minute - h * 60  # minutes of the hour ahead of the step
+        if run[h - 1] >= 60 - PREHEAT_IDLE_MIN:
+            # Running into the hour: what ran in it ran from its start.
+            pre = min(run[h], before)
+        else:
+            # Past the step it runs to close the gap, so the rest came before.
+            pre = max(0.0, min(before, run[h] - (60 - before)))
+        sign = 1.0 if mode == "heat" else -1.0
+        if pre >= PREHEAT_MIN_RUN_MIN and sign * (temp - old) > PREHEAT_PAST_F:
+            out.append(True)
+        elif (
+            pre < PREHEAT_IDLE_MIN
+            and run[h - 1] < PREHEAT_IDLE_MIN
+            and before >= 2 * PREHEAT_MIN_RUN_MIN
+            and sign * (new - temp) > PREHEAT_SHORT_F
+        ):
+            out.append(False)
+    return out
+
+
+def learn_preheat(days: Iterable[DayInputs]) -> bool:
+    """Whether this thermostat starts early for its scheduled steps.
+
+    Decided by the most recent ``PREHEAT_LEARN_STEPS`` steps that say either
+    way, on days the optimizer was not writing the setpoints: at least
+    ``PREHEAT_MIN_SEEN`` early starts, and more of them than not.
+    """
+    votes: list[bool] = []
+    for day in sorted(days, key=lambda d: d.date, reverse=True):
+        if day.controlled > PLAN_MAX_CONTROLLED:
+            continue
+        votes.extend(preheat_evidence(day))
+        if len(votes) >= PREHEAT_LEARN_STEPS:
+            break
+    votes = votes[:PREHEAT_LEARN_STEPS]
+    early = sum(votes)
+    return early >= PREHEAT_MIN_SEEN and early * 2 > len(votes)
 
 
 # ── Aux run classification (section 5.4) ───────────────────────────
