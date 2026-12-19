@@ -1,7 +1,7 @@
 """Constants for the Heat Pump Optimizer integration."""
 
 DOMAIN = "heatpump_optimizer"
-VERSION = "0.12.2"
+VERSION = "0.13.0"
 PLATFORMS = ["sensor", "binary_sensor", "switch"]
 DEVICE_MANUFACTURER = "negative-video"
 
@@ -43,6 +43,10 @@ CONF_AUX_HEAT_KW = "aux_heat_kw"
 # Twin reference hold (TWIN_STATS_SPEC 4.1): the fixed setpoints the
 # "vs holding 72" figure compares against.
 CONF_TWIN_REFERENCE_HEAT_F = "twin_reference_heat_f"
+# The thermostat's own thresholds, read off its settings by the owner.
+CONF_THERMOSTAT_AUX_MAX_OUTDOOR_F = "thermostat_aux_max_outdoor_f"
+CONF_THERMOSTAT_COMP_MIN_OUTDOOR_F = "thermostat_comp_min_outdoor_f"
+CONF_THERMOSTAT_OUTDOOR_NIGHT_OFFSET_F = "thermostat_outdoor_night_offset_f"
 CONF_TWIN_REFERENCE_COOL_F = "twin_reference_cool_f"
 DEFAULT_TWIN_REFERENCE_F = 72.0
 

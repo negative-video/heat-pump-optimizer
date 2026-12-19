@@ -15,7 +15,14 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_TWIN_REFERENCE_COOL_F, CONF_TWIN_REFERENCE_HEAT_F, DEFAULT_TWIN_REFERENCE_F
+from .const import (
+    CONF_THERMOSTAT_AUX_MAX_OUTDOOR_F,
+    CONF_THERMOSTAT_COMP_MIN_OUTDOOR_F,
+    CONF_THERMOSTAT_OUTDOOR_NIGHT_OFFSET_F,
+    CONF_TWIN_REFERENCE_COOL_F,
+    CONF_TWIN_REFERENCE_HEAT_F,
+    DEFAULT_TWIN_REFERENCE_F,
+)
 from .engine.thermal_simulator import ThermalSimulator
 from .engine.thermostat_schedule import expected_entries
 from .engine.twin import parse_beestat_csv, plan_row, setpoint_row
@@ -56,6 +63,28 @@ class TwinMixin:
         except (TypeError, ValueError):
             heat = cool = DEFAULT_TWIN_REFERENCE_F
         return heat, cool
+
+    def _twin_thermostat(self) -> dict[str, float]:
+        """The thermostat's own thresholds from the options, the ones that are set.
+
+        ``aux_max_outdoor_f``: no strip heat above it. ``comp_min_outdoor_f``:
+        no compressor below it. ``outdoor_night_offset_f``: how far below the
+        outdoor sensor the thermostat's weather reads after dark.
+        """
+        opts = self.entry.options if getattr(self, "entry", None) is not None else {}
+        out: dict[str, float] = {}
+        for key, conf in (
+            ("aux_max_outdoor_f", CONF_THERMOSTAT_AUX_MAX_OUTDOOR_F),
+            ("comp_min_outdoor_f", CONF_THERMOSTAT_COMP_MIN_OUTDOOR_F),
+            ("outdoor_night_offset_f", CONF_THERMOSTAT_OUTDOOR_NIGHT_OFFSET_F),
+        ):
+            try:
+                value = opts.get(conf)
+                if value is not None and value != "":
+                    out[key] = float(value)
+            except (TypeError, ValueError, AttributeError):
+                continue
+        return out
 
     def _twin_close_kwargs(self) -> dict[str, Any]:
         hub = self.sensor_hub
@@ -120,6 +149,7 @@ class TwinMixin:
         offset_sample = self._thermostat_offset_sample() if hasattr(self, "_thermostat_offset_sample") else None
         price, co2 = self._twin_prices_now()
         self.twin_ledger.degree_step = self._degree_step_f()
+        self.twin_ledger.thermostat = self._twin_thermostat()
         res = self.twin_ledger.record_cycle(
             now,
             indoor_temp=house if house is not None else getattr(thermo_state, "indoor_temp", None),
@@ -139,6 +169,7 @@ class TwinMixin:
             cloud=cloud,
             sun_elevation=sun,
             plan=(mode, heat_sp, cool_sp),
+            outdoor_humidity=self._twin_outdoor_humidity(),
         )
         if res is None:
             return
@@ -154,6 +185,21 @@ class TwinMixin:
         # restart.
         if self.twin_ledger.pending_ready(base_model):
             self._schedule_twin_catch_up()
+
+    def _twin_outdoor_humidity(self) -> float | None:
+        """Outdoor relative humidity now, from the configured sensors; None when stale or absent."""
+        hub = getattr(self, "sensor_hub", None)
+        if hub is None or not hasattr(hub, "read_outdoor_humidity"):
+            return None
+        try:
+            snapshot = getattr(getattr(self, "strategic", None), "forecast_snapshot", None)
+            reading = hub.read_outdoor_humidity(forecast_snapshot=snapshot)
+            if reading is None or getattr(reading, "stale", False):
+                return None
+            value = float(reading.value)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return value if 0.0 <= value <= 100.0 else None
 
     def _schedule_twin_catch_up(self) -> None:
         coro = self.async_resimulate_twin_reference()
@@ -350,6 +396,7 @@ class TwinMixin:
         stale_reference so the savings window skips them.
         """
         ledger = self.twin_ledger
+        ledger.thermostat = self._twin_thermostat()
         ref = [*self._twin_reference()]
         if not ledger.pending_dates() and not any(
             r.get("ref") != ref or r.get("stale_reference") for r in ledger.records.values()
@@ -452,6 +499,7 @@ class TwinMixin:
     async def async_import_thermostat_history(self, path: str) -> dict[str, int]:
         """Parse a Beestat export and merge it. Returns counts."""
         self._twin_set_location()
+        self.twin_ledger.thermostat = self._twin_thermostat()
         tz = self.twin_ledger.tz
         base_model = self._get_active_model()
         kwargs = self._twin_close_kwargs()

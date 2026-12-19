@@ -155,6 +155,12 @@ class DayInputs:
     co2: list[float | None] = field(default_factory=list)
     price: list[float | None] = field(default_factory=list)
     metered_wh: list[float | None] = field(default_factory=list)
+    # Hourly mean outdoor relative humidity (0-100), None where unknown. With
+    # the outdoor temperature it tells a frosting hour from a dry one.
+    humidity: list[float | None] = field(default_factory=list)
+    # The thermostat's heating runs as ``HeatRunTracker`` saw them: lists of
+    # rows under "starts", "stops", "strips" and "leads".
+    heat_runs: dict[str, list[list]] = field(default_factory=dict)
 
     @property
     def start(self) -> datetime:
@@ -198,6 +204,8 @@ class DayInputs:
             co2=list(data["co2"]) if "co2" in data else list(empty_f),
             price=list(data["price"]) if "price" in data else list(empty_f),
             metered_wh=list(data["metered_wh"]) if "metered_wh" in data else list(empty_f),
+            humidity=list(data["humidity"]) if data.get("humidity") else [],
+            heat_runs={k: [list(r) for r in v] for k, v in (data.get("heat_runs") or {}).items()},
         )
 
     # Actual runtime totals, hours.
@@ -781,6 +789,7 @@ def build_forecast(inputs: DayInputs) -> list[ForecastPoint]:
     for h, temp in enumerate(outdoor):
         cloud = inputs.cloud[h] if h < len(inputs.cloud) else None
         sun = inputs.sun_up[h] if h < len(inputs.sun_up) else None
+        humidity = inputs.humidity[h] if h < len(inputs.humidity) else None
         # ThermalSimulator only tests the sign of sun_elevation.
         elev = None if sun is None else (10.0 if sun else -10.0)
         points.append(
@@ -789,6 +798,7 @@ def build_forecast(inputs: DayInputs) -> list[ForecastPoint]:
                 outdoor_temp=temp,
                 cloud_cover=cloud,
                 sun_elevation=elev,
+                humidity=humidity,
             )
         )
     return points
@@ -1114,6 +1124,150 @@ def _num(value: str | None) -> float | None:
         return None
 
 
+HEAT_RUN_IDLE_MIN = 10.0  # a start counts after the compressor has been off this long
+HEAT_RUN_WATCH_MIN = 25.0  # how long after a start the reading is followed (strips come at 30)
+HEAT_RUN_MIN_WATCH = 15.0  # a shorter look says nothing about the sag
+STEP_LEAD_MIN_F = 1.5  # a setpoint rise this large is a step the thermostat may start early for
+
+
+class HeatRunTracker:
+    """Follows the thermostat through its heating runs, sample by sample.
+
+    What it keeps is the thermostat's behaviour, not the house's, and it is
+    what ``learn_reading`` learns from:
+
+    * ``starts``  ``[gap, fall, outdoor]``: how far below the heat setpoint
+      the thermostat read when the compressor started after a rest, and how
+      much further its reading fell over the next ``HEAT_RUN_WATCH_MIN``
+      minutes of compressor alone (None for a shorter look).
+    * ``stops``   ``[gap, last change]``: how far below the setpoint it read
+      at the last sample of a compressor-only run, and how much the reading
+      moved over that sample.
+    * ``strips``  ``[gap, staged down]``: how far below the setpoint it read
+      when strips went off, and 1 when the compressor carried on without
+      them, 0 when the whole call ended.
+    * ``leads``   ``[minutes]``: how long the compressor had been heating
+      when a scheduled setpoint stepped up (0 when it was resting).
+    """
+
+    KINDS = ("starts", "stops", "strips", "leads")
+
+    def __init__(self) -> None:
+        self.events: dict[str, list[list]] = {k: [] for k in self.KINDS}
+        self._idle = 0.0
+        self._run: list | None = None  # [gap, start reading, setpoint, outdoor, lowest, minutes]
+        self._heat_min = 0.0  # compressor heating without a break
+        self._since_aux = HEAT_RUN_IDLE_MIN  # minutes since strips last ran
+        self._prev: list | None = None  # [heating, aux, reading, setpoint, reading before]
+        self._strip_end: list | None = None  # [gap, compressor-only minutes since]
+
+    def note(
+        self,
+        dt: float,
+        *,
+        heating: bool,
+        aux: bool,
+        reading: float | None,
+        setpoint: float | None,
+        outdoor: float | None,
+    ) -> None:
+        """One sample: ``heating`` is the compressor heating, ``aux`` the strips."""
+        prev = self._prev
+        if prev is not None:
+            was_heating, was_aux, last, last_sp, before = prev
+            same_sp = setpoint is not None and last_sp is not None and abs(setpoint - last_sp) <= 0.2
+            if setpoint is not None and last_sp is not None and setpoint - last_sp >= STEP_LEAD_MIN_F:
+                self.events["leads"].append([round(self._heat_min)])
+            if was_heating and not heating and same_sp and last is not None and self._since_aux >= HEAT_RUN_IDLE_MIN:
+                change = None if before is None else round(last - before, 2)
+                self.events["stops"].append([round(last_sp - last, 2), change])
+            if was_aux and not aux and self._strip_end is None:
+                # Strips just went off: with the whole call, or ahead of the compressor?
+                gap = None if last is None or last_sp is None or not same_sp else round(last_sp - last, 2)
+                if gap is not None and not heating:
+                    self.events["strips"].append([gap, 0])
+                elif gap is not None:
+                    self._strip_end = [gap, 0.0]
+        if self._strip_end is not None:
+            if aux:
+                self.events["strips"].append([self._strip_end[0], 1])
+                self._strip_end = None
+            elif not heating:
+                self.events["strips"].append([self._strip_end[0], 0])
+                self._strip_end = None
+            else:
+                self._strip_end[1] += dt
+                if self._strip_end[1] >= HEAT_RUN_IDLE_MIN + dt:
+                    self.events["strips"].append([self._strip_end[0], 1])
+                    self._strip_end = None
+        self._note_start(dt, heating, aux, reading, setpoint, outdoor)
+        self._heat_min = self._heat_min + dt if heating else 0.0
+        self._since_aux = 0.0 if aux else self._since_aux + dt
+        self._prev = [heating, aux, reading, setpoint, prev[2] if prev is not None else None]
+
+    def _note_start(
+        self, dt: float, heating: bool, aux: bool, reading: float | None, setpoint: float | None, outdoor: float | None
+    ) -> None:
+        if not heating:
+            self.close()
+            self._idle += dt
+            return
+        if self._run is None:
+            fresh = self._idle >= HEAT_RUN_IDLE_MIN and not aux and reading is not None and setpoint is not None
+            self._idle = 0.0
+            if fresh:
+                self._run = [setpoint - reading, reading, setpoint, outdoor, reading, 0.0]
+            return
+        run = self._run
+        if aux or reading is None or setpoint is None or abs(setpoint - run[2]) > 0.2:
+            self.close()
+            return
+        run[5] += dt
+        run[4] = min(run[4], reading)
+        if run[5] >= HEAT_RUN_WATCH_MIN:
+            self.close()
+
+    def close(self) -> None:
+        run, self._run = self._run, None
+        if run is None:
+            return
+        dip = round(run[1] - run[4], 2) if run[5] >= HEAT_RUN_MIN_WATCH else None
+        self.events["starts"].append([round(run[0], 2), dip, None if run[3] is None else round(run[3], 1)])
+
+    def snapshot(self) -> dict[str, list[list]]:
+        """The events so far, without closing the run in progress."""
+        return {k: [list(r) for r in v] for k, v in self.events.items() if v}
+
+    def finish(self) -> dict[str, list[list]]:
+        self.close()
+        return self.snapshot()
+
+    def to_dict(self) -> dict:
+        return {
+            "events": {k: [list(r) for r in v] for k, v in self.events.items()},
+            "idle": self._idle,
+            "run": self._run,
+            "heat_min": self._heat_min,
+            "since_aux": self._since_aux,
+            "prev": self._prev,
+            "strip_end": self._strip_end,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict | None) -> HeatRunTracker:
+        out = cls()
+        if isinstance(data, dict):
+            events = data.get("events") or {}
+            out.events = {k: [list(r) for r in events.get(k) or []] for k in cls.KINDS}
+            out._idle = float(data.get("idle") or 0.0)
+            out._run = list(data["run"]) if data.get("run") else None
+            out._heat_min = float(data.get("heat_min") or 0.0)
+            out._since_aux = float(data.get("since_aux", HEAT_RUN_IDLE_MIN))
+            out._prev = list(data["prev"]) if data.get("prev") else None
+            out._strip_end = list(data["strip_end"]) if data.get("strip_end") else None
+        return out
+
+
 class _DayBuilder:
     """Accumulates 5-minute rows of one local day into a ``DayInputs``.
 
@@ -1133,6 +1287,8 @@ class _DayBuilder:
         n = self.hours
         self.out_sum = [0.0] * n
         self.out_n = [0] * n
+        self.hum_sum = [0.0] * n
+        self.hum_n = [0] * n
         # [sum, count, top, start] for H and for the thermostat's reading.
         self.house = {"sum": [0.0] * n, "n": [0] * n, "top": [None] * n, "start": None}
         self.stat = {"sum": [0.0] * n, "n": [0] * n, "top": [None] * n, "start": None}
@@ -1152,6 +1308,7 @@ class _DayBuilder:
         # across midnight by the parser when rows are contiguous.
         self.heat_run_min = 0.0
         self.last_utc: datetime | None = None
+        self.runs = HeatRunTracker()
 
     @staticmethod
     def _note(acc: dict, h: int, minute: float, value: float) -> None:
@@ -1184,6 +1341,10 @@ class _DayBuilder:
         if outdoor is not None:
             self.out_sum[h] += outdoor
             self.out_n[h] += 1
+        humidity = _num(row.get("Outdoor Humidity"))
+        if humidity is not None:
+            self.hum_sum[h] += humidity
+            self.hum_n[h] += 1
 
         comp, aux, _fan = _beestat_runtime(row)
         comp_mode = (row.get("Compressor Mode") or "").strip()
@@ -1218,6 +1379,14 @@ class _DayBuilder:
             self._heat_sp = heat_sp
         if cool_sp is not None:
             self._cool_sp = cool_sp
+        self.runs.note(
+            STEP_MINUTES,
+            heating=heating,
+            aux=aux > 0,
+            reading=thermostat,
+            setpoint=self._heat_sp if sys_mode in ("heat", "heat_cool") else None,
+            outdoor=outdoor,
+        )
         single = self._cool_sp if sys_mode == "cool" else self._heat_sp
         mode, hsp, csp = setpoint_row(sys_mode, single, self._heat_sp, self._cool_sp)
         append_row(self.setpoints, int(round(minute)), mode, hsp, csp)
@@ -1261,6 +1430,12 @@ class _DayBuilder:
                 else [0.0] * n
             ),
             signal="house" if on_house else "thermostat",
+            humidity=(
+                [round(self.hum_sum[h] / self.hum_n[h], 1) if self.hum_n[h] else None for h in range(n)]
+                if any(self.hum_n)
+                else []
+            ),
+            heat_runs=self.runs.finish(),
         )
 
 

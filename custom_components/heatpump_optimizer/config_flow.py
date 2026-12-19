@@ -165,12 +165,17 @@ _LOGGER = logging.getLogger(__name__)
 
 
 from .config_flow_helpers import (  # noqa: E402
+    THERMOSTAT_THRESHOLD_RANGES,
+    THERMOSTAT_THRESHOLDS,
     _comfort_selector,
     _convert_comfort_input_to_f,
     _f_to_display,
     _validate_comfort_ranges,
     _validate_model_import,
     merge_step_answers,
+    threshold_for_form,
+    threshold_from_form,
+    uses_celsius,
 )
 
 # ─────────────────────────────────────────────────────────────────────
@@ -700,11 +705,20 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                     user_input[CONF_HVAC_TONNAGE] = float(user_input[CONF_HVAC_TONNAGE])
                 except (ValueError, TypeError):
                     user_input.pop(CONF_HVAC_TONNAGE, None)
-            self._update_options(user_input, (CONF_AUX_HEAT_OVERRIDE_ENTITY, CONF_DUCT_TEMP_ENTITY))
+            celsius = uses_celsius(self.hass)
+            for key in THERMOSTAT_THRESHOLDS:
+                if user_input.get(key) is not None:
+                    user_input[key] = threshold_from_form(key, user_input[key], celsius)
+            self._update_options(
+                user_input,
+                # Left blank, a threshold goes back to what the house's history shows.
+                (CONF_AUX_HEAT_OVERRIDE_ENTITY, CONF_DUCT_TEMP_ENTITY, *THERMOSTAT_THRESHOLDS),
+            )
             return self.async_create_entry(title="", data=self._options)
 
         # Read current values — options take precedence over initial setup data
         data = self.config_entry.data
+        celsius = uses_celsius(self.hass)
         # Keep our own sensors out of the entity pickers. This name was used
         # below without being defined, so opening this step raised NameError.
         exclude = self._get_own_entity_ids()
@@ -817,6 +831,21 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
+                    **{
+                        vol.Optional(
+                            key,
+                            description={"suggested_value": threshold_for_form(key, self._options.get(key), celsius)},
+                        ): selector.NumberSelector(
+                            selector.NumberSelectorConfig(
+                                min=THERMOSTAT_THRESHOLD_RANGES[key][celsius][0],
+                                max=THERMOSTAT_THRESHOLD_RANGES[key][celsius][1],
+                                step=THERMOSTAT_THRESHOLD_RANGES[key][celsius][2],
+                                unit_of_measurement="°C" if celsius else "°F",
+                                mode=selector.NumberSelectorMode.BOX,
+                            )
+                        )
+                        for key in THERMOSTAT_THRESHOLDS
+                    },
                 }
             ),
         )

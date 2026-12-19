@@ -74,6 +74,16 @@ class TestSimulatedThermostat:
         cold = ThermalSimulator(model, preheat=True).simulate(60.0, _forecast(15.0), _heat_schedule())
         assert _first_run_above(cold, 59.6) < _first_run_above(mild, 59.6)
 
+    def test_starts_no_earlier_than_the_thermostat_is_seen_to(self):
+        """Its own early starts set the limit: a slow cold morning then arrives short."""
+        model = _model()
+        free = ThermalSimulator(model, preheat=True).simulate(60.0, _forecast(15.0), _heat_schedule())
+        model.reading = {"lead_min": 90}
+        capped = ThermalSimulator(model, preheat=True).simulate(60.0, _forecast(15.0), _heat_schedule())
+        assert STEP_AT - _first_run_above(free, 59.6) > timedelta(minutes=90)
+        assert STEP_AT - _first_run_above(capped, 59.6) <= timedelta(minutes=90)
+        assert _temp_at(capped, STEP_AT) < _temp_at(free, STEP_AT) - 0.5
+
     def test_dual_setpoint_schedule_starts_early_too(self):
         points = ThermalSimulator(_model(), preheat=True).simulate(60.0, _forecast(), _heat_schedule(dual=True))
         assert _first_run_above(points, 59.6) < STEP_AT
@@ -237,6 +247,7 @@ class TestLedger:
         assert led.pending_dates() == sorted(led.inputs)
         for rec in led.records.values():
             rec["preheat"] = True
+            rec["rule"] = led._rule_signature()
         assert led.pending_dates() == []
 
     def test_imported_days_are_never_pending(self):

@@ -107,6 +107,8 @@ The twin answers three questions, each in kWh, money and CO₂.
 
 The twin is a model of your house fitted from its own hourly history: how fast it drifts toward the outdoor temperature, how much the compressor and the strips add at each outdoor temperature, and how sun on the roof and walls keeps adding heat for hours afterwards (see the [math](math.md#the-twin)). The twin learns from H, and its simulated thermostat compares H + b with the setpoints.
 
+The simulated thermostat is learned too, from your own heating runs: how far below the setpoint it starts the compressor and where it stops, how much lower it reads than the house while the compressor runs, how early it starts for a scheduled step, and when it brings strip heat in and lets it go. These decide which hours get strip heat, and strips draw about three times what the compressor does. Each is learned on its own evidence and has a plain default until then. See [What is learned about your thermostat](configuration.md#what-is-learned-about-your-thermostat).
+
 At the end of each day the twin replays that day several times with the same weather.
 
 | Run | Setpoints |

@@ -32,6 +32,7 @@ from ..engine.twin import (
     STEP_MINUTES,
     DayInputs,
     DayResult,
+    HeatRunTracker,
     Watts,
     append_row,
     arm_schedules,
@@ -136,6 +137,8 @@ def _arm_label(key: str, cooling: bool, ref_heat: float, ref_cool: float, short:
 
 
 SCHEMA_VERSION = 2
+# Bumped when the simulated thermostat's strip logic changes, so stored days run again.
+RULE_VERSION = 3
 
 
 def _r(value: float | None, digits: int = 2) -> float | None:
@@ -170,6 +173,8 @@ class _LiveDay:
         self.wh_any = [False] * n
         self.cloud_sum = [0.0] * n
         self.cloud_n = [0] * n
+        self.hum_sum = [0.0] * n
+        self.hum_n = [0] * n
         self.sun_up: list[bool | None] = [None] * n
         self.sun_dist = [99.0] * n
         self.top: list[float | None] = [None] * n
@@ -187,6 +192,7 @@ class _LiveDay:
         self.watt = {"heat_wh": 0.0, "heat_h": 0.0, "cool_wh": 0.0, "cool_h": 0.0}
         self.aux_runs: list[list] = []
         self.run: list | None = None  # [start, end, out_sum, out_n, comp_before, gap]
+        self.runs = HeatRunTracker()
 
     def add(
         self,
@@ -210,6 +216,7 @@ class _LiveDay:
         sun_elevation: float | None,
         plan: tuple | None,
         heat_run_min: float,
+        humidity: float | None = None,
     ) -> None:
         minute = (now - self.start).total_seconds() / 60.0
         h = int(minute // 60)
@@ -240,6 +247,9 @@ class _LiveDay:
         if cloud is not None:
             self.cloud_sum[h] += cloud
             self.cloud_n[h] += 1
+        if humidity is not None:
+            self.hum_sum[h] += humidity
+            self.hum_n[h] += 1
         if sun_elevation is not None:
             dist = abs(minute - h * 60 - 30)
             if dist < self.sun_dist[h]:
@@ -247,6 +257,14 @@ class _LiveDay:
                 self.sun_up[h] = sun_elevation > 0
 
         heating = action == "heating" or (aux_active and action != "cooling")
+        self.runs.note(
+            dt,
+            heating=action == "heating",
+            aux=aux_active,
+            reading=None if indoor is None else indoor + (offset or 0.0),
+            setpoint=heat_sp if mode in ("heat", "heat_cool") else None,
+            outdoor=outdoor,
+        )
         if heating:
             self.heat[h] += dt
         elif action == "cooling":
@@ -323,16 +341,23 @@ class _LiveDay:
             covered_min=round(self.covered, 1),
             metered_kwh=round(self.metered_wh / 1000.0, 3) if self.metered_any else None,
             source="live",
+            heat_runs=self.runs.finish() if hours is None else self.runs.snapshot(),
             indoor_top=self.top[:n],
             offset=[round(self.off_sum[h] / self.off_n[h], 2) if self.off_n[h] else None for h in range(n)],
             co2=[round(self.co2_sum[h] / self.co2_n[h], 1) if self.co2_n[h] else None for h in range(n)],
             price=[round(self.price_sum[h] / self.price_n[h], 5) if self.price_n[h] else None for h in range(n)],
             metered_wh=[round(self.wh[h], 1) if self.wh_any[h] else None for h in range(n)],
+            humidity=(
+                [round(self.hum_sum[h] / self.hum_n[h], 1) if self.hum_n[h] else None for h in range(n)]
+                if any(self.hum_n[:n])
+                else []
+            ),
         )
 
     def to_dict(self) -> dict:
-        d = {k: v for k, v in self.__dict__.items() if k not in ("start",)}
+        d = {k: v for k, v in self.__dict__.items() if k not in ("start", "runs")}
         d["start"] = self.start.isoformat()
+        d["runs"] = self.runs.to_dict()
         return d
 
     @classmethod
@@ -340,6 +365,9 @@ class _LiveDay:
         out = cls(date.fromisoformat(data["date"]), tz)
         for k, v in data.items():
             if k in ("date", "start", "hours"):
+                continue
+            if k == "runs":
+                out.runs = HeatRunTracker.from_dict(v)
                 continue
             if hasattr(out, k):
                 setattr(out, k, v)
@@ -547,6 +575,11 @@ class TwinLedger:
         self._heat_run_min = 0.0
         self._today_cache: tuple[str, dict] | None = None
         self._preheat_cache: tuple[tuple[int, str], bool] | None = None
+        # The thermostat's own thresholds, as the owner entered them
+        # (``twin_house.thermostat_rule``). Live and recorder days are run
+        # with them; an imported day keeps the rule its own starts taught,
+        # since the thermostat may have been set differently then.
+        self.thermostat: dict = {}
         # Metered compressor watt sums of days finished but not yet closed.
         self._pending_watts: dict[str, dict[str, float]] = {}
         # Set once stored days have had their metered watts filled from the
@@ -647,6 +680,7 @@ class TwinLedger:
         self.watts_frozen_before = other.watts_frozen_before
         self.prior_fit = other.prior_fit
         self.prior = other.prior
+        self.thermostat = dict(other.thermostat)
 
     def undo_era(self, earlier: dict | None = None) -> None:
         """Take the latest checkpoint back: the old fit returns and gains the days since.
@@ -695,7 +729,9 @@ class TwinLedger:
         if not can_simulate(inputs) or inputs.indoor_start is None:
             return None
         base = (self.prior or {}).get("base")
-        model = self.prior_fit.model_for(inputs, SimpleNamespace(**base) if base else base_model)
+        model = self.prior_fit.model_for(
+            inputs, SimpleNamespace(**base) if base else base_model, self._thermostat_for(inputs)
+        )
         if model is None:
             return None
         prev_date = (date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat()
@@ -835,6 +871,7 @@ class TwinLedger:
         cloud: float | None = None,
         sun_elevation: float | None = None,
         plan: tuple | None = None,
+        outdoor_humidity: float | None = None,
     ) -> tuple[DayInputs, float | None] | None:
         """Feed one coordinator cycle.
 
@@ -894,6 +931,7 @@ class TwinLedger:
             sun_elevation=sun_elevation,
             plan=plan,
             heat_run_min=self._heat_run_min,
+            humidity=outdoor_humidity,
         )
         self._heat_run_min = self._heat_run_min + dt if hvac_action == "heating" else 0.0
         if finished is None:
@@ -1037,7 +1075,7 @@ class TwinLedger:
             rec[BEFORE_KEY] = before
         # A day from before the latest checkpoint (an import, say) is run on the house it belonged to.
         fit = self.fit if self.in_era(inputs.date) or self.prior_fit is None else self.prior_fit
-        model = fit.model_for(inputs, base_model)
+        model = fit.model_for(inputs, base_model, self._thermostat_for(inputs))
         if model is None or not can_simulate(inputs) or inputs.indoor_start is None:
             return rec
         prev_date = (date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat()
@@ -1047,6 +1085,7 @@ class TwinLedger:
         rec["warmup"] = not continuing
         preheat = self.preheat
         rec["preheat"] = preheat
+        rec["rule"] = self._rule_signature()
         sun = fit.sun_for(inputs, prev)
         schedules = arm_schedules(
             inputs, ref_heat=ref_heat, ref_cool=ref_cool, typical=typical, tz=self.tz, step=self.degree_step
@@ -1202,6 +1241,9 @@ class TwinLedger:
         new = sorted((d for d in house_days if d.date not in self.records), key=lambda d: d.date)
         skipped = len(house_days) - len(new)
         self.fit.add_days([d for d in new if self.in_era(d.date)])
+        # Frost hours come from every day of the export, the ones merged
+        # before included: an older import kept no humidity.
+        self.fit.note_frost_days([d for d in house_days if self.in_era(d.date)])
         model_aux = getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0
         simulated = 0
         prev: DayInputs | None = None
@@ -1261,6 +1303,26 @@ class TwinLedger:
             elif age > INPUTS_KEEP_DAYS:
                 self.records[d].pop("replay_hourly", None)
 
+    def _thermostat_for(self, inputs: DayInputs) -> dict | None:
+        """The thermostat settings a day is simulated with: none for an import."""
+        return None if inputs.source == "import" else (self.thermostat or None)
+
+    def _rule_signature(self) -> str:
+        """What a stored run was simulated with, so a change runs the day again."""
+        t = self.thermostat or {}
+        keys = ("aux_max_outdoor_f", "comp_min_outdoor_f", "outdoor_night_offset_f")
+        # The learned start band and sag, coarsely: a small drift is not worth a re-run.
+        reading = self.fit.reading() if self.fit is not None else None
+        learned = ""
+        if reading is not None:
+            half = [reading.get(k) for k in ("on_f", "off_f", "sag_f", "release_f")]
+            lead = reading.get("lead_min")
+            learned = "/".join("" if v is None else f"{round(v * 2) / 2:g}" for v in half)
+            learned += "/" + ("" if lead is None else f"{round(lead / 30) * 30:g}")
+        return (
+            f"{RULE_VERSION}|" + "|".join("" if t.get(k) is None else f"{float(t[k]):g}" for k in keys) + f"|{learned}"
+        )
+
     @property
     def preheat(self) -> bool:
         """Whether this thermostat starts early for its scheduled steps (``learn_preheat``)."""
@@ -1272,16 +1334,18 @@ class TwinLedger:
     def pending_dates(self) -> list[str]:
         """Live or recorder days that kept their inputs and need a run.
 
-        Never simulated, or simulated before the ledger learned (or
-        unlearned) that the thermostat starts early for its schedule.
+        Never simulated, simulated before the ledger learned (or unlearned)
+        that the thermostat starts early for its schedule, or simulated with
+        other thermostat thresholds than it has now.
         """
         preheat = self.preheat
+        rule = self._rule_signature()
         return [
             d
             for d, rec in sorted(self.records.items())
             if rec.get("source") != "import"
             and d in self.inputs
-            and (not rec.get("simulated") or bool(rec.get("preheat")) != preheat)
+            and (not rec.get("simulated") or bool(rec.get("preheat")) != preheat or rec.get("rule") != rule)
         ]
 
     def simulate_pending(
@@ -1341,7 +1405,7 @@ class TwinLedger:
             if (
                 inputs.indoor_start is not None
                 and can_simulate(inputs)
-                and self.fit.model_for(inputs, base_model) is not None
+                and self.fit.model_for(inputs, base_model, self._thermostat_for(inputs)) is not None
             ):
                 return True
         return False
@@ -1956,6 +2020,7 @@ class TwinLedger:
             "prior_fit": self.prior_fit.to_dict() if self.prior_fit is not None else None,
             "prior": self.prior,
             "watts_frozen_before": self.watts_frozen_before,
+            "thermostat": dict(self.thermostat),
         }
 
     @classmethod
@@ -1992,6 +2057,7 @@ class TwinLedger:
         out.era_start = data.get("era_start") or None
         out.era_checkpoint = data.get("era_checkpoint") or None
         out.watts_frozen_before = data.get("watts_frozen_before") or None
+        out.thermostat = dict(data["thermostat"]) if isinstance(data.get("thermostat"), dict) else {}
         out.prior = data.get("prior") if isinstance(data.get("prior"), dict) else {}
         if data.get("prior_fit"):
             out.prior_fit = TwinFit.from_dict(data["prior_fit"], lat=fit.lat, lon=fit.lon)

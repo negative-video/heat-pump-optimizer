@@ -28,6 +28,9 @@ from .const import (
     CONF_SLEEP_COMFORT_COOL_MIN,
     CONF_SLEEP_COMFORT_HEAT_MAX,
     CONF_SLEEP_COMFORT_HEAT_MIN,
+    CONF_THERMOSTAT_AUX_MAX_OUTDOOR_F,
+    CONF_THERMOSTAT_COMP_MIN_OUTDOOR_F,
+    CONF_THERMOSTAT_OUTDOOR_NIGHT_OFFSET_F,
     DEFAULT_COMFORT_COOL_MAX,
     DEFAULT_COMFORT_COOL_MIN,
     DEFAULT_COMFORT_HEAT_MAX,
@@ -154,3 +157,50 @@ def merge_step_answers(options: dict[str, Any], user_input: dict[str, Any], clea
     for key in clearable:
         if key not in user_input:
             options[key] = None
+
+
+# The thermostat's own thresholds are stored in °F, like the rest of the
+# model, and shown in the unit Home Assistant is set to.
+THERMOSTAT_THRESHOLDS = (
+    CONF_THERMOSTAT_AUX_MAX_OUTDOOR_F,
+    CONF_THERMOSTAT_COMP_MIN_OUTDOOR_F,
+    CONF_THERMOSTAT_OUTDOOR_NIGHT_OFFSET_F,
+)
+# (min, max, step) in °F and in °C.
+THERMOSTAT_THRESHOLD_RANGES = {
+    CONF_THERMOSTAT_AUX_MAX_OUTDOOR_F: ((-20, 80, 1), (-30, 27, 0.1)),
+    CONF_THERMOSTAT_COMP_MIN_OUTDOOR_F: ((-30, 60, 1), (-35, 16, 0.1)),
+    CONF_THERMOSTAT_OUTDOOR_NIGHT_OFFSET_F: ((-10, 10, 0.5), (-6, 6, 0.1)),
+}
+
+
+def uses_celsius(hass: Any) -> bool:
+    """Whether Home Assistant shows temperatures in °C."""
+    unit = getattr(getattr(getattr(hass, "config", None), "units", None), "temperature_unit", None)
+    return isinstance(unit, str) and unit.strip().upper().endswith("C")
+
+
+def threshold_for_form(key: str, value_f: Any, celsius: bool) -> float | None:
+    """A stored threshold (°F) as the form shows it."""
+    try:
+        value = float(value_f)
+    except (TypeError, ValueError):
+        return None
+    if not celsius:
+        return value
+    if key == CONF_THERMOSTAT_OUTDOOR_NIGHT_OFFSET_F:
+        return round(value * 5.0 / 9.0, 1)  # a difference, not a temperature
+    return round((value - 32.0) * 5.0 / 9.0, 1)
+
+
+def threshold_from_form(key: str, value: Any, celsius: bool) -> float | None:
+    """A threshold as entered, in °F for storage."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not celsius:
+        return value
+    if key == CONF_THERMOSTAT_OUTDOOR_NIGHT_OFFSET_F:
+        return round(value * 9.0 / 5.0, 1)
+    return round(value * 9.0 / 5.0 + 32.0, 1)

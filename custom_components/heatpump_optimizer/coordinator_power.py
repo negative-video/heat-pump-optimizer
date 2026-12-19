@@ -291,9 +291,24 @@ class PowerFitMixin:
         if model is None or getattr(self, "_aux_heat_type", "unknown") not in ("electric_strip", "unknown"):
             return model
         twin_fit = getattr(getattr(self, "twin_ledger", None), "fit", None)
-        rule = twin_fit.aux_rule() if twin_fit is not None and hasattr(twin_fit, "aux_rule") else None
-        if isinstance(rule, dict) and rule.get("runtime_min") is not None and rule.get("lockout_f") is not None:
+        if twin_fit is None or not hasattr(twin_fit, "aux_rule"):
+            return model
+        # The thermostat's own thresholds, where the owner has entered them, over what was learned.
+        settings = self._twin_thermostat() if hasattr(self, "_twin_thermostat") else None
+        rule = twin_fit.aux_rule(settings)
+        if isinstance(rule, dict) and (
+            (rule.get("runtime_min") is not None and rule.get("lockout_f") is not None)
+            or rule.get("comp_min_f") is not None
+        ):
             model.aux_rule = rule
+        # Cold humid hours frost the coil; the compressor heats more slowly through them.
+        frost = twin_fit.frost() if hasattr(twin_fit, "frost") else None
+        if isinstance(frost, dict):
+            model.frost = frost
+        # How this thermostat starts the compressor and reads through a run.
+        reading = twin_fit.reading() if hasattr(twin_fit, "reading") else None
+        if isinstance(reading, dict):
+            model.reading = reading
         return model
 
     def _power_fit_data(self, now: datetime | None = None) -> dict[str, Any]:

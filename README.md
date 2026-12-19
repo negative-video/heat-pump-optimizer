@@ -19,6 +19,7 @@ The screenshots on this page use sample data.
 - Learns from the average of your room temperature sensors if you add them.
 - Fits a twin of the house to its own history and replays each day under other schedules. The twin reports what control saved, what your setpoints save against holding a fixed temperature, and what one degree costs in each direction, in kWh, money and CO₂.
 - Shows runtime by outdoor temperature, hour and month, and how much strip heat ran.
+- Learns how your thermostat itself behaves, so the twin puts strip heat in the hours your thermostat would: where it starts and stops the compressor, how early it starts for a scheduled step, and when strips come in.
 - Learns what the heat pump and its strip heat draw from your whole-home meter, so energy, cost and CO₂ are in real kWh without a power sensor on the unit.
 - With control on, holds your comfort range, shapes the morning warm-up around the forecast, widens the range when nobody is home, and pauses when someone changes the thermostat by hand.
 - Weighs strip heat when it plans the night: if the morning warm-up is expected to need it, a shallower setback or a stepped warm-up is used when that takes less energy in total.
@@ -267,7 +268,11 @@ Turning the switch off returns the integration to monitor only. The `pause` and 
 
 ## Status
 
-This is a young project. It has been developed and run on one house so far: a ducted heat pump with electric strip heat and an Ecobee thermostat, in °F. Other thermostats and °C are handled in the code but have had far less use. Reports from other setups are welcome in the [issue tracker](https://github.com/negative-video/heat-pump-optimizer/issues).
+This is a young project. It has been developed and run on one house so far: a ducted heat pump with electric strip heat and an Ecobee thermostat, in °F. Other thermostats and °C are handled in the code but have had far less use.
+
+The twin learns each thermostat's behaviour from that house's own runs, but which behaviours it looks for came from one Ecobee: a start and stop point around the setpoint, a reading that sags while the compressor runs, an early start for scheduled steps, and strips staged in by runtime. A thermostat that works differently may fit less well. The Savings tab's **How we know** drawer shows how the twin's compressor and strip hours compare with the real ones, and no savings figure is shown while that grade is poor.
+
+Reports from other setups are welcome in the [issue tracker](https://github.com/negative-video/heat-pump-optimizer/issues).
 
 ## License
 

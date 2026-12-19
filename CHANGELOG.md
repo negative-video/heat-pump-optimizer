@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.13.0
+
+The twin's thermostat now behaves like the one on the wall. On the development house the twin's strip heat over a winter of history went from 0.82 times the real hours to 1.01, and its compressor hours from 1.26 times to 1.09.
+
+### Added
+
+- **The twin learns how your thermostat runs its heating.** From your own heating runs it learns how far below the setpoint the thermostat starts the compressor and where it stops, how much lower it reads than the house while the compressor runs alone, how early it starts for a scheduled step, and whether strips go off ahead of the compressor. Each is learned on its own evidence and has a default until then. On the development house the thermostat starts 1.0°F low, reads 0.6°F low during a run, and starts at most about 95 minutes early, so a cold morning arrives short of the setpoint and strips come in, as they really do.
+- **Thermostat thresholds in the HVAC system options:** no strip heat above, no compressor below, and how far the thermostat's outdoor reading sits below your sensor at night. Optional, in the unit Home Assistant uses. Blank means learned. After a thermostat reset, a setting takes effect at once.
+- **Strips alone below the compressor minimum**, when that threshold is set.
+- **Outdoor humidity is recorded with each day**, and the twin learns how much more slowly the compressor heats in cold, humid hours when the outdoor coil frosts. On the development house the effect is small.
+
+### Changed
+
+- **Strips come in only when the house is well short of the setpoint** (1.5°F unless your strip starts show otherwise) after the compressor's runtime, and stay until the call for heat ends unless your thermostat is seen to stage them down.
+- **Days the integration recorded are run again** when a threshold or the learned thermostat behaviour changes.
+
+### To do after updating
+
+- Import your Beestat exports once more. Earlier imports kept neither the thermostat's runs nor outdoor humidity. Without them the thermostat's behaviour is learned from new days only, which takes a week or two of heating.
+
 ## 0.12.2
 
 ### Fixed

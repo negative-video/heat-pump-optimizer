@@ -219,6 +219,9 @@ The intensity is kept hour by hour like the rate, and the twin's CO₂ figures w
 | **Supply duct temperature sensor** | A temperature sensor in the supply duct | Detects strip heat from the supply air. See below |
 | **Reference heat setpoint (°F)** | Your choice (default 72°F) | The fixed heat setpoint the twin compares your house against |
 | **Reference cool setpoint (°F)** | Your choice (default 72°F) | The fixed cool setpoint the twin compares your house against |
+| **Thermostat: no strip heat above** | The thermostat's installer settings (Ecobee: Aux Heat Max Outdoor Temperature) | The twin and the forecast use no strip heat when it is warmer than this outside. Blank: learned from when strips have run |
+| **Thermostat: no compressor below** | The thermostat's installer settings (Ecobee: Compressor Min Outdoor Temperature) | Below this the strips heat alone |
+| **Thermostat's outdoor reading at night** | Compare the outdoor temperature your thermostat shows before dawn with your own sensor | How many degrees colder the thermostat's reading is after dark. Both thresholds are judged on its reading |
 
 Every field can be left blank. The profiler learns from observed temperatures whatever is entered here. The specs mainly set the energy figures.
 
@@ -235,6 +238,27 @@ The duct sensor works by learning the supply temperature with the compressor alo
 Intervals with strip heat are learned as their own mode, in live measurements and in the history replay. See [Aux heat learner](math.md#aux-heat-learner).
 
 Changing the reference setpoints re-runs the twin's reference comparison on the days it still has inputs for.
+
+### The thermostat's own thresholds
+
+The three thermostat fields are optional, and shown in the temperature unit Home Assistant uses. Enter them when you know them: after a thermostat is reset or its thresholds are changed, a setting takes effect at once, where learning the new behaviour from strip heat runs takes most of a winter. Days imported from an export keep the rule their own strip runs taught, since the thermostat may have been set differently then. Days the integration recorded are run again when a threshold changes.
+
+The night offset is for thermostats with no outdoor sensor of their own. They read the outdoor temperature from a weather service, which after dark is often a few degrees colder than a sensor near the house. Leave it blank if your thermostat has an outdoor sensor.
+
+### What is learned about your thermostat
+
+The twin simulates your thermostat as well as your house, and a wrong thermostat puts strip heat in the wrong hours. These are learned from your own heating runs, from the live cycle and from an [imported export](services.md#heatpump_optimizerimport_thermostat_history):
+
+| Learned | From | Until then |
+|---|---|---|
+| How far below the setpoint it starts the compressor, and where it stops | 20 compressor starts and stops | Half the differential either side of the setpoint |
+| How much lower it reads than the house while the compressor runs alone | 10 runs of 15 minutes or more | No difference |
+| How early it starts for a scheduled step | 8 early starts | Up to 6 hours |
+| Whether strips go off ahead of the compressor, and how close to the setpoint | 8 strip runs | Strips stay until the call for heat ends |
+| How long the compressor runs before strips come in, how warm it can be outside, and the gap to the setpoint | About 10 strip starts | 30 minutes and 1.5°F once a strip threshold is entered; near the balance point otherwise |
+| How much more slowly the compressor heats in cold, humid hours (28 to 38°F, 75% humidity or more), when the outdoor coil frosts | 12 humid and 12 dry hours with an outdoor humidity reading | No difference |
+
+The Savings tab's **How we know** drawer shows whether the twin's strip hours agree with the real ones.
 
 ## Advanced settings
 

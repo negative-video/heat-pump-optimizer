@@ -138,9 +138,15 @@
           "home_sqft": "Home size (sq ft)",
           "hvac_tonnage": "Heat pump size (tons)",
           "aux_heat_type": "Backup heat",
-          "aux_heat_kw": "Strip heat size (kW)"
+          "aux_heat_kw": "Strip heat size (kW)",
+          "thermostat_aux_max_outdoor_f": "Thermostat: no strip heat above",
+          "thermostat_comp_min_outdoor_f": "Thermostat: no compressor below",
+          "thermostat_outdoor_night_offset_f": "Thermostat's outdoor reading at night (degrees below your sensor)"
         },
         "data_description": {
+          "thermostat_aux_max_outdoor_f": "Optional. The thermostat's own setting, for example Ecobee's Aux Heat Max Outdoor Temperature. Blank: learned from when strip heat has run.",
+          "thermostat_comp_min_outdoor_f": "Optional. Below this the thermostat runs strip heat alone, for example Ecobee's Compressor Min Outdoor Temperature.",
+          "thermostat_outdoor_night_offset_f": "Optional. A thermostat reads the outdoor temperature from a weather service, which after dark is often a few degrees colder than a sensor near the house. Both thresholds are judged on its reading.",
           "aux_heat_override_entity": "Optional. A binary sensor that is on while strip heat runs, for thermostats that do not report it.",
           "duct_temp_entity": "Optional. Strip heat is detected from high supply air temperature.",
           "twin_reference_heat_f": "The twin compares your settings with holding this setpoint all day.",

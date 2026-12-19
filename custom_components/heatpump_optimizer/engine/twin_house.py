@@ -67,6 +67,43 @@ TWIN_AUX_MIN_GAP_STARTS = 5
 # The gap that triggers strips is a low percentile of the gaps that did.
 TWIN_AUX_GAP_PCT = 0.1
 
+# Strips the runtime brings in need the house this far below the setpoint.
+# The default until the house's own starts say otherwise; a thermostat left to
+# choose for itself (Ecobee "Auto") lands about here.
+AUX_START_GAP_F = 1.5
+AUX_START_GAP_RANGE_F = (0.5, 3.0)
+AUX_DEFAULT_RUNTIME_MIN = 30.0
+
+# The thermostat's own behaviour in heating, from its runs
+# (``DayInputs.heat_runs``): where it starts and stops the compressor, how far
+# its reading sags while the compressor runs alone, how early it starts for a
+# scheduled step, and whether strips stage back down.
+READING_MIN_RUNS = 20
+READING_MIN_DIPS = 10
+READING_MAX_ROWS = 600  # of each kind
+READING_GAP_RANGE_F = (0.3, 2.0)
+READING_OFF_RANGE_F = (-0.5, 1.0)
+READING_SAG_MAX_F = 1.5
+READING_MIN_LEADS = 8
+READING_LEAD_RANGE_MIN = (30.0, 240.0)  # a longer run before a step is the house being held, not an early start
+READING_LEAD_SHARE = 0.8  # the limit is where this share of its early starts fall under
+READING_MIN_STRIP_ENDS = 8
+
+# Frost. Between these outdoor temperatures a humid hour frosts the outdoor
+# coil; the unit defrosts and the house warms more slowly. Learned as the
+# difference between humid and dry compressor-only hours in the band.
+FROST_LO_F = 28.0
+FROST_HI_F = 38.0
+FROST_RH = 75.0
+# An hour counts when the compressor ran this much of it and nothing else did.
+FROST_MIN_RUN_FRAC = 0.75
+FROST_MIN_HOURS = 12  # of each kind, humid and dry
+FROST_MAX_ROWS = 800
+# A smaller difference than this (F per hour) is left out; a larger one than
+# the cap is not believed.
+FROST_MIN_EFFECT_F = 0.1
+FROST_CAP_F = 1.0
+
 # A day enters the fit with the section 5 valid-day thresholds.
 FIT_MIN_COVERED_MIN = 1200
 FIT_MIN_OUTDOOR_FRAC = 0.8
@@ -420,7 +457,11 @@ class TwinHouseModel:
         aux_rule: dict | None = None,
         rated_power_watts: float = 3500.0,
         aux_power_watts: float = 10000.0,
+        frost: dict | None = None,
+        reading: dict | None = None,
     ) -> None:
+        self.frost = frost
+        self.reading = reading
         self.beta = list(beta)
         self.wall_az = wall_az
         self.heat_differential = heat_differential
@@ -472,6 +513,10 @@ class TwinHouseModel:
     def aux_heating_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
         return self.heating_delta(outdoor_temp, indoor_temp) + self.beta[4]
 
+    def aux_only_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
+        """Strips with the compressor locked out."""
+        return self.passive_drift(outdoor_temp, indoor_temp) + self.beta[4]
+
     def hvac_power_watts(self, mode: str, outdoor_temp: float, aux_active: bool = False) -> float:
         return self.rated_power_watts + (self.aux_power_watts if aux_active else 0.0)
 
@@ -516,7 +561,169 @@ def learn_aux_rule(starts: list[list]) -> dict | None:
     }
     if len(quick) >= TWIN_AUX_MIN_GAP_STARTS:
         rule["gap_f"] = round(quick[int(TWIN_AUX_GAP_PCT * (len(quick) - 1))], 2)
+    rule["start_gap_f"] = _start_gap(starts)
     return rule
+
+
+def _start_gap(starts: list[list]) -> float:
+    """How far below the setpoint the house was when the runtime brought strips in.
+
+    A low percentile of the gaps at the starts that had compressor runtime
+    behind them, when enough of them recorded one; else the default.
+    """
+    gaps = sorted(
+        float(s[2])
+        for s in starts
+        if len(s) >= 3 and s[2] is not None and s[0] is not None and float(s[0]) > TWIN_AUX_QUICK_MIN and s[2] > 0
+    )
+    if len(gaps) < TWIN_AUX_MIN_STARTS:
+        return AUX_START_GAP_F
+    lo, hi = AUX_START_GAP_RANGE_F
+    return round(max(lo, min(hi, gaps[int(TWIN_AUX_GAP_PCT * (len(gaps) - 1))])), 2)
+
+
+def thermostat_rule(learned: dict | None, settings: dict | None) -> dict | None:
+    """The strip rule with the thermostat's own thresholds over what was learned.
+
+    ``settings`` holds what the owner read off the thermostat, any of:
+    ``aux_max_outdoor_f`` (no strips above it), ``comp_min_outdoor_f`` (no
+    compressor below it) and ``outdoor_night_offset_f`` (how far below the
+    outdoor sensor the thermostat's weather reads after dark). A threshold
+    that is set replaces the learned one, so a thermostat that was reset or
+    changed is right from that day, not after a winter of relearning.
+    """
+    settings = settings or {}
+    aux_max = settings.get("aux_max_outdoor_f")
+    comp_min = settings.get("comp_min_outdoor_f")
+    offset = settings.get("outdoor_night_offset_f")
+    if aux_max is None and comp_min is None:
+        return learned
+    rule = dict(learned or {})
+    if aux_max is not None:
+        rule["lockout_f"] = float(aux_max)
+        rule.setdefault("runtime_min", AUX_DEFAULT_RUNTIME_MIN)
+        rule.setdefault("start_gap_f", AUX_START_GAP_F)
+    if comp_min is not None:
+        rule["comp_min_f"] = float(comp_min)
+    if offset:
+        rule["night_offset_f"] = float(offset)
+    return rule
+
+
+def _median(values: list[float]) -> float:
+    values = sorted(values)
+    return values[len(values) // 2]
+
+
+def learn_reading(events: dict[str, list[list]] | None) -> dict | None:
+    """How this thermostat runs its heating, from ``HeatRunTracker`` events, or None.
+
+    Each part is learned when there is enough of its own evidence and left
+    out otherwise, so the simulator keeps its default for that part:
+
+    * ``on_f``, ``off_f``, ``sag_f`` (with ``runs``): the compressor starts
+      at the usual gap below the setpoint and stops at the usual point; while
+      it runs alone the thermostat reads lower than the house by the usual
+      fall. The stop is read off the last sample of a run, moved on by half
+      of what the reading was gaining per sample.
+    * ``lead_min``: the longest it starts ahead of a scheduled step.
+    * ``release_f``: set when its strips usually go off ahead of the
+      compressor, to the gap they go off at. Absent, strips stay until the
+      call for heat ends.
+    """
+    events = events or {}
+    out: dict = {}
+    starts = [r for r in events.get("starts") or [] if r and r[0] is not None and 0.0 < float(r[0]) < 3.0]
+    if len(starts) >= READING_MIN_RUNS:
+        lo, hi = READING_GAP_RANGE_F
+        out["on_f"] = round(min(max(_median([float(r[0]) for r in starts]), lo), hi), 2)
+        stops = [
+            -float(r[0]) + 0.5 * max(float(r[1]), 0.0)
+            for r in events.get("stops") or []
+            if len(r) > 1 and r[0] is not None and r[1] is not None and -1.0 < float(r[0]) < 1.5
+        ]
+        lo, hi = READING_OFF_RANGE_F
+        out["off_f"] = round(min(max(_median(stops), lo), hi), 1) if len(stops) >= READING_MIN_RUNS else 0.0
+        # It cannot stop below where it starts.
+        out["off_f"] = max(out["off_f"], round(0.2 - out["on_f"], 2))
+        dips = [max(float(r[1]), 0.0) for r in starts if len(r) > 1 and r[1] is not None]
+        out["sag_f"] = round(min(_median(dips), READING_SAG_MAX_F), 2) if len(dips) >= READING_MIN_DIPS else 0.0
+        out["runs"] = len(starts)
+    lo, hi = READING_LEAD_RANGE_MIN
+    leads = sorted(
+        float(r[0]) for r in events.get("leads") or [] if r and r[0] is not None and 10.0 <= float(r[0]) < hi
+    )
+    if len(leads) >= READING_MIN_LEADS:
+        out["lead_min"] = round(max(leads[min(int(len(leads) * READING_LEAD_SHARE), len(leads) - 1)], lo))
+    ends = [r for r in events.get("strips") or [] if len(r) > 1 and r[0] is not None]
+    staged = [max(float(r[0]), 0.0) for r in ends if r[1]]
+    if len(ends) >= READING_MIN_STRIP_ENDS and len(staged) * 2 > len(ends):
+        out["release_f"] = round(_median(staged), 2)
+    return out or None
+
+
+def frost_rows(inputs: DayInputs, next_top: float | None = None) -> list[list]:
+    """``[date, outdoor, indoor, rise, humidity]`` for the day's compressor-only hours in the frost band.
+
+    ``rise`` is the indoor change over the hour (F), as in ``fit_rows``.
+    """
+    humidity = inputs.humidity
+    if not humidity:
+        return []
+    tops = list(inputs.indoor_top) if inputs.indoor_top else [None] * inputs.hours
+    tops = tops[: inputs.hours] + [None] * max(0, inputs.hours - len(tops))
+    tops.append(next_top)
+    rows = []
+    for h in range(inputs.hours):
+        t0, t1 = tops[h], tops[h + 1]
+        tout = inputs.outdoor[h] if h < len(inputs.outdoor) else None
+        tin = inputs.indoor[h] if h < len(inputs.indoor) else None
+        rh = humidity[h] if h < len(humidity) else None
+        if t0 is None or t1 is None or tout is None or tin is None or rh is None:
+            continue
+        if not (FROST_LO_F <= tout < FROST_HI_F):
+            continue
+        if inputs.heat_min[h] < FROST_MIN_RUN_FRAC * 60.0 or inputs.aux_min[h] > 0 or inputs.cool_min[h] > 0:
+            continue
+        rows.append([inputs.date, round(tout, 2), round(tin, 2), round(t1 - t0, 3), round(rh, 1)])
+    return rows
+
+
+def learn_frost(rows: list[list]) -> dict | None:
+    """``{"lo", "hi", "rh", "wet_f", "dry_f", "hours"}`` from ``frost_rows``, or None.
+
+    Regresses the hourly rise on outdoor, indoor and whether the hour was
+    humid. The humid coefficient is the frost effect. It is split so the band
+    as a whole keeps the rate the main fit gave it: humid hours get the
+    effect less its share, dry hours give that share back.
+    """
+    wet = [r for r in rows if r[4] >= FROST_RH]
+    dry = [r for r in rows if r[4] < FROST_RH]
+    if len(wet) < FROST_MIN_HOURS or len(dry) < FROST_MIN_HOURS:
+        return None
+    xtx = [[0.0] * 4 for _ in range(4)]
+    xty = [0.0] * 4
+    for _day, tout, tin, rise, rh in rows:
+        x = [1.0, tout, tin, 1.0 if rh >= FROST_RH else 0.0]
+        for i in range(4):
+            xty[i] += x[i] * rise
+            for j in range(4):
+                xtx[i][j] += x[i] * x[j]
+    beta = solve(xtx, xty)
+    if beta is None:
+        return None
+    effect = max(-FROST_CAP_F, beta[3])
+    if effect > -FROST_MIN_EFFECT_F:
+        return None
+    share = len(wet) / len(rows)
+    return {
+        "lo": FROST_LO_F,
+        "hi": FROST_HI_F,
+        "rh": FROST_RH,
+        "wet_f": round(effect * (1 - share), 3),
+        "dry_f": round(-effect * share, 3),
+        "hours": [len(wet), len(dry)],
+    }
 
 
 class TwinFit:
@@ -530,6 +737,12 @@ class TwinFit:
         self.dates: list[str] = []
         self.last_date: str | None = None
         self.aux_starts: list[list] = []
+        # Compressor-only hours in the frost band (``frost_rows``), and the days they came from.
+        self.frost_hours: list[list] = []
+        self.frost_dates: list[str] = []
+        # The thermostat's heating runs by kind (``HeatRunTracker``), each row led by its date.
+        self.heat_runs: dict[str, list[list]] = {}
+        self.run_dates: list[str] = []
         self._cache: dict = {}
         self._wall_az: int | None = None
 
@@ -550,6 +763,8 @@ class TwinFit:
         stored sums by its age difference; an older one is added at its own
         decayed weight. A date already added is ignored.
         """
+        self.note_frost(inputs, next_top)
+        self.note_runs(inputs)
         if inputs.date in self.dates:
             return False
         self._note_date(inputs.date)
@@ -587,6 +802,55 @@ class TwinFit:
         if len(self._cache) > 50000:
             self._cache.clear()
         return added
+
+    def note_frost(self, inputs: DayInputs, next_top: float | None = None) -> bool:
+        """Keep the day's frost-band hours. Separate from the fit, so a day
+        the fit already holds can still give them (an export imported again
+        after humidity was added). False if the day was already taken or has none."""
+        if inputs.date in self.frost_dates or inputs.signal != "house" or not fit_valid(inputs):
+            return False
+        rows = frost_rows(inputs, next_top)
+        if not rows:
+            return False
+        self.frost_dates.append(inputs.date)
+        self.frost_hours.extend(rows)
+        if len(self.frost_hours) > FROST_MAX_ROWS:
+            self.frost_hours = sorted(self.frost_hours, key=lambda r: r[0])[-FROST_MAX_ROWS:]
+            kept = {r[0] for r in self.frost_hours}
+            self.frost_dates = [d for d in self.frost_dates if d in kept]
+        return True
+
+    def note_runs(self, inputs: DayInputs) -> bool:
+        """Keep the day's thermostat runs. Like frost hours, apart from the
+        fit: a day the fit already holds still gives its runs once."""
+        if inputs.date in self.run_dates or not inputs.heat_runs:
+            return False
+        self.run_dates.append(inputs.date)
+        for kind, rows in inputs.heat_runs.items():
+            kept = self.heat_runs.setdefault(kind, [])
+            kept.extend([inputs.date, *row] for row in rows)
+            if len(kept) > READING_MAX_ROWS:
+                self.heat_runs[kind] = sorted(kept, key=lambda r: r[0])[-READING_MAX_ROWS:]
+        oldest = min((rows[0][0] for rows in self.heat_runs.values() if rows), default="")
+        self.run_dates = [d for d in self.run_dates if d >= oldest][-4 * READING_MAX_ROWS :]
+        return True
+
+    def reading(self) -> dict | None:
+        """How the thermostat runs its heating (``learn_reading``)."""
+        return learn_reading({kind: [r[1:] for r in rows] for kind, rows in self.heat_runs.items()})
+
+    def note_frost_days(self, days: Iterable[DayInputs]) -> int:
+        """``note_frost`` for days in date order, each linked to the next."""
+        ordered = sorted(days, key=lambda x: x.date)
+        n = 0
+        for i, d in enumerate(ordered):
+            nxt = ordered[i + 1] if i + 1 < len(ordered) else None
+            next_top = None
+            if nxt is not None and (date.fromisoformat(nxt.date) - date.fromisoformat(d.date)).days == 1:
+                next_top = nxt.indoor_top[0] if nxt.indoor_top else None
+            n += self.note_frost(d, next_top)
+            self.note_runs(d)
+        return n
 
     def _note_date(self, day: str) -> None:
         self.dates.append(day)
@@ -637,17 +901,24 @@ class TwinFit:
         s = self.sums[0][az].plus(self.sums[1][az]) if fold is None else self.sums[fold][az]
         return s.solve()
 
-    def aux_rule(self) -> dict | None:
-        return learn_aux_rule(self.aux_starts)
+    def aux_rule(self, thermostat: dict | None = None) -> dict | None:
+        """The strip rule: learned from the starts, with ``thermostat`` settings over it."""
+        return thermostat_rule(learn_aux_rule(self.aux_starts), thermostat)
 
-    def model_for(self, day: DayInputs, base=None) -> TwinHouseModel | None:
+    def frost(self, fold: int | None = None) -> dict | None:
+        """The frost adjustment from one fold's hours, or all of them (``None``)."""
+        rows = self.frost_hours if fold is None else [r for r in self.frost_hours if fold_of(r[0]) == fold]
+        return learn_frost(rows)
+
+    def model_for(self, day: DayInputs, base=None, thermostat: dict | None = None) -> TwinHouseModel | None:
         """The model that simulates every arm of ``day``: the other fold's fit.
 
         None when that fold has fewer than ``TWIN_FIT_MIN_DAYS`` valid days,
         or has seen under ``TWIN_FIT_MIN_MODE_H`` of runtime in the mode that
         carries most of this day's runtime. ``base`` (the active
         ``PerformanceModel``, optional) supplies differentials, balance point
-        and watts.
+        and watts. ``thermostat`` is the thermostat's own thresholds
+        (``thermostat_rule``), for the days it ran with them.
         """
         other = 1 - fold_of(day.date)
         if not self.fold_ready(other):
@@ -665,9 +936,11 @@ class TwinFit:
             heat_differential=getattr(base, "heat_differential", 1.0) if base is not None else 1.0,
             cool_differential=getattr(base, "cool_differential", 1.0) if base is not None else 1.0,
             heat_balance_point=getattr(base, "heat_balance_point", 25.0) if base is not None else 25.0,
-            aux_rule=self.aux_rule(),
+            aux_rule=self.aux_rule(thermostat),
             rated_power_watts=getattr(base, "rated_power_watts", 3500.0) if base is not None else 3500.0,
             aux_power_watts=getattr(base, "aux_power_watts", 10000.0) if base is not None else 10000.0,
+            frost=self.frost(other),
+            reading=self.reading(),
         )
 
     def sun_for(self, day: DayInputs, prev: DayInputs | None) -> list[tuple]:
@@ -683,6 +956,8 @@ class TwinFit:
             "heat_h": [round(self.mode_hours(f, "heat"), 1) for f in (0, 1)],
             "cool_h": [round(self.mode_hours(f, "cool"), 1) for f in (0, 1)],
             "aux_rule": self.aux_rule(),
+            "frost": self.frost(),
+            "reading": self.reading(),
             "coefficients": None if beta is None else dict(zip(FEATURES, (round(b, 4) for b in beta), strict=True)),
         }
 
@@ -697,6 +972,10 @@ class TwinFit:
             "dates": list(self.dates),
             "last_date": self.last_date,
             "aux_starts": [list(s) for s in self.aux_starts],
+            "frost_hours": [list(r) for r in self.frost_hours],
+            "frost_dates": list(self.frost_dates),
+            "heat_runs": {k: [list(r) for r in v] for k, v in self.heat_runs.items()},
+            "run_dates": list(self.run_dates),
         }
 
     @classmethod
@@ -715,4 +994,11 @@ class TwinFit:
         out.dates = [str(d) for d in data.get("dates", [])]
         out.last_date = data.get("last_date")
         out.aux_starts = [list(s) for s in data.get("aux_starts", [])][-TWIN_AUX_MAX_STARTS:]
+        out.frost_hours = [list(r) for r in data.get("frost_hours", [])][-FROST_MAX_ROWS:]
+        out.frost_dates = [str(d) for d in data.get("frost_dates", [])]
+        stored = data.get("heat_runs")
+        out.heat_runs = (
+            {k: [list(r) for r in v][-READING_MAX_ROWS:] for k, v in stored.items()} if isinstance(stored, dict) else {}
+        )
+        out.run_dates = [str(d) for d in data.get("run_dates", [])]
         return out

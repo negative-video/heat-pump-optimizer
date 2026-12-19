@@ -336,16 +336,16 @@ class TestMixin:
         c = _Coordinator()
         c._aux_heat_type = "electric_strip"
         model = PerformanceModel.from_defaults()
-        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda: None))
+        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda thermostat=None: None))
         assert not hasattr(c._apply_strip_rule(model), "aux_rule")  # not learned yet
         rule = {"runtime_min": 35.0, "lockout_f": 38.0}
-        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda: rule))
+        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda thermostat=None: rule))
         assert c._apply_strip_rule(model).aux_rule == rule
 
     def test_no_strip_rule_for_a_gas_furnace(self):
         c = _Coordinator()
         c._aux_heat_type = "gas"
-        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda: {"runtime_min": 35.0, "lockout_f": 38.0}))
+        c.twin_ledger = SimpleNamespace(fit=SimpleNamespace(aux_rule=lambda thermostat=None: {"runtime_min": 35.0, "lockout_f": 38.0}))
         assert not hasattr(c._apply_strip_rule(PerformanceModel.from_defaults()), "aux_rule")
 
     def test_unwatched_strips_are_estimated_from_the_meter(self):
