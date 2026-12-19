@@ -1544,7 +1544,7 @@ function renderHouse(d, L) {
     : "No forecast scores yet.";
   return `${tiles([
     tile("Time constant", fmt(M.time_constant_h, 0), { unit: "h", sub: "drift toward outdoors" }),
-    M.aux_threshold_learned ? tile("Backup heat below", fmt(tA(M.aux_threshold), 0), { unit: unitName(), sub: "learned" }) : "",
+    M.aux_threshold_learned ? tile("Backup heat below", fmt(tA(M.aux_threshold), 0), { unit: unitName(), sub: M.aux_threshold_source === "thermostat" ? "thermostat setting" : "learned" }) : "",
     tile("Model coverage", fmt(M.confidence, 0), { unit: "%", sub: "of your outdoor range measured" }),
   ])}
   ${checkpointCard(d)}
@@ -1949,34 +1949,76 @@ function twinDaily(tw, W) {
   );
 }
 
-function degreeChart(tw, W) {
+/**
+ * What one more degree of comfort adds to a day, by how cold the day is.
+ * The line is the trend in metered energy; each dot is the twin's runs of the
+ * real days in one outdoor band, with how many days it rests on. Drawn in
+ * money when a rate is set, like the tiles above it.
+ */
+function degreeChart(tw, W, d) {
   const deg = tw.degree || {};
   const up = (deg.up && deg.up.bins) || deg.bins || [];
   const fit = deg.fit;
   if (!up.length && !fit) return empty("Needs about 10 days of heating or cooling this season.");
   const cooling = deg.season === "cool";
   const step = num(deg.step_f) || 1;
+  // The price of a kWh, from today's figure: the same one the tile shows.
+  const tk = num((deg.up || {}).today_kwh);
+  const tc = num((deg.up || {}).today_cost);
+  const price = d && hasRate(d) && tk > 0 && tc != null ? tc / tk : null;
+  const inMoney = price != null;
+  const val = (b) => (inMoney ? (num(b.cost) != null ? b.cost : b.kwh * price) : b.kwh);
+  const show = (v) => (inMoney ? money(v) : kwh(v, 2));
   const reg = (t) => {
     if (!fit) return null;
     const b = fit.balance;
-    return cooling ? fit.slope * (Math.max(0, t - (b - step)) - Math.max(0, t - b)) : fit.slope * (Math.max(0, b + step - t) - Math.max(0, b - t));
+    const k = cooling ? fit.slope * (Math.max(0, t - (b - step)) - Math.max(0, t - b)) : fit.slope * (Math.max(0, b + step - t) - Math.max(0, b - t));
+    return inMoney ? k * price : k;
   };
   const fs = up.map((b) => b.bin + 2.5);
   const fLo = Math.min(...fs, cooling ? 65 : 20) - 5;
   const fHi = Math.max(...fs, cooling ? 90 : 55) + 5;
-  const ts = [];
-  for (let t = fLo; t <= fHi; t += 0.5) ts.push(t);
-  const yHi = Math.max(1, ...up.map((b) => b.kwh), ...ts.map((t) => reg(t) || 0)) * 1.15;
   const sStep = U.celsius ? 5 : 10;
   const xLo = Math.floor(tA(fLo) / sStep) * sStep;
   const xHi = Math.ceil(tA(fHi) / sStep) * sStep;
-  const under = (sx, sy) => (fit ? `<path d="${path(ts.map((t) => [sx(tA(t)), sy(reg(t))]))}" class="ln sp thin"/>` : "");
-  const points = up.map((b) => ({ x: tA(b.bin + 2.5), y: b.kwh, r: 4.5, cls: cooling ? "cool" : "heat", title: `${temp(b.bin, 0)} to ${temp(b.bin + 5, 0)}: ${kwh(b.kwh, 2)} for 1°, ${plural(b.n, "day", "days")}` }));
+  // The trend runs the width of the chart.
+  const toF = (v) => (U.celsius ? (v * 9) / 5 + 32 : v);
+  const ts = [];
+  for (let t = toF(xLo); t <= toF(xHi) + 1e-6; t += 0.5) ts.push(t);
+  const yHi = Math.max(inMoney ? 0.1 : 1, ...up.map(val), ...ts.map((t) => reg(t) || 0)) * 1.25;
+  // "Little", not "no": a mild day can still have a cold night, which the twin sees and a trend cannot.
+  const mild = cooling ? "little cooling below" : "little heating above";
+  let zoneLabelled = false;
+  const under = (sx, sy, p) => {
+    if (!fit) return "";
+    const out = [];
+    // Days too mild to need the system: a degree costs nothing there.
+    const edge = sx(tA(fit.balance));
+    const [z0, z1] = cooling ? [sx(xLo), edge] : [edge, sx(xHi)];
+    if (z1 - z0 > 4) {
+      out.push(`<path d="M${z0.toFixed(1)},${p.top.toFixed(1)}H${z1.toFixed(1)}V${p.bot.toFixed(1)}H${z0.toFixed(1)}Z" class="band"/>`);
+      if (z1 - z0 >= 120) {
+        out.push(label((z0 + z1) / 2, p.top + 14, `${mild} ${temp(fit.balance, 0)}`, { anchor: "middle" }));
+        zoneLabelled = true;
+      }
+    }
+    out.push(`<path d="${path(ts.map((t) => [sx(tA(t)), sy(reg(t))]))}" class="ln sp thin"/>`);
+    // How many days each dot rests on, where there is room to say so.
+    const gap = up.length > 1 ? Math.abs(sx(tA(up[1].bin)) - sx(tA(up[0].bin))) : 99;
+    if (gap >= 30) for (const b of up) out.push(label(sx(tA(b.bin + 2.5)), sy(val(b)) - 9, plural(b.n, "day", "days"), { anchor: "middle" }));
+    return out.join("");
+  };
+  const points = up.map((b) => ({ x: tA(b.bin + 2.5), y: val(b), r: 4.5, cls: cooling ? "cool" : "heat", title: `${temp(b.bin, 0)} to ${temp(b.bin + 5, 0)}: ${show(val(b))} for 1°, ${plural(b.n, "day", "days")}` }));
   const k = num(deg.k);
+  const days = sum(up.map((b) => num(b.n) || 0));
+  const drawn = scatter({ key: "degree", W, h: 170, label: "What one degree costs by outdoor temperature", x: { lo: xLo, hi: xHi, tick: (v) => `${tickLabel(v)}°` }, y: { lo: 0, hi: yHi, unit: inMoney ? "Cost per day for 1°" : "kWh per day for 1°", tick: inMoney ? (v) => money(v) : undefined }, points, under });
+  const lines = [];
+  if (fit && !zoneLabelled) lines.push(`${mild} ${temp(fit.balance, 0)}`);
+  if (up.length && k != null && degreeAgrees(deg)) lines.push(`${Math.abs(k - 1) < 0.05 ? `Over ${plural(days, "day", "days")} the twin agrees with your meter's trend.` : `Over ${plural(days, "day", "days")} the twin puts a degree at ${fmt(k, 1)} times your meter's trend.`} Dots on few days scatter.`);
   return (
-    legend([[cooling ? "k-dot k-cool" : "k-dot k-heat", "Twin, by outdoor temperature"], fit && ["k-sp", "From your energy use"]]) +
-    scatter({ key: "degree", W, h: 160, label: "What one degree costs by outdoor temperature", x: { lo: xLo, hi: xHi, tick: (v) => `${tickLabel(v)}°` }, y: { lo: 0, hi: yHi, unit: "kWh per day for 1°" }, points, under }) +
-    (fit ? `<div class="statline"><span>no heating or cooling needed near ${temp(fit.balance, 0)}</span></div>` : "") +
+    legend([up.length && [cooling ? "k-dot k-cool" : "k-dot k-heat", "Twin, real days grouped by outdoor temperature"], fit && ["k-sp", "Your meter's trend"]]) +
+    drawn +
+    (lines.length ? `<div class="statline">${lines.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : "") +
     (k != null && !degreeAgrees(deg) ? note(`The twin puts a degree at ${fmt(k, 1)} times what your meter's trend does. Unsettled, so no single figure is shown.`) : "")
   );
 }
@@ -2076,7 +2118,7 @@ function renderSavings(d, L) {
   const yoyReal = yoy.some((r) => !r.within_noise);
   return `${savingsTiles(d)}
   ${flow(L, [
-    (W) => card("Cost of a degree", degreeChart(tw, W), { meta: "modeled", help: "Extra energy per day for one more degree of comfort, by outdoor temperature. Dots are from the twin and the line is fitted to metered energy." }),
+    (W) => card("Cost of a degree", degreeChart(tw, W, d), { meta: "modeled", help: "What one more degree of comfort adds to a day, by how cold the day is. The line is the trend in your metered energy: the same on every day that needs the system, nothing on mild days. Each dot is the twin simulating the real days in one outdoor band, a degree apart." }),
     auxHours > 0.05 && ((W) => card("Backup heat", auxDays(tw, W), { meta: "last 30 days", help: "Hours of backup (strip) heat each day, by cause." })),
     yoyReal && (() => card("Same weather, last year", yoyTable(yoy), { meta: "running time", help: "Running time this year against last year in the same weather, split into house and settings. Months within noise are left out." })),
   ])}

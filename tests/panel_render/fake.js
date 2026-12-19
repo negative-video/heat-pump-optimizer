@@ -268,7 +268,7 @@ function buildBase(scenario) {
         : { resist: { confidence: 4, observations: 120 } },
       chart: chart(mature ? 1 : 0.02),
       time_constant_h: mature ? 26.4 : null, heating_rate: mature ? 1.43 : null, cooling_rate: mature ? -2.1 : null,
-      aux_threshold: mature ? 27.5 : null, aux_threshold_learned: mature, mae: mature ? 0.31 : null, bias: mature ? -0.08 : null,
+      aux_threshold: mature ? 27.5 : null, aux_threshold_learned: mature, aux_threshold_source: "learned", mae: mature ? 0.31 : null, bias: mature ? -0.08 : null,
       prediction_error: 0.1, tactical: { state: "on_track", correction: 0 },
     },
     learning: {

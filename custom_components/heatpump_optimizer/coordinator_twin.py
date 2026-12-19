@@ -536,4 +536,10 @@ class TwinMixin:
             _LOGGER.debug("Power history merge failed", exc_info=True)
             counts["power_hours"] = 0
         self._twin_summary_cache = None
+        # What the import taught about the thermostat (how early it starts, where it
+        # cuts in) changes the forecast, which otherwise waits hours for the next plan.
+        try:
+            await self.async_force_reoptimize()
+        except Exception:  # noqa: BLE001 - the import itself has succeeded
+            _LOGGER.debug("Forecast rebuild after import failed", exc_info=True)
         return counts

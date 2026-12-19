@@ -728,3 +728,26 @@ class TestCoordinator:
         c = _Power({}, TwinFit(40.0, -80.0))
         model = c._apply_strip_rule(PerformanceModel.from_defaults())
         assert not hasattr(model, "aux_rule") and not hasattr(model, "frost") and not hasattr(model, "reading")
+
+
+# ── The panel shows the thermostat's setting, where one is entered ──
+
+
+def test_the_panel_shows_the_thermostat_setting_over_the_learned_threshold():
+    from custom_components.heatpump_optimizer.coordinator_dashboard import DashboardMixin
+
+    class _Dash(DashboardMixin):
+        def __init__(self, settings):
+            self._settings = settings
+
+        def _twin_thermostat(self):
+            return self._settings
+
+    learned = {"aux_heat_threshold_f": 30.6, "aux_heat_threshold_learned": True}
+    shown = _Dash({"aux_max_outdoor_f": 28.0})._aux_threshold_shown(learned)
+    assert shown == {"aux_threshold": 28.0, "aux_threshold_learned": True, "aux_threshold_source": "thermostat"}
+    # Entered before anything is learned, it still shows.
+    assert _Dash({"aux_max_outdoor_f": 28.0})._aux_threshold_shown({})["aux_threshold_learned"] is True
+    shown = _Dash({})._aux_threshold_shown(learned)
+    assert shown == {"aux_threshold": 30.6, "aux_threshold_learned": True, "aux_threshold_source": "learned"}
+

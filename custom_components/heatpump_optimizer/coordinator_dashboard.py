@@ -342,6 +342,22 @@ class DashboardMixin:
         payload["generated"] = local_now.strftime("%Y-%m-%dT%H:%M")
         return payload
 
+    def _aux_threshold_shown(self, d: dict[str, Any]) -> dict[str, Any]:
+        """The outdoor temperature below which backup heat is expected, and where it came from.
+
+        The thermostat's own setting, where it is entered, over the learned
+        figure: it is the one the simulations use.
+        """
+        thermostat = self._twin_thermostat() if hasattr(self, "_twin_thermostat") else {}
+        setting = thermostat.get("aux_max_outdoor_f")
+        if setting is not None:
+            return {"aux_threshold": setting, "aux_threshold_learned": True, "aux_threshold_source": "thermostat"}
+        return {
+            "aux_threshold": d.get("aux_heat_threshold_f"),
+            "aux_threshold_learned": d.get("aux_heat_threshold_learned"),
+            "aux_threshold_source": "learned",
+        }
+
     def _panel_sections(self) -> dict[str, Any]:
         """What the panel shows that it used to read from entity attributes.
 
@@ -349,6 +365,7 @@ class DashboardMixin:
         kWh; money is in Home Assistant's currency.
         """
         d = self.data or {}
+        aux_shown = self._aux_threshold_shown(d)
         try:
             thermo = self.thermostat.read_state()
         except (AttributeError, TypeError, ValueError):
@@ -404,8 +421,7 @@ class DashboardMixin:
                 "time_constant_h": d.get("thermal_time_constant_hours"),
                 "heating_rate": d.get("effective_heating_capacity"),
                 "cooling_rate": d.get("effective_cooling_capacity"),
-                "aux_threshold": d.get("aux_heat_threshold_f"),
-                "aux_threshold_learned": d.get("aux_heat_threshold_learned"),
+                **aux_shown,
                 "mae": d.get("model_accuracy_mae"),
                 "bias": d.get("model_bias"),
                 "prediction_error": d.get("prediction_error"),

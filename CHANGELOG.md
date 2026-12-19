@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.1
+
+### Changed
+
+- **The "Cost of a degree" chart is easier to read.** It is drawn in money when a rate is set, like the tiles above it. The mild days where a degree costs little are shaded and labelled, each dot says how many days it rests on, and one line says how closely the twin and the meter's trend agree.
+
+### Fixed
+
+- **The backup heat threshold on the dashboard is the thermostat's setting, where one is entered.** It showed the older learned figure, which the simulations no longer use.
+- **Importing thermostat history rebuilds the forecast.** What the import taught about the thermostat used to wait for the next scheduled plan, up to four hours.
+
 ## 0.13.0
 
 The twin's thermostat now behaves like the one on the wall. On the development house the twin's strip heat over a winter of history went from 0.82 times the real hours to 1.01, and its compressor hours from 1.26 times to 1.09.

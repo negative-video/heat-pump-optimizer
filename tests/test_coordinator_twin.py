@@ -181,6 +181,27 @@ class TestImportAndMerge:
         assert stub.twin_ledger.records["2025-01-05"]["source"] == "import"
         assert "2026-01-01" in stub.twin_ledger.records  # live days kept
 
+    def test_an_import_rebuilds_the_forecast(self, tmp_path):
+        # What it taught about the thermostat should not wait hours for the next plan.
+        stub = _Stub(10.0)
+        calls = []
+
+        async def _replan():
+            calls.append(1)
+
+        stub.async_force_reoptimize = _replan
+        self._import(stub, self._export(tmp_path, rooms=True))
+        assert calls == [1]
+
+    def test_a_failed_forecast_rebuild_does_not_fail_the_import(self, tmp_path):
+        stub = _Stub(10.0)
+
+        async def _replan():
+            raise RuntimeError("no forecast")
+
+        stub.async_force_reoptimize = _replan
+        assert self._import(stub, self._export(tmp_path, rooms=True))["merged"] == 2
+
     def test_thermostat_only_days_feed_the_runtime_views_only(self, tmp_path):
         stub = _Stub(10.0)
         counts = self._import(stub, self._export(tmp_path, rooms=False))
