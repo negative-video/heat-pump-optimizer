@@ -29,6 +29,7 @@ from ..dashboard_archive import fit_runtime_to_weather
 from ..engine.twin import (
     DEFAULT_REFERENCE_COOL_F,
     DEFAULT_REFERENCE_HEAT_F,
+    SETBACK_DEPTHS,
     STEP_MINUTES,
     DayInputs,
     DayResult,
@@ -39,12 +40,16 @@ from ..engine.twin import (
     build_typical_schedule,
     can_simulate,
     classify_aux,
+    comfort_miss_hours,
+    depth_schedule,
     energy_kwh,
     hourly_kwh,
     learn_preheat,
     resolve_watts,
     run_scenario,
+    setback_program,
     setpoint_row,
+    typical_slots,
     weighted_mean,
 )
 from ..engine.twin_house import TwinFit
@@ -76,6 +81,13 @@ DEGREE_BIN_F = 5
 DEGREE_MIN_BIN_DAYS = 2
 K_MIN_DAYS = 10
 K_MIN_R2 = 0.5
+# A degree over a month: the mean of the last WINDOW_DAYS days, times this.
+MONTH_DAYS = 30
+DEGREE_MONTH_MIN_DAYS = 7
+
+# Setback depth: the stored days it is run over, and the fewest that count.
+DEPTH_DAYS = 21
+DEPTH_MIN_DAYS = 7
 HEAT_BALANCE_RANGE = range(45, 71)
 COOL_BALANCE_RANGE = range(60, 81)
 
@@ -587,6 +599,9 @@ class TwinLedger:
         self.metered_backfilled = False
         # One degree of the user's scale in F: 1, or 1.8 for °C.
         self.degree_step = 1.0
+        # The last ``setback_depths`` result. Not stored: it is run again
+        # from the kept days after a restart and after each day closes.
+        self.depth: dict | None = None
         # The household's typical schedule by season, kept from the last time
         # there were enough uncontrolled days to build it, so the optimizer's
         # effect can still be measured after months of control.
@@ -1571,6 +1586,11 @@ class TwinLedger:
 
         price_now = self._recent_weighted("price_w", price)
         co2_now = self._recent_weighted("co2_w", co2)
+        # The month figure rests on the window's days of this season.
+        recent = [r for r in same if r["actual"]["out"] is not None][-WINDOW_DAYS:]
+        recent_dates = {r["date"] for r in recent}
+        # What those days took, on the meter's scale as the twin's differences are.
+        recent_e = sum(actual_e(r) for r in recent) / len(recent) if recent else 0.0
 
         def one_way(up: bool) -> dict:
             arm = "warmer" if up else "setback"
@@ -1585,6 +1605,7 @@ class TwinLedger:
                 grams = _add_priced(0.0, r, arm, ea, er, gc, "co2_w", co2)
                 days.append(
                     (
+                        r["date"],
                         r["actual"]["out"],
                         kwh,
                         None if cost is None else sign * cost,
@@ -1592,7 +1613,7 @@ class TwinLedger:
                     )
                 )
             bins: dict[int, list[tuple]] = defaultdict(list)
-            for t, kwh, cost, grams in days:
+            for _, t, kwh, cost, grams in days:
                 bins[int(math.floor(t / DEGREE_BIN_F) * DEGREE_BIN_F)].append((kwh, cost, grams))
 
             def mean(values: list) -> float | None:
@@ -1625,10 +1646,40 @@ class TwinLedger:
                         today["cost"] = today["kwh"] * price_now
                     if today["co2_g"] is None and co2_now is not None:
                         today["co2_g"] = today["kwh"] * co2_now
+            # The same degree over a month of the weather just had.
+            month = {"kwh": None, "cost": None, "co2_g": None}
+            last = [d for d in days if d[0] in recent_dates]
+            if trusted and len(last) >= DEGREE_MONTH_MIN_DAYS:
+                month["kwh"] = MONTH_DAYS * sum(d[2] for d in last) / len(last)
+                for key, col in (("cost", 3), ("co2_g", 4)):
+                    vals = [d[col] for d in last]
+                    if all(v is not None for v in vals):
+                        month[key] = MONTH_DAYS * sum(vals) / len(vals)
+                month_source = "twin"
+            elif fit is not None and len(recent) >= DEGREE_MONTH_MIN_DAYS:
+                month["kwh"] = MONTH_DAYS * sum(c_reg(r["actual"]["out"], up) for r in recent) / len(recent)
+                month_source = "regression"
+            else:
+                month_source = None
+            if month["kwh"] is not None:
+                if month["cost"] is None and price_now is not None:
+                    month["cost"] = month["kwh"] * price_now
+                if month["co2_g"] is None and co2_now is not None:
+                    month["co2_g"] = month["kwh"] * co2_now
+            share = None
+            if month["kwh"] is not None and recent_e > 0:
+                share = month["kwh"] / MONTH_DAYS / recent_e
+            days = [d[1:] for d in days]
             return {
                 "today_kwh": _r(today["kwh"], 3),
                 "today_cost": _r(today["cost"], 3),
                 "today_co2_g": _r(today["co2_g"], 0),
+                "month_kwh": _r(month["kwh"], 1),
+                "month_cost": _r(month["cost"], 2),
+                "month_co2_g": _r(month["co2_g"], 0),
+                "month_share": _r(share, 3),
+                "month_days": len(last) if month_source == "twin" else len(recent) if month_source else 0,
+                "month_source": month_source,
                 "source": source,
                 "bins": bin_rows if trusted else [],
                 "days": days,
@@ -1654,6 +1705,136 @@ class TwinLedger:
             "today_cost": up["today_cost"],
             "source": up["source"],
             "bins": up["bins"],
+        }
+
+    def setback_depths(self, base_model: Any = None, price: float | None = None) -> dict | None:
+        """What a setback of each depth saves, from the stored days run again.
+
+        Every run holds the schedule's comfort setpoint and sets back by one
+        of ``SETBACK_DEPTHS`` through the schedule's own setback hours
+        (``setback_program``). Each depth is one continuous run across the
+        kept days, with the thermostat's early start and backup heat rules as
+        the twin has them, and is compared with the run that never sets back.
+        A day that starts a chain is a warm-up and is not counted.
+
+        Heavy (about a hundred day runs): call it from an executor on a copy.
+        None until the twin is trusted and ``DEPTH_MIN_DAYS`` days count.
+        """
+        acc = self.accuracy()
+        if acc["grade"] not in TRUSTED_GRADES:
+            return None
+        gc = _gain_clamped(acc["gain"])
+        valid = self.valid_records()
+        if not valid:
+            return None
+        heating = heating_season(valid[-WINDOW_DAYS:])
+        cooling = not heating
+        dates = [
+            d
+            for d in sorted(self.inputs)
+            if self.in_era(d)
+            and (rec := self.records.get(d)) is not None
+            and rec.get("simulated")
+            and rec.get("source") != "import"
+            and not rec.get(OLD_MODEL_KEY)
+            and is_heating_day(rec) == heating
+            and self.inputs[d].indoor_start is not None
+            and can_simulate(self.inputs[d])
+        ][-DEPTH_DAYS:]
+        if len(dates) < DEPTH_MIN_DAYS:
+            return None
+        typical = self.typical.get("heat" if heating else "cool") or build_typical_schedule(
+            self.inputs.values(), dates[-1], self.tz
+        )
+        slots = typical["weekday"] if typical else typical_slots([self.inputs[d] for d in dates], self.tz)
+        program = setback_program(slots, cooling)
+        if program is None:
+            return None
+        step = self.degree_step
+        preheat = self.preheat
+        sums = {n: {"e": 0.0, "cost": 0.0, "aux_h": 0.0, "late_h": 0.0} for n in SETBACK_DEPTHS}
+        priced = True
+        counted = 0
+        ends: dict[int, float] = {}
+        prev_date: str | None = None
+        for d in dates:
+            inputs = self.inputs[d]
+            model = self.fit.model_for(inputs, base_model, self._thermostat_for(inputs))
+            if model is None:
+                ends, prev_date = {}, None
+                continue
+            linked = prev_date is not None and (date.fromisoformat(d) - date.fromisoformat(prev_date)).days == 1
+            continuing = linked and len(ends) == len(SETBACK_DEPTHS)
+            sun = self.fit.sun_for(inputs, self.inputs.get(prev_date) if linked else None)
+            watts = _watts_of(self.records[d])
+            day: dict[int, dict] = {}
+            for n in SETBACK_DEPTHS:
+                res = run_scenario(
+                    model,
+                    inputs,
+                    depth_schedule(inputs, program, n * step, self.tz, cooling),
+                    ends[n] if continuing else inputs.indoor_start,
+                    sun,
+                    preheat=preheat,
+                )
+                if res is None:
+                    break
+                hourly = hourly_kwh(res.heat_min_hourly, res.cool_min_hourly, res.aux_min_hourly, watts)
+                rate = _priced(hourly, inputs)["price_w"]
+                rate = price if rate is None else rate
+                e = energy_kwh(res.heat_h, res.cool_h, res.aux_h, watts)
+                day[n] = {
+                    "e": e,
+                    "cost": None if rate is None else e * rate,
+                    "aux_h": res.aux_h,
+                    "late_h": comfort_miss_hours(res.indoor_hourly, inputs, program, self.tz, cooling),
+                    "end": res.end_temp,
+                }
+            if len(day) < len(SETBACK_DEPTHS):
+                ends, prev_date = {}, None
+                continue
+            ends, prev_date = {n: day[n]["end"] for n in SETBACK_DEPTHS}, d
+            if not continuing:
+                continue
+            counted += 1
+            for n in SETBACK_DEPTHS:
+                for key in ("e", "aux_h", "late_h"):
+                    sums[n][key] += day[n][key]
+                if day[n]["cost"] is None:
+                    priced = False
+                else:
+                    sums[n]["cost"] += day[n]["cost"]
+        if counted < DEPTH_MIN_DAYS:
+            return None
+        hold = sums[SETBACK_DEPTHS[0]]
+        rows = [
+            {
+                "depth": n,
+                "saved_kwh": _r((hold["e"] - sums[n]["e"]) / gc / counted, 3),
+                "saved_cost": _r((hold["cost"] - sums[n]["cost"]) / gc / counted, 3) if priced else None,
+                "aux_h": _r(sums[n]["aux_h"] / counted, 2),
+                "late_h": _r(sums[n]["late_h"] / counted, 2),
+            }
+            for n in SETBACK_DEPTHS
+        ]
+        window = program["window"]
+        # The setback hours as local minutes of the day: where they start and end.
+        edges = [i for i in range(len(window)) if window[i] and not window[i - 1]]
+        stops = [i for i in range(len(window)) if not window[i] and window[i - 1]]
+        per_slot = 24 * 60 // len(window)
+        return {
+            "season": "heat" if heating else "cool",
+            "step_f": step,
+            "comfort_f": program["comfort"],
+            "hours": _r(program["hours"], 2),
+            "starts": [i * per_slot for i in edges],
+            "ends": [i * per_slot for i in stops],
+            "from_schedule": program["from_schedule"],
+            "own_depth_f": _r(program["own_depth"], 1),
+            "days": counted,
+            "hold_kwh": _r(hold["e"] / gc / counted, 2),
+            "hold_cost": _r(hold["cost"] / gc / counted, 2) if priced else None,
+            "rows": rows,
         }
 
     def _recent_weighted(self, key: str, fallback: float | None) -> float | None:
@@ -1988,6 +2169,7 @@ class TwinLedger:
             "effect": effect,
             "arms": arm_rows,
             "degree": deg,
+            "setback": self.depth,
             "aux": aux,
             "yoy": self.year_over_year(watts),
             "daily": daily,

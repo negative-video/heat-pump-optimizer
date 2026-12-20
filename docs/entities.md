@@ -60,7 +60,7 @@ Attributes:
 | **Indoor temperature** | `house_temperature` (H), `thermostat_temperature`, `thermostat_offset` (this cycle's thermostat minus H), `room_average` (the plain average of the room sensors), `entities`, `thermostat_entities` (room sensors on the thermostat's own device) |
 | **Feels-like temperature** | `indoor_humidity` |
 | **Optimizer savings (30 days)** | `cost`, `co2_g`, `days`, `arm` (`schedule` or `plan`), `band_pct` (the twin's uncertainty), `grade` |
-| **One degree, energy today** | `cost`, `co2_g`, `setback_kwh`, `setback_cost`, `setback_co2_g` (what a degree back saves), `source` (`twin` or `regression`), `season` |
+| **One degree, energy today** | `cost`, `co2_g`, `month_kwh`, `month_cost`, `month_share` (the same degree over a month of the recent weather, and its share of heating or cooling), `setback_kwh`, `setback_cost`, `setback_co2_g` (what a degree back saves), `source` (`twin` or `regression`), `season` |
 | **Cost of one degree today** | `kwh`, `co2_g`, `setback_saves`, `setback_kwh`, `setback_co2_g`, `source`, `season` |
 | **HVAC power** | `source` (`measured`, `fitted` or `rated`), `meter`, `meter_lag_hours`, `meter_error`, `hours_recorded`, `fit` (the learned draw by outdoor band, strip size and appliance terms) |
 | **Strip heat energy** | `signal` (what detects strip heat: `thermostat`, `sensor`, `duct` or `none`), `duct_compressor_level_f` (supply air the duct probe has learned for the compressor alone; strips read 12°F above it), `estimated_from_meter_hours` (strip hours the whole-home meter suggests for hours nothing was watching; not in the total) |

@@ -185,6 +185,8 @@ class TwinMixin:
         # restart.
         if self.twin_ledger.pending_ready(base_model):
             self._schedule_twin_catch_up()
+        # The setback depth runs take in the day just closed.
+        self._schedule_twin_depth()
 
     def _twin_outdoor_humidity(self) -> float | None:
         """Outdoor relative humidity now, from the configured sensors; None when stale or absent."""
@@ -208,6 +210,45 @@ class TwinMixin:
             entry.async_create_background_task(self.hass, coro, "hpo.twin_catch_up")
         else:
             self.hass.async_create_task(coro)
+
+    def _schedule_twin_depth(self) -> None:
+        """Start the setback depth runs in the background; a day close never waits on them."""
+        entry = getattr(self, "entry", None)
+        background = getattr(entry, "async_create_background_task", None)
+        plain = getattr(getattr(self, "hass", None), "async_create_task", None)
+        if background is not None:
+            background(self.hass, self.async_refresh_twin_depth(), "hpo.twin_depth")
+        elif plain is not None:
+            plain(self.async_refresh_twin_depth())
+
+    async def async_refresh_twin_depth(self) -> None:
+        """Run the setback depth comparison over the kept days, off the event loop.
+
+        Reads a copy of the ledger and changes nothing stored: the result
+        lives in memory and is rebuilt after a restart and at each day close.
+        """
+        if getattr(self, "_twin_depth_running", False):
+            return
+        self._twin_depth_running = True
+        try:
+            ledger = self.twin_ledger
+            ledger.degree_step = self._degree_step_f()
+            ledger.thermostat = self._twin_thermostat()
+            self._twin_set_location()
+            snapshot = ledger.to_dict()
+            tz = ledger.tz
+            base_model = self._get_active_model()
+            rate, _ = self._twin_prices_now()
+
+            def _run() -> dict | None:
+                return TwinLedger.from_dict(snapshot, tz).setback_depths(base_model, price=rate)
+
+            self._twin_depth = await self.hass.async_add_executor_job(_run)
+            self._twin_summary_cache = None
+        except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError, IndexError):
+            _LOGGER.debug("Setback depth runs failed", exc_info=True)
+        finally:
+            self._twin_depth_running = False
 
     # -- forecast under the thermostat's own schedule -----------------------
 
@@ -258,6 +299,8 @@ class TwinMixin:
         rate, co2 = self._twin_prices_now()
         ref_heat, ref_cool = self._twin_reference()
         self.twin_ledger.degree_step = self._degree_step_f()
+        # Kept here, not on the ledger: a background job can swap the ledger.
+        self.twin_ledger.depth = getattr(self, "_twin_depth", None)
         return self.twin_ledger.payload(
             datetime.now(UTC),
             rate=rate,
@@ -337,6 +380,9 @@ class TwinMixin:
             "twin_degree_cost": deg["today_cost"],
             "twin_degree_co2_g": deg["up"]["today_co2_g"],
             "twin_degree_source": deg["source"],
+            "twin_degree_month_kwh": deg["up"]["month_kwh"],
+            "twin_degree_month_cost": deg["up"]["month_cost"],
+            "twin_degree_month_share": deg["up"]["month_share"],
             "twin_degree_season": deg["season"],
             "twin_setback_kwh": deg["down"]["today_kwh"],
             "twin_setback_cost": deg["down"]["today_cost"],

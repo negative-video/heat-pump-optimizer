@@ -696,6 +696,97 @@ def schedule_arm_schedule(inputs: DayInputs, typical: dict | None, tz: tzinfo) -
     return out
 
 
+# ── Setback depth: the same comfort temperature, set back by more or less ──
+
+# Depths simulated, in degrees of the user's scale.
+SETBACK_DEPTHS = (0, 2, 4, 6, 8)
+# A schedule's own setback hours are used when they cover this much of a day.
+SETBACK_MIN_HOURS = 3.0
+SETBACK_MAX_HOURS = 16.0
+# A slot this far from the comfort setpoint is a setback slot.
+SETBACK_EDGE_F = 0.5
+# Without a usable schedule: 10 pm to 6 am.
+SETBACK_DEFAULT_HOURS = (22, 6)
+
+
+def setback_program(slots: list[list], cooling: bool = False) -> dict | None:
+    """The comfort setpoint and the setback hours in a typical schedule.
+
+    ``slots`` is one ``[mode, heat_sp, cool_sp]`` per 15-minute local slot
+    (``typical_slots``). Comfort is the warmest heat setpoint of the day (the
+    coolest cool setpoint in cooling season); the setback hours are the slots
+    the schedule holds at least ``SETBACK_EDGE_F`` short of it. A schedule
+    that sets back for under ``SETBACK_MIN_HOURS`` or over
+    ``SETBACK_MAX_HOURS`` (a flat hold, or a brief boost) gets 10 pm to 6 am.
+
+    Returns ``{"comfort", "window", "hours", "own_depth", "from_schedule"}``
+    with ``window`` one bool per slot and ``own_depth`` the schedule's own
+    mean setback over those slots in F, or None without a setpoint.
+    """
+    col = 2 if cooling else 1
+    values = [s[col] for s in slots]
+    known = [v for v in values if v is not None]
+    if not known:
+        return None
+    comfort = min(known) if cooling else max(known)
+
+    def gap(v: float | None) -> float:
+        if v is None:
+            return 0.0
+        return max(0.0, (v - comfort) if cooling else (comfort - v))
+
+    window = [gap(v) >= SETBACK_EDGE_F for v in values]
+    hours = sum(window) * TYPICAL_SLOT_MINUTES / 60.0
+    from_schedule = SETBACK_MIN_HOURS <= hours <= SETBACK_MAX_HOURS
+    if not from_schedule:
+        lo, hi = SETBACK_DEFAULT_HOURS
+        per_hour = 60 // TYPICAL_SLOT_MINUTES
+        window = [(i // per_hour) >= lo or (i // per_hour) < hi for i in range(len(values))]
+        hours = sum(window) * TYPICAL_SLOT_MINUTES / 60.0
+    inside = [gap(v) for v, w in zip(values, window, strict=True) if w]
+    return {
+        "comfort": float(comfort),
+        "window": window,
+        "hours": hours,
+        "own_depth": sum(inside) / len(inside) if inside else 0.0,
+        "from_schedule": from_schedule,
+    }
+
+
+def depth_schedule(inputs: DayInputs, program: dict, depth_f: float, tz: tzinfo, cooling: bool = False) -> list[list]:
+    """Comfort all day, ``depth_f`` short of it through the setback hours."""
+    start = inputs.start
+    comfort = program["comfort"]
+    window = program["window"]
+    out: list[list] = []
+    for minute in range(0, inputs.minutes, TYPICAL_SLOT_MINUTES):
+        slot = _local_slot(start, minute, tz)
+        d = depth_f if 0 <= slot < len(window) and window[slot] else 0.0
+        if cooling:
+            append_row(out, minute, "cool", None, comfort + d)
+        else:
+            append_row(out, minute, "heat", comfort - d, None)
+    return out
+
+
+def comfort_miss_hours(
+    indoor_hourly: list[float], inputs: DayInputs, program: dict, tz: tzinfo, cooling: bool = False
+) -> float:
+    """Hours outside the setback hours with the house over a degree short of comfort."""
+    start = inputs.start
+    comfort = program["comfort"]
+    window = program["window"]
+    total = 0
+    for h in range(min(inputs.hours, len(indoor_hourly))):
+        slot = _local_slot(start, h * 60 + 30, tz)
+        if 0 <= slot < len(window) and window[slot]:
+            continue
+        t = indoor_hourly[h]
+        if (t > comfort + OFF_SETPOINT_MARGIN_F) if cooling else (t < comfort - OFF_SETPOINT_MARGIN_F):
+            total += 1
+    return float(total)
+
+
 def eligible_arms(inputs: DayInputs) -> list[str]:
     """Arms computed for this day (section 4 table), before data availability.
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.0
+
+### Added
+
+- **Setback depth, on the Savings tab.** What setting back by 2°, 4°, 6° and 8° saves in a month against never setting back, for your comfort temperature and the hours your schedule sets back (10 pm to 6 am when it holds one temperature). Each depth is the twin running your last three weeks of days with your thermostat's early start and backup heat, so the chart shows where a deeper setback starts paying its savings back in the morning warm-up. It also says how much backup heat each depth adds and how long the house stays short of the comfort temperature. It is rebuilt after each day and after a restart, and changes nothing stored. A result smaller than the twin's own error against your meter moves to the drawer.
+- **One degree over a month.** A tile with what a degree more comfort costs over a month of the recent weather, and its share of your heating or cooling. The sensors carry it as `month_kwh`, `month_cost` and `month_share`.
+
+### Changed
+
+- **The one-degree tiles say each thing once.** "1° warmer, today" is the cost of holding a degree more for the whole of today. What a degree the other way saves rides on the same tile, since it is nearly always the same figure.
+
 ## 0.13.1
 
 ### Changed

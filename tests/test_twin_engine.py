@@ -639,3 +639,65 @@ def test_day_builder_ignores_rows_outside_day():
     b = _DayBuilder(date(2026, 1, 15), UTC)
     b.add(datetime(2026, 1, 16, 0, 5, tzinfo=UTC), {"Indoor Temperature": "62"}, lambda v: v, None)
     assert b.rows == 0
+
+
+class TestSetbackProgram:
+    def _slots(self, day=68.0, night=62.0, start_h=22, end_h=6):
+        from custom_components.heatpump_optimizer.engine.twin import TYPICAL_SLOTS
+
+        per = TYPICAL_SLOTS // 24
+        return [["heat", night if (i // per) >= start_h or (i // per) < end_h else day, None] for i in range(TYPICAL_SLOTS)]
+
+    def test_reads_comfort_and_the_setback_hours(self):
+        from custom_components.heatpump_optimizer.engine.twin import setback_program
+
+        p = setback_program(self._slots(start_h=23, end_h=5))
+        assert p["comfort"] == 68.0
+        assert p["hours"] == 6.0
+        assert p["own_depth"] == pytest.approx(6.0)
+        assert p["from_schedule"] is True
+
+    def test_a_flat_hold_gets_ten_to_six(self):
+        from custom_components.heatpump_optimizer.engine.twin import setback_program
+
+        p = setback_program(self._slots(night=68.0))
+        assert p["from_schedule"] is False
+        assert p["hours"] == 8.0
+        assert p["own_depth"] == 0.0
+        assert p["window"][0] and p["window"][-1] and not p["window"][48]
+
+    def test_cooling_sets_up_from_the_coolest_setpoint(self):
+        from custom_components.heatpump_optimizer.engine.twin import TYPICAL_SLOTS, setback_program
+
+        per = TYPICAL_SLOTS // 24
+        slots = [["cool", None, 80.0 if 9 <= i // per < 17 else 74.0] for i in range(TYPICAL_SLOTS)]
+        p = setback_program(slots, cooling=True)
+        assert p["comfort"] == 74.0
+        assert p["hours"] == 8.0
+        assert p["own_depth"] == pytest.approx(6.0)
+
+    def test_no_setpoints_no_program(self):
+        from custom_components.heatpump_optimizer.engine.twin import TYPICAL_SLOTS, setback_program
+
+        assert setback_program([["off", None, None]] * TYPICAL_SLOTS) is None
+
+    def test_depth_schedule_holds_comfort_outside_the_hours(self):
+        from custom_components.heatpump_optimizer.engine.twin import (
+            DayInputs,
+            comfort_miss_hours,
+            depth_schedule,
+            setback_program,
+        )
+
+        p = setback_program(self._slots())
+        day = DayInputs(
+            date="2026-01-05", start_utc="2026-01-05T00:00:00+00:00", hours=24, outdoor=[30.0] * 24, cloud=[None] * 24,
+            sun_up=[None] * 24, indoor_start=66.0, indoor=[66.0] * 24, setpoints=[[0, "heat", 66.0, None]], plan=[],
+            heat_min=[0.0] * 24, cool_min=[0.0] * 24, aux_min=[0.0] * 24, aux_runs=[],
+        )  # fmt: skip
+        assert depth_schedule(day, p, 4.0, UTC) == [[0, "heat", 64.0, None], [360, "heat", 68.0, None], [1320, "heat", 64.0, None]]
+        assert depth_schedule(day, p, 0.0, UTC) == [[0, "heat", 68.0, None]]
+        assert depth_schedule(day, p, 4.0, UTC, cooling=True)[0] == [0, "cool", None, 72.0]
+        # Cold through the night does not count; two cold hours after 6 am do.
+        indoor = [60.0] * 6 + [65.0, 66.5] + [68.0] * 16
+        assert comfort_miss_hours(indoor, day, p, UTC) == 2.0

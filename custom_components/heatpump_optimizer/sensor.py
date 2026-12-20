@@ -1275,6 +1275,10 @@ class CostOfADegreeSensor(OptimizerBaseSensor):
             "co2_g": data.get("twin_degree_co2_g"),
             "source": data.get("twin_degree_source"),
             "season": data.get("twin_degree_season"),
+            # The same degree over a month of the recent weather
+            "month_kwh": data.get("twin_degree_month_kwh"),
+            "month_cost": data.get("twin_degree_month_cost"),
+            "month_share": data.get("twin_degree_month_share"),
             # A degree of setback, the other way
             "setback_kwh": data.get("twin_setback_kwh"),
             "setback_cost": data.get("twin_setback_cost"),

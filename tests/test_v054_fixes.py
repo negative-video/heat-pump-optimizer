@@ -175,8 +175,10 @@ class TestCatchUpWithoutRestart:
         stub.hass.async_create_task = scheduled.append
         led.record_cycle = lambda *a, **k: (days[36], None)
         stub._record_twin_cycle(datetime(2026, 1, 1, tzinfo=UTC), SimpleNamespace(), 30.0, False, None, False, None)
-        assert len(scheduled) == 1
+        # The catch-up, then the setback depth runs every day close starts.
+        assert [c.__name__ for c in scheduled] == ["async_resimulate_twin_reference", "async_refresh_twin_depth"]
         asyncio.run(scheduled[0])
+        scheduled[1].close()
         assert stub.twin_ledger.pending_dates() == []
         assert stub.twin_ledger.records[days[36].date]["warmup"] is False
 
@@ -189,7 +191,9 @@ class TestCatchUpWithoutRestart:
         stub.hass.async_create_task = scheduled.append
         led.record_cycle = lambda *a, **k: (days[30], None)
         stub._record_twin_cycle(datetime(2026, 1, 1, tzinfo=UTC), SimpleNamespace(), 30.0, False, None, False, None)
-        assert scheduled == []
+        # Only the setback depth runs, which every day close starts.
+        assert [c.__name__ for c in scheduled] == ["async_refresh_twin_depth"]
+        scheduled[0].close()
         assert led.pending_dates() == [days[30].date]
 
     def test_import_runs_the_catch_up(self, tmp_path):

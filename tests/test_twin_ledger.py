@@ -500,3 +500,105 @@ class TestStripCostByCause:
         assert self._days().aux_stats("2026-01-10")["kwh_label"] == "fitted"
         assert self._days(aux_source="configured").aux_stats("2026-01-10")["kwh_label"] == "configured"
         assert self._days(aux_source="assumed").aux_stats("2026-01-10")["kwh_label"] == "assumed"
+
+
+class TestADegreeOverAMonth:
+    def _recs(self, n=40, slope_h=0.4):
+        recs = []
+        rng = random.Random(5)
+        for d in _days(n):
+            out = rng.uniform(20, 45)
+            heat = slope_h * (60 - out)
+            recs.append(
+                _rec(
+                    d,
+                    act=(heat, 0, 0),
+                    replay=(heat, 0, 0),
+                    arms={"warmer": (heat + slope_h, 0, 0), "setback": (heat - slope_h, 0, 0)},
+                    out=out,
+                )
+            )
+        return recs
+
+    def test_month_is_thirty_days_of_the_recent_mean(self):
+        led = _ledger_with(self._recs())
+        deg = led.degree(30.0, price=0.2)
+        # One degree is 0.4 h at 3 kW every day: 1.2 kWh a day, 36 kWh a month.
+        for way in ("up", "down"):
+            assert deg[way]["month_kwh"] == pytest.approx(36.0, rel=0.01)
+            assert deg[way]["month_cost"] == pytest.approx(7.2, rel=0.01)
+            assert deg[way]["month_source"] == "twin"
+            assert deg[way]["month_days"] == 30
+        # Its share of what those days took: one degree in the mean gap to the balance point.
+        win = led.window()
+        mean_e = sum(actual_e(r) for r in win) / len(win)
+        assert deg["up"]["month_share"] == pytest.approx(1.2 / mean_e, abs=0.002)
+
+    def test_an_untrusted_twin_uses_the_meters_trend(self):
+        recs = self._recs()
+        for r in recs:  # a replay far off the meter: grade poor
+            r["arms"]["replay"]["heat_h"] *= 2.0
+        led = _ledger_with(recs)
+        assert led.accuracy()["grade"] not in ("good", "fair")
+        deg = led.degree(30.0, price=0.2)
+        assert deg["up"]["month_source"] == "regression"
+        assert deg["up"]["month_kwh"] == pytest.approx(36.0, rel=0.1)
+
+    def test_too_few_days_says_nothing(self):
+        led = _ledger_with(self._recs(4))
+        deg = led.degree(30.0, price=0.2)
+        assert deg["up"]["month_kwh"] is None
+        assert deg["up"]["month_share"] is None
+        assert deg["up"]["month_days"] == 0
+
+
+class TestSetbackDepth:
+    def _ledger(self, n=40):
+        led = TwinLedger("UTC", 40.0, -80.0)
+        days = _synthetic_inputs(n)
+        led.fit.add_days(days)
+        for d in days:
+            led.close_day(d, rated_heat=3000, rated_cool=3000)
+        return led
+
+    def test_runs_every_depth_over_the_kept_days(self):
+        led = self._ledger()
+        before = json.dumps(led.to_dict(), sort_keys=True, default=str)
+        out = led.setback_depths(price=0.2)
+        assert out is not None
+        assert [r["depth"] for r in out["rows"]] == [0, 2, 4, 6, 8]
+        # The schedule's own program: 66 by day, 62 from 10 pm to 6 am.
+        assert out["comfort_f"] == 66.0
+        assert out["from_schedule"] is True
+        assert (out["starts"], out["ends"]) == ([1320], [360])
+        assert out["own_depth_f"] == pytest.approx(4.0)
+        # The first day of the chain is a warm-up and does not count.
+        assert out["days"] == 20
+        flat = out["rows"][0]
+        assert flat["saved_kwh"] == 0.0 and flat["saved_cost"] == 0.0
+        # Money is energy at the one price given.
+        for r in out["rows"]:
+            assert r["saved_cost"] == pytest.approx(r["saved_kwh"] * 0.2, abs=0.002)
+        # Reading the days changes nothing stored.
+        assert json.dumps(led.to_dict(), sort_keys=True, default=str) == before
+
+    def test_no_price_means_no_money(self):
+        out = self._ledger().setback_depths()
+        assert out["hold_cost"] is None
+        assert all(r["saved_cost"] is None for r in out["rows"])
+
+    def test_nothing_until_the_twin_is_trusted_and_has_days(self):
+        assert TwinLedger("UTC", 40.0, -80.0).setback_depths() is None
+        led = self._ledger()
+        for d in sorted(led.inputs)[:-5]:
+            del led.inputs[d]
+        assert led.setback_depths() is None
+
+    def test_payload_carries_the_last_result(self):
+        led = self._ledger()
+        now = datetime(2026, 2, 10, tzinfo=UTC)
+        assert led.payload(now)["setback"] is None
+        led.depth = led.setback_depths(price=0.2)
+        assert led.payload(now)["setback"]["rows"][2]["depth"] == 4
+        # In memory only: a restart runs it again.
+        assert "depth" not in led.to_dict()

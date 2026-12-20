@@ -102,6 +102,7 @@ function context(hass) {
     fTick: dt(hour12 ? { hour: "numeric", hour12: true } : clock),
     fWeekday: dt({ weekday: "short" }),
     fWeekdayTime: dt({ weekday: "short", ...clock }),
+    fClockUtc: dt(clock, "UTC"),
     fDate: dt({ month: "short", day: "numeric" }, "UTC"),
     fWeekdayUtc: dt({ weekday: "short" }, "UTC"),
     fDayNum: dt({ day: "numeric" }, "UTC"),
@@ -183,6 +184,10 @@ function setpoint(f) {
 
 function clock(ms) {
   return Number.isFinite(ms) ? U.fTime.format(ms) : NONE;
+}
+/** A time of day given as minutes after local midnight ("10:30 PM"). */
+function minuteOfDay(m) {
+  return Number.isFinite(m) ? U.fClockUtc.format(Date.UTC(2000, 0, 1, 0, m)) : NONE;
 }
 /** Wall clock minus UTC at an instant, in the server's zone or the browser's. */
 function zoneOffset(ms, server) {
@@ -517,7 +522,7 @@ function dot(cx, cy, p) {
 function scatter(o) {
   return chart({
     key: o.key, W: o.W, label: o.label, ml: o.ml,
-    x: { lo: o.x.lo, hi: o.x.hi, tick: o.x.tick },
+    x: { lo: o.x.lo, hi: o.x.hi, tick: o.x.tick, ticks: o.x.ticks },
     panes: [
       {
         h: o.h || 240, lo: o.y.lo, hi: o.y.hi, unit: o.y.unit, tick: o.y.tick,
@@ -1901,9 +1906,24 @@ function savingsTiles(d) {
   const out = savingsFigures(d).map(([name, value, sub]) => tile(name, value, { sub: esc(sub.replace(/\.$/, "")) }));
   if (!degreeAgrees(deg)) out.push(tile("One degree", NONE, { sub: "twin and meter disagree" }));
   else {
-    for (const [w, word, verb] of [[deg.up, cooling ? "1° cooler" : "1° warmer", "costs"], [deg.down, cooling ? "1° warmer" : "1° cooler", "saves"]]) {
-      if (w && num(w.today_kwh) != null) out.push(tile(`${word} ${verb}`, amount(w.today_kwh, w.today_cost, d), { sub: "today's weather" }));
-      else out.push(tile(`${word} ${verb}`, NONE, { sub: "needs about 10 days this season" }));
+    // A degree more comfort, for today and for a month. The degree the other
+    // way is the same figure unless the twin says otherwise, so it rides along.
+    const up = deg.up || {};
+    const down = deg.down || {};
+    const more = cooling ? "1° cooler" : "1° warmer";
+    const less = cooling ? "1° warmer" : "1° cooler";
+    // In the unit the tile shows: money with a rate, otherwise kWh.
+    const shown = (w) => (hasRate(d) && num(w.today_cost) != null ? w.today_cost : w.today_kwh);
+    const a = num(shown(up));
+    const b = num(shown(down));
+    const same = a != null && b != null && Math.abs(a - b) <= 0.15 * Math.max(Math.abs(a), Math.abs(b), 1e-9);
+    const other = b == null ? "" : `${less} saves ${same ? "the same" : amount(down.today_kwh, down.today_cost, d)}`;
+    if (num(up.today_kwh) != null) out.push(tile(`${more}, today`, amount(up.today_kwh, up.today_cost, d), { sub: esc(["all day", other].filter(Boolean).join(", ")) }));
+    else out.push(tile(`${more}, today`, NONE, { sub: "needs about 10 days this season" }));
+    if (num(up.month_kwh) != null) {
+      const share = num(up.month_share);
+      const of = share == null ? "" : `${fmt(share * 100, 0)}% of ${cooling ? "cooling" : "heating"}`;
+      out.push(tile(`${more}, a month`, amount(up.month_kwh, up.month_cost, d), { sub: esc([of, "recent weather"].filter(Boolean).join(", ")) }));
     }
   }
   const life = tw.lifetime;
@@ -1924,6 +1944,8 @@ function unitsTable(d) {
     row(`${eff.key === "plan" ? "Plan would have saved" : "Saved by control"}, ${plural(eff.days || 0, "day", "days")}`, eff.kwh, eff.cost, eff.co2_g),
     deg.up && row(`${cooling ? "1° cooler" : "1° warmer"}, today`, deg.up.today_kwh, deg.up.today_cost, deg.up.today_co2_g),
     deg.down && row(`${cooling ? "1° warmer" : "1° cooler"}, today`, deg.down.today_kwh, deg.down.today_cost, deg.down.today_co2_g),
+    deg.up && row(`${cooling ? "1° cooler" : "1° warmer"}, a month`, deg.up.month_kwh, deg.up.month_cost, deg.up.month_co2_g),
+    deg.down && row(`${cooling ? "1° warmer" : "1° cooler"}, a month`, deg.down.month_kwh, deg.down.month_cost, deg.down.month_co2_g),
   ].filter(Boolean);
   return rows.length ? table(["Figure", ["Money", "num"], ["Energy", "num"], ["CO₂", "num"]], rows) : empty("No figures yet.");
 }
@@ -2023,6 +2045,74 @@ function degreeChart(tw, W, d) {
   );
 }
 
+/** Setback depth: what the runs say, and whether any of it clears the twin's own error. */
+function setbackView(tw, d) {
+  const sb = tw.setback;
+  const rows = ((sb && sb.rows) || []).filter((r) => num(r.saved_kwh) != null);
+  if (!sb || rows.length < 2 || !TRUSTED.includes(tw.grade)) return null;
+  const inMoney = !!d && hasRate(d) && rows.every((r) => num(r.saved_cost) != null);
+  const month = (r) => 30 * (inMoney ? r.saved_cost : r.saved_kwh);
+  const hold = num(sb.hold_kwh);
+  const miss = num(tw.gain) == null ? 0 : Math.abs(tw.gain - 1);
+  // A saving smaller than the twin's miss against the meter is not a result.
+  const real = (r) => hold > 0 && Math.abs(r.saved_kwh) / hold >= miss;
+  const cooling = sb.season === "cool";
+  const window = (sb.starts || []).length === 1 && (sb.ends || []).length === 1 ? `${minuteOfDay(sb.starts[0])} to ${minuteOfDay(sb.ends[0])}` : `${fmt(sb.hours, 0)} hours a day`;
+  return { sb, rows, inMoney, month, real, cooling, window, show: (v) => (inMoney ? money(v) : kwh(v)), any: rows.some((r) => r.depth > 0 && real(r)) };
+}
+
+function setbackChart(tw, W, d) {
+  const v = setbackView(tw, d);
+  if (!v) return empty("Needs a trusted twin and about a week of days.");
+  const { sb, rows, inMoney, month, real, cooling, show } = v;
+  const step = num(sb.step_f) || 1;
+  const own = num(sb.own_depth_f) == null ? null : sb.own_depth_f / step;
+  const xs = rows.map((r) => r.depth);
+  const ys = rows.map(month);
+  const pad = Math.max(inMoney ? 1 : 5, (Math.max(...ys, 0) - Math.min(...ys, 0)) * 0.2);
+  const yLo = Math.min(...ys, 0) < 0 ? Math.min(...ys) - pad : 0;
+  const yHi = Math.max(...ys, 0) + pad;
+  const xLo = Math.min(...xs);
+  const xHi = Math.max(...xs);
+  const under = (sx, sy, p) => {
+    const out = [];
+    if (own != null && own >= 0.5 && own <= xHi) {
+      out.push(vline(sx(own), p.top, p.bot, "now"));
+      out.push(label(sx(own) + (own > xHi - 1.5 ? -6 : 6), p.top + 12, "your schedule", { anchor: own > xHi - 1.5 ? "end" : "start" }));
+    }
+    out.push(`<path d="${path(rows.map((r) => [sx(r.depth), sy(month(r))]))}" class="ln ${cooling ? "cool" : "heat"}"/>`);
+    return out.join("");
+  };
+  const points = rows.map((r) => ({
+    x: r.depth, y: month(r), r: 4.5, cls: `${cooling ? "cool" : "heat"}${r.depth > 0 && !real(r) ? " faint" : ""}`,
+    title: `${r.depth}° setback: ${r.depth === 0 ? "the run the others are measured against" : `${month(r) < 0 ? "costs" : "saves"} ${show(Math.abs(month(r)))} a month${real(r) ? "" : ", too small to tell"}`}, backup heat ${fmt(r.aux_h, 1)} h a day, ${fmt(r.late_h, 1)} h a day over 1° below ${setpoint(sb.comfort_f)}`,
+  }));
+  const drawn = scatter({ key: "setback", W, h: 170, ml: inMoney ? 52 : 44, label: "What a setback of each depth saves in a month", x: { lo: xLo, hi: xHi + 0.4, ticks: xs, tick: (t) => `${tickLabel(t)}°` }, y: { lo: yLo, hi: yHi, unit: inMoney ? "Saved per month, by depth of setback" : "kWh saved per month, by depth of setback", tick: inMoney ? (t) => money(t, 0) : undefined }, points, under });
+  const deep = rows[rows.length - 1];
+  const flat = rows[0];
+  const solid = rows.filter((r) => r.depth > 0 && real(r));
+  const best = solid.reduce((a, r) => (a == null || month(r) > month(a) ? r : a), null);
+  const lines = [];
+  if (!best) lines.push("Too small to tell yet at any depth.");
+  else if (month(best) <= 0) lines.push("No depth saved on these days: warming back up took more than the setback saved.");
+  else if (best.depth === deep.depth) lines.push(`Deeper kept saving, up to ${show(month(best))} a month at ${best.depth}°.`);
+  else lines.push(`Saves most at ${best.depth}°, ${show(month(best))} a month. Deeper gives it back warming up.`);
+  if (num(deep.aux_h) != null && num(flat.aux_h) != null && deep.aux_h - flat.aux_h >= 0.05) lines.push(`Backup heat: ${fmt(flat.aux_h, 1)} h a day with no setback, ${fmt(deep.aux_h, 1)} h at ${deep.depth}°.`);
+  if (num(deep.late_h) != null && num(flat.late_h) != null && deep.late_h - flat.late_h >= 0.5) lines.push(`At ${deep.depth}° the house is over 1° below ${setpoint(sb.comfort_f)} for ${fmt(deep.late_h - flat.late_h, 1)} h more a day.`);
+  return drawn + `<div class="statline">${lines.map((t) => `<span>${esc(t)}</span>`).join("")}</div>`;
+}
+
+/** Every setback run in every unit, for the drawer. */
+function setbackTable(tw, d) {
+  const v = setbackView(tw, d);
+  if (!v) return empty("No setback runs yet.");
+  const { sb, rows } = v;
+  return table(
+    ["Setback", ["kWh a day", "num"], ["Saved, kWh a day", "num"], ["Saved a day", "num"], ["Backup heat, h", "num"], [`Hours over 1° below ${setpoint(sb.comfort_f)}`, "num"]],
+    rows.map((r) => [`${r.depth}°`, num(sb.hold_kwh) == null ? NONE : fmt(sb.hold_kwh - r.saved_kwh, 1), r.depth === 0 ? "" : signed(r.saved_kwh, 2), r.depth === 0 || num(r.saved_cost) == null || !hasRate(d) ? "" : money(r.saved_cost), fmt(r.aux_h, 2), fmt(r.late_h, 1)])
+  );
+}
+
 function auxDays(tw, W) {
   const aux = tw.aux || {};
   const days = (aux.days || []).slice(-30);
@@ -2116,9 +2206,14 @@ function renderSavings(d, L) {
   const auxHours = sum(Object.values(((tw.aux || {}).window || {}).classes || {}).map((v) => num(v) || 0));
   const yoy = tw.yoy || [];
   const yoyReal = yoy.some((r) => !r.within_noise);
+  const sbv = setbackView(tw, d);
+  const sbHelp = sbv
+    ? `What setting back by each depth saves in a month, against never setting back. Each point is the twin running your last ${plural(sbv.sb.days, "day", "days")} at ${setpoint(sbv.sb.comfort_f)}, set back from ${esc(sbv.window)}${sbv.sb.from_schedule ? ", the hours your schedule sets back" : ""}, with your thermostat's early start and backup heat. A deep setback saves overnight and pays some back warming up.`
+    : "";
   return `${savingsTiles(d)}
   ${flow(L, [
     (W) => card("Cost of a degree", degreeChart(tw, W, d), { meta: "modeled", help: "What one more degree of comfort adds to a day, by how cold the day is. The line is the trend in your metered energy: the same on every day that needs the system, nothing on mild days. Each dot is the twin simulating the real days in one outdoor band, a degree apart." }),
+    sbv && sbv.any && ((W) => card("Setback depth", setbackChart(tw, W, d), { meta: `modeled, last ${plural(sbv.sb.days, "day", "days")}`, help: sbHelp })),
     auxHours > 0.05 && ((W) => card("Backup heat", auxDays(tw, W), { meta: "last 30 days", help: "Hours of backup (strip) heat each day, by cause." })),
     yoyReal && (() => card("Same weather, last year", yoyTable(yoy), { meta: "running time", help: "Running time this year against last year in the same weather, split into house and settings. Months within noise are left out." })),
   ])}
@@ -2127,6 +2222,7 @@ function renderSavings(d, L) {
     ["savings-err", "Twin error by outdoor temperature", twinErrors(tw, L.full)],
     ["savings-arms", trusted ? "The twin's runs, last 30 days (modeled)" : "The twin's runs, last 30 days", armsTable(tw)],
     ["savings-units", "The figures in money, energy and CO₂", unitsTable(d)],
+    sbv && ["savings-setback", sbv.any ? "Setback depth, every run" : "Setback depth (too small to tell yet)", (sbv.any ? "" : setbackChart(tw, L.full, d)) + setbackTable(tw, d)],
     yoy.length && !yoyReal && ["savings-yoy", "Same weather, last year (within noise)", yoyTable(yoy, true)],
   ])}`;
 }

@@ -238,3 +238,40 @@ def test_twin_location_tolerates_mocks():
     assert twin_location(MagicMock()) == ("UTC", None, None)
     hass = SimpleNamespace(config=SimpleNamespace(time_zone="America/New_York", latitude=40, longitude=-80.5))
     assert twin_location(hass) == ("America/New_York", 40.0, -80.5)
+
+
+class TestSetbackDepthJob:
+    def test_result_reaches_the_payload_and_survives_a_ledger_swap(self):
+        import asyncio
+
+        stub = _Stub(10.0)
+
+        async def _exec(fn, *args):
+            return fn(*args)
+
+        stub.hass.async_add_executor_job = _exec
+        result = {"rows": [{"depth": 0, "saved_kwh": 0.0}], "days": 9}
+        from unittest.mock import patch
+
+        with patch.object(TwinLedger, "setback_depths", return_value=result) as run:
+            asyncio.run(stub.async_refresh_twin_depth())
+        run.assert_called_once()
+        assert run.call_args.kwargs == {"price": 0.2}
+        assert stub.twin_payload()["setback"] == result
+        # A background job that swaps the ledger keeps it.
+        stub.twin_ledger = TwinLedger.from_dict(stub.twin_ledger.to_dict(), "UTC")
+        assert stub.twin_payload()["setback"] == result
+
+    def test_a_failed_run_keeps_the_last_result(self):
+        import asyncio
+
+        stub = _Stub(10.0)
+        stub._twin_depth = {"rows": [], "days": 8}
+
+        async def _boom(fn, *args):
+            raise ValueError("bad day")
+
+        stub.hass.async_add_executor_job = _boom
+        asyncio.run(stub.async_refresh_twin_depth())
+        assert stub._twin_depth == {"rows": [], "days": 8}
+        assert stub._twin_depth_running is False

@@ -89,7 +89,7 @@ On the first day the Home tab shows what it is waiting for, step by step, and no
 | **Today** | The last 24 hours and the forecast for the next 24, with setpoints and when the system ran or is expected to run. |
 | **House** | The measured rate of temperature change at each outdoor temperature, and how much data backs each degree. |
 | **Energy** | Heating hours against outdoor temperature, runtime by month and by hour of day, morning warm-up times, and days when strip heat ran. A **Meter check** card says whether your metered energy agrees with the twin, and a **Power draw** card shows what the heat pump draws at each outdoor temperature. |
-| **Savings** | The twin in detail: each day replayed under your real setpoints, your usual schedule, the plan, a fixed reference temperature, and a degree either side. |
+| **Savings** | The twin in detail: each day replayed under your real setpoints, your usual schedule, the plan, a fixed reference temperature, and a degree either side. What a degree costs today and over a month, and what a setback of each depth saves. |
 
 ![The Today tab: the last 24 hours and the forecast for the next 24](docs/images/today.png)
 

@@ -86,8 +86,24 @@ def test_key_text_on_each_tab(report):
         assert text in run["house"]["text"], text
     for text in ("Meter check", "Morning warm-ups", "How we know", "Running hours by month"):
         assert text in run["energy"]["text"], text
-    for text in ("Actual against the twin, daily", "Cost of a degree", "How we know"):
+    for text in (
+        "Actual against the twin, daily",
+        "Cost of a degree",
+        "How we know",
+        # One degree, for today and for a month, each said once.
+        "1° warmer, today",
+        "all day, 1° cooler saves the same",
+        "1° warmer, a month",
+        "$6.32",
+        "7% of heating, recent weather",
+        # What a setback of each depth saves, and where it turns.
+        "Setback depth",
+        "your schedule",
+        "Saves most at 4°, $8.10 a month. Deeper gives it back warming up.",
+        "Backup heat: 0.3 h a day with no setback, 2.1 h at 8°.",
+    ):
         assert text in run["savings"]["text"], text
+    assert "1° cooler saves" not in run["savings"]["text"].replace("1° cooler saves the same", "")
 
 
 def test_time_charts_have_a_crosshair(report):

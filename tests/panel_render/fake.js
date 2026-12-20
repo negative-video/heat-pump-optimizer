@@ -163,8 +163,8 @@ function buildBase(scenario) {
   const degree = mature
     ? {
         season: "heat", step_f: 1,
-        up: { today_kwh: 1.42, today_cost: 0.2, today_co2_g: 540, source: "twin", bins: [20, 25, 30, 35, 40, 45, 50].map((bin) => ({ bin, kwh: r2(Math.max(0.15, (58 - bin) * 0.042)), cost: null, co2_g: null, n: 5 })) },
-        down: { today_kwh: 1.31, today_cost: 0.19, today_co2_g: 498, source: "twin", bins: [] },
+        up: { today_kwh: 1.42, today_cost: 0.2, today_co2_g: 540, month_kwh: 44.1, month_cost: 6.32, month_co2_g: 16800, month_share: 0.07, month_days: 30, month_source: "twin", source: "twin", bins: [20, 25, 30, 35, 40, 45, 50].map((bin) => ({ bin, kwh: r2(Math.max(0.15, (58 - bin) * 0.042)), cost: null, co2_g: null, n: 5 })) },
+        down: { today_kwh: 1.31, today_cost: 0.19, today_co2_g: 498, month_kwh: 41.0, month_cost: 5.87, month_co2_g: 15600, month_share: 0.065, month_days: 30, month_source: "twin", source: "twin", bins: [] },
         k: 1.06, fit: { balance: 57, slope: 0.62, intercept: 0.3, r2: 0.86 },
       }
     : { season: "heat", step_f: 1, up: { today_kwh: null, today_cost: null, today_co2_g: null, source: null, bins: [] }, down: { today_kwh: null, today_cost: null, today_co2_g: null, source: null, bins: [] }, k: null, fit: null };
@@ -185,6 +185,16 @@ function buildBase(scenario) {
           { key: "actual", label: "Actual", short: "Actual", kwh_day: 20.6, aux_h: 0.31, indoor_mean: 66.0, off_setpoint_h: null, days: 30 },
         ],
         degree,
+        setback: {
+          season: "heat", step_f: 1, comfort_f: 68, hours: 7.5, starts: [1350], ends: [360], from_schedule: true, own_depth_f: 4, days: 20, hold_kwh: 23.4, hold_cost: 3.35,
+          rows: [
+            { depth: 0, saved_kwh: 0, saved_cost: 0, aux_h: 0.3, late_h: 0.1 },
+            { depth: 2, saved_kwh: 1.1, saved_cost: 0.16, aux_h: 0.35, late_h: 0.3 },
+            { depth: 4, saved_kwh: 1.9, saved_cost: 0.27, aux_h: 0.6, late_h: 0.8 },
+            { depth: 6, saved_kwh: 1.6, saved_cost: 0.23, aux_h: 1.2, late_h: 1.6 },
+            { depth: 8, saved_kwh: 0.7, saved_cost: 0.1, aux_h: 2.1, late_h: 2.4 },
+          ],
+        },
         aux: { days: days.slice(-30).map((x) => ({ d: x.d, recovery: rnd() < 0.4 ? r2(rnd() * 0.8) : 0, cold: x.out < 42 ? r2(rnd() * 0.6) : 0, other: rnd() < 0.15 ? 0.1 : 0 })), window: { classes: { recovery: 2.4, cold: 1.1, other: 0.2 }, kwh: { recovery: 22, cold: 10 }, cost: { recovery: 3.15, cold: 1.43, other: 0 }, share: 0.06 }, kwh_label: "fitted" },
         yoy: [{ month: "2026-10", total: -0.06, house: -0.02, setpoints: -0.04, n: 31, within_noise: false, band: 0.05 }, { month: "2026-11", total: null, house: null, setpoints: null, within_noise: true, band: 0.07, n: 29 }],
         daily: twinDaily,
