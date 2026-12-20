@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.1
+
+### Fixed
+
+- **The setback depth summary no longer says a deeper setback "gives it back" when the curve is flat.** Where the deeper runs save the same, the house never cooled that far, and the card says so. It also gives the saving as a share of heating or cooling.
+- **Small amounts on the setback depth chart keep their cents** on the axis.
+
 ## 0.14.0
 
 ### Added

@@ -87,7 +87,12 @@ function withCheckpoint(dash, early) {
 }
 
 function build(scenario) {
-  if (scenario.startsWith("checkpoint")) return withCheckpoint(buildBase("mature"), scenario === "checkpoint-early");
+  if (scenario.startsWith("checkpoint")) {
+    const base = buildBase("mature");
+    // A house that never cools past 4° overnight: the deeper runs are the same run, and the amounts are small.
+    base.twin.setback.rows = [0, 0.14, 0.19, 0.19, 0.19].map((k, i) => ({ depth: 2 * i, saved_kwh: i ? k * 5 : 0, saved_cost: i ? r2(k * 0.72) : 0, aux_h: i ? 0.4 : 0.3, late_h: i ? 0.6 : 0.1 }));
+    return withCheckpoint(base, scenario === "checkpoint-early");
+  }
   return buildBase(scenario);
 }
 

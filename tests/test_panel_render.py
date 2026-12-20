@@ -99,11 +99,15 @@ def test_key_text_on_each_tab(report):
         # What a setback of each depth saves, and where it turns.
         "Setback depth",
         "your schedule",
-        "Saves most at 4°, $8.10 a month. Deeper gives it back warming up.",
+        "Saves most at 4°, $8.10 a month, 8.1% of heating. Deeper gives it back warming up.",
         "Backup heat: 0.3 h a day with no setback, 2.1 h at 8°.",
     ):
         assert text in run["savings"]["text"], text
     assert "1° cooler saves" not in run["savings"]["text"].replace("1° cooler saves the same", "")
+    # A curve that goes flat is said so.
+    flat = report["checkpoint-1280"]["tabs"]["savings"]["text"]
+    assert "Saves $4.20 a month from 4° on, 4.1% of heating. Deeper changes nothing: the house never cools that far." in flat
+    assert "gives it back" not in flat
 
 
 def test_time_charts_have_a_crosshair(report):

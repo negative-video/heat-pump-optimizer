@@ -2087,7 +2087,7 @@ function setbackChart(tw, W, d) {
     x: r.depth, y: month(r), r: 4.5, cls: `${cooling ? "cool" : "heat"}${r.depth > 0 && !real(r) ? " faint" : ""}`,
     title: `${r.depth}° setback: ${r.depth === 0 ? "the run the others are measured against" : `${month(r) < 0 ? "costs" : "saves"} ${show(Math.abs(month(r)))} a month${real(r) ? "" : ", too small to tell"}`}, backup heat ${fmt(r.aux_h, 1)} h a day, ${fmt(r.late_h, 1)} h a day over 1° below ${setpoint(sb.comfort_f)}`,
   }));
-  const drawn = scatter({ key: "setback", W, h: 170, ml: inMoney ? 52 : 44, label: "What a setback of each depth saves in a month", x: { lo: xLo, hi: xHi + 0.4, ticks: xs, tick: (t) => `${tickLabel(t)}°` }, y: { lo: yLo, hi: yHi, unit: inMoney ? "Saved per month, by depth of setback" : "kWh saved per month, by depth of setback", tick: inMoney ? (t) => money(t, 0) : undefined }, points, under });
+  const drawn = scatter({ key: "setback", W, h: 170, ml: inMoney ? 52 : 44, label: "What a setback of each depth saves in a month", x: { lo: xLo, hi: xHi + 0.4, ticks: xs, tick: (t) => `${tickLabel(t)}°` }, y: { lo: yLo, hi: yHi, unit: inMoney ? "Saved per month, by depth of setback" : "kWh saved per month, by depth of setback", tick: inMoney ? (t) => money(t, Number.isInteger(t) ? 0 : 2) : undefined }, points, under });
   const deep = rows[rows.length - 1];
   const flat = rows[0];
   const solid = rows.filter((r) => r.depth > 0 && real(r));
@@ -2095,8 +2095,16 @@ function setbackChart(tw, W, d) {
   const lines = [];
   if (!best) lines.push("Too small to tell yet at any depth.");
   else if (month(best) <= 0) lines.push("No depth saved on these days: warming back up took more than the setback saved.");
-  else if (best.depth === deep.depth) lines.push(`Deeper kept saving, up to ${show(month(best))} a month at ${best.depth}°.`);
-  else lines.push(`Saves most at ${best.depth}°, ${show(month(best))} a month. Deeper gives it back warming up.`);
+  else {
+    const hold = num(sb.hold_kwh);
+    const of = hold > 0 ? `, ${fmt((100 * best.saved_kwh) / hold, best.saved_kwh / hold < 0.1 ? 1 : 0)}% of ${cooling ? "cooling" : "heating"}` : "";
+    const deeper = rows.filter((r) => r.depth > best.depth);
+    // A curve that goes flat: the deeper setpoints were never reached.
+    const flatPast = deeper.length && deeper.every((r) => Math.abs(month(r) - month(best)) <= 0.05 * Math.abs(month(best)));
+    if (!deeper.length) lines.push(`Deeper kept saving, up to ${show(month(best))} a month at ${best.depth}°${of}.`);
+    else if (flatPast) lines.push(`Saves ${show(month(best))} a month from ${best.depth}° on${of}. Deeper changes nothing: the house never cools that far.`);
+    else lines.push(`Saves most at ${best.depth}°, ${show(month(best))} a month${of}. Deeper gives it back warming up.`);
+  }
   if (num(deep.aux_h) != null && num(flat.aux_h) != null && deep.aux_h - flat.aux_h >= 0.05) lines.push(`Backup heat: ${fmt(flat.aux_h, 1)} h a day with no setback, ${fmt(deep.aux_h, 1)} h at ${deep.depth}°.`);
   if (num(deep.late_h) != null && num(flat.late_h) != null && deep.late_h - flat.late_h >= 0.5) lines.push(`At ${deep.depth}° the house is over 1° below ${setpoint(sb.comfort_f)} for ${fmt(deep.late_h - flat.late_h, 1)} h more a day.`);
   return drawn + `<div class="statline">${lines.map((t) => `<span>${esc(t)}</span>`).join("")}</div>`;
