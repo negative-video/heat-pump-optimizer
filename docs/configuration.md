@@ -253,7 +253,7 @@ The twin simulates your thermostat as well as your house, and a wrong thermostat
 |---|---|---|
 | How far below the setpoint it starts the compressor, and where it stops | 20 compressor starts and stops | Half the differential either side of the setpoint |
 | How much lower it reads than the house while the compressor runs alone | 10 runs of 15 minutes or more | No difference |
-| How early it starts for a scheduled step | 8 early starts | Up to 6 hours |
+| How early it starts for a scheduled step: the degrees per hour it allows itself, from its last 5 early starts, so a reset or a change of season is followed within days | 3 early starts in the last 60 days | The time the heat pump should need in that weather, up to 6 hours |
 | Whether strips go off ahead of the compressor, and how close to the setpoint | 8 strip runs | Strips stay until the call for heat ends |
 | How long the compressor runs before strips come in, how warm it can be outside, and the gap to the setpoint | About 10 strip starts | 30 minutes and 1.5°F once a strip threshold is entered; near the balance point otherwise |
 | How much more slowly the compressor heats in cold, humid hours (28 to 38°F, 75% humidity or more), when the outdoor coil frosts | 12 humid and 12 dry hours with an outdoor humidity reading | No difference |

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.2
+
+### Fixed
+
+- **The forecast follows how early your thermostat starts now, not how it used to.** The early start was held to a fixed number of minutes learned from old history, so after a thermostat reset the forecast sat cold for an hour or more while the house was already warming. It now learns the pace the thermostat allows itself from its last five early starts. Long starts count, a short fan break no longer ends one, and a cold night spent holding the old setpoint is left out. On the development house the forecast's morning starts in December went from 58 minutes off, nearly always late, to 37. Stored days that still have their inputs are run again once.
+- **A forecast made while the heat is running carries the run on.** It used to stop the heat at once when the house was near the setpoint, because it forgot that the thermostat reads low during a run. It also forgot an early start already under way, and how long the compressor had run toward the strips' wait.
+
 ## 0.14.1
 
 ### Fixed

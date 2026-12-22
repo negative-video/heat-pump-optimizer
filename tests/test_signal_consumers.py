@@ -248,7 +248,8 @@ class TestFanAndReadoutWiring:
         source = self._cycle()
         assert "ThermalSimulator(self.model, offset=self._thermostat_offset_at)" in source
         twin = (ROOT / "coordinator_twin.py").read_text()
-        assert "ThermalSimulator(model, offset=offset, preheat=self.twin_ledger.preheat)" in twin
+        assert "ThermalSimulator(model, offset=offset, preheat=ledger.preheat, early_pace=ledger.early_pace_on())" in twin
+        assert 'initial_run_minutes=ledger.heat_run_minutes if running == "heat" else None' in twin
 
 
 class TestFirstPlanStartsFromTheHouse:

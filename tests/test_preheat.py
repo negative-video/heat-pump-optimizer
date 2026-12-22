@@ -16,6 +16,8 @@ from custom_components.heatpump_optimizer.engine.thermal_simulator import Therma
 from custom_components.heatpump_optimizer.engine.twin import (
     DayInputs,
     comfort_steps,
+    early_pace,
+    early_starts,
     learn_preheat,
     preheat_evidence,
     run_continuous,
@@ -74,15 +76,19 @@ class TestSimulatedThermostat:
         cold = ThermalSimulator(model, preheat=True).simulate(60.0, _forecast(15.0), _heat_schedule())
         assert _first_run_above(cold, 59.6) < _first_run_above(mild, 59.6)
 
-    def test_starts_no_earlier_than_the_thermostat_is_seen_to(self):
-        """Its own early starts set the limit: a slow cold morning then arrives short."""
+    def test_starts_at_the_pace_the_thermostat_is_seen_to_allow(self):
+        """A thermostat that expects to warm fast starts late, and a slow cold morning then arrives short."""
         model = _model()
-        free = ThermalSimulator(model, preheat=True).simulate(60.0, _forecast(15.0), _heat_schedule())
-        model.reading = {"lead_min": 90}
-        capped = ThermalSimulator(model, preheat=True).simulate(60.0, _forecast(15.0), _heat_schedule())
-        assert STEP_AT - _first_run_above(free, 59.6) > timedelta(minutes=90)
-        assert STEP_AT - _first_run_above(capped, 59.6) <= timedelta(minutes=90)
-        assert _temp_at(capped, STEP_AT) < _temp_at(free, STEP_AT) - 0.5
+
+        def run(pace):
+            return ThermalSimulator(model, preheat=True, early_pace=pace).simulate(
+                60.0, _forecast(15.0), _heat_schedule()
+            )
+
+        slow, fast = run(1.0), run(3.0)
+        assert STEP_AT - _first_run_above(slow, 59.8) > timedelta(minutes=150)
+        assert STEP_AT - _first_run_above(fast, 59.8) < timedelta(minutes=90)
+        assert _temp_at(fast, STEP_AT) < _temp_at(slow, STEP_AT) - 0.5
 
     def test_dual_setpoint_schedule_starts_early_too(self):
         points = ThermalSimulator(_model(), preheat=True).simulate(60.0, _forecast(), _heat_schedule(dual=True))
@@ -117,6 +123,72 @@ class TestSimulatedThermostat:
         a = ThermalSimulator(model).simulate(60.0, _forecast(), _heat_schedule(), passive_only=True)
         b = ThermalSimulator(model, preheat=True).simulate(60.0, _forecast(), _heat_schedule(), passive_only=True)
         assert [p.indoor_temp for p in a] == [p.indoor_temp for p in b]
+
+
+class TestHeatAlreadyRunning:
+    """A plan made part-way through a run carries the run on."""
+
+    def _model(self):
+        model = _model()
+        model.reading = {"on_f": 1.0, "off_f": -0.2, "sag_f": 0.6}
+        return model
+
+    def _hold(self, temp, **kw):
+        hold = [ScheduleEntry(T0, T0 + timedelta(hours=6), 63.0, "heat")]
+        return ThermalSimulator(self._model()).simulate(
+            temp, _forecast(40.0), hold, initial_hvac_on=True, initial_mode="heat", **kw
+        )
+
+    def test_the_reading_is_already_low_so_the_run_goes_on(self):
+        points = self._hold(62.9)
+        assert points[0].hvac_running and points[0].indoor_temp == 62.9
+        assert max(p.indoor_temp for p in points[:12]) > 63.2
+
+    def test_a_run_that_has_only_begun_has_not_pulled_it_down(self):
+        assert not self._hold(62.9, initial_run_minutes=0.0)[0].hvac_running
+        assert self._hold(62.9, initial_run_minutes=30.0)[0].hvac_running
+
+    def test_strips_count_the_minutes_already_run(self):
+        model = self._model()
+        model.aux_rule = {"runtime_min": 30.0, "lockout_f": 35.0}
+        hold = [ScheduleEntry(T0, T0 + timedelta(hours=6), 63.0, "heat")]
+
+        def first_strips(minutes):
+            points = ThermalSimulator(model).simulate(
+                59.0,
+                _forecast(20.0),
+                hold,
+                initial_hvac_on=True,
+                initial_mode="heat",
+                initial_run_minutes=minutes,
+            )
+            return next(p.time for p in points if p.aux_running)
+
+        assert first_strips(0.0) - first_strips(25.0) == timedelta(minutes=25)
+
+    def _before_step(self, temp, minutes_left, on=True):
+        start = STEP_AT - timedelta(minutes=minutes_left)
+        end = T0 + timedelta(hours=12)
+        schedule = [ScheduleEntry(start, STEP_AT, 59.0, "heat"), ScheduleEntry(STEP_AT, end, 63.0, "heat")]
+        return ThermalSimulator(self._model(), preheat=True, early_pace=1.5).simulate(
+            temp,
+            _forecast(40.0),
+            schedule,
+            initial_hvac_on=on,
+            initial_mode="heat" if on else None,
+            initial_run_minutes=60.0 if on else None,
+        )
+
+    def test_an_early_start_under_way_is_carried_to_its_setpoint(self):
+        """Nearly there with time to spare: resting it would wait, but it is running."""
+        assert not self._before_step(62.0, 150, on=False)[0].hvac_running
+        points = self._before_step(62.0, 150)
+        assert points[0].hvac_running
+        assert max(p.indoor_temp for p in points if p.time < STEP_AT) > 62.9
+
+    def test_a_run_holding_the_old_setpoint_is_not_an_early_start(self):
+        points = self._before_step(59.3, 330)
+        assert max(p.indoor_temp for p in points if p.time < STEP_AT - timedelta(minutes=200)) < 60.0
 
 
 # ── Learning it from the day records ───────────────────────────────
@@ -208,6 +280,67 @@ class TestLearn:
 
     def test_days_the_optimizer_wrote_setpoints_do_not_count(self):
         assert not learn_preheat([_early_day(f"2026-01-{10 + i}", controlled=1.0) for i in range(5)])
+
+
+class TestEarlyPace:
+    """How much time the thermostat allows itself, from its recent early starts."""
+
+    def _days(self, first: str, count: int, heat: dict[int, float], indoor: float = 60.0, **kw) -> list[DayInputs]:
+        d0 = date.fromisoformat(first)
+        run = [heat.get(h, 0.0) for h in range(24)]
+        return [_day((d0 + timedelta(days=i)).isoformat(), run, [indoor] * 24, **kw) for i in range(count)]
+
+    def test_the_gap_over_the_time_left(self):
+        # On at 04:30 for the 06:30 step, 3 F short: 1.5 F per hour.
+        starts = early_starts(self._days("2026-01-10", 3, {4: 30.0, 5: 60.0, 6: 60.0}))
+        assert [round(p, 2) for _d, p in starts] == [1.5, 1.5, 1.5]
+        assert early_pace(starts) == 1.5
+
+    def test_too_few_say_nothing(self):
+        starts = early_starts(self._days("2026-01-10", 3, {4: 30.0, 5: 60.0, 6: 60.0}))
+        assert early_pace(starts[:2]) is None and early_pace([]) is None
+
+    def test_a_reset_thermostat_is_followed_within_days(self):
+        old = self._days("2026-01-01", 20, {5: 30.0, 6: 60.0})  # an hour ahead: 3 F per hour
+        new = self._days("2026-01-21", 3, {3: 30.0, 4: 60.0, 5: 60.0, 6: 60.0})  # three hours: 1 F per hour
+        starts = early_starts(old + new)
+        assert early_pace(starts) == 1.0
+        assert early_pace(starts, "2026-01-21") == 3.0
+        assert early_pace(starts, "2026-01-01") == 3.0  # the first few stand in
+
+    def test_a_short_fan_break_does_not_end_the_run(self):
+        whole = early_starts(self._days("2026-01-10", 3, {4: 30.0, 5: 60.0, 6: 60.0}))
+        broken = early_starts(self._days("2026-01-10", 3, {4: 30.0, 5: 48.0, 6: 60.0}))
+        assert broken == whole
+
+    def test_a_long_start_counts(self):
+        starts = early_starts(self._days("2026-01-10", 3, {2: 30.0, 3: 60.0, 4: 60.0, 5: 60.0, 6: 60.0}))
+        assert early_pace(starts) == 0.75
+
+    def test_a_cold_night_held_at_the_old_setpoint_does_not(self):
+        night = {h: 60.0 for h in range(2, 7)}
+        assert early_starts(self._days("2026-01-10", 5, night, indoor=58.6)) == []
+
+    def test_a_change_by_hand_is_not_a_step_it_could_see_coming(self):
+        by_hand = [[0, "heat_cool", 59.0, 75.0], [840, "heat_cool", 63.0, 75.0]]
+        assert early_starts(self._days("2026-01-10", 2, {12: 30.0, 13: 60.0}, setpoints=by_hand)) == []
+
+    def test_a_ramp_of_two_rises_is_one_step(self):
+        ramp = [[0, "heat_cool", 59.0, 75.0], [385, "heat_cool", 61.0, 75.0], [390, "heat_cool", 63.0, 75.0]]
+        starts = early_starts(self._days("2026-01-10", 3, {4: 35.0, 5: 60.0, 6: 60.0}, setpoints=ramp))
+        assert len(starts) == 3 and early_pace(starts) == 1.5
+
+    def test_days_the_optimizer_wrote_setpoints_do_not_count(self):
+        assert early_starts(self._days("2026-01-10", 5, {4: 30.0, 5: 60.0, 6: 60.0}, controlled=1.0)) == []
+
+    def test_the_ledger_gives_each_day_the_pace_of_its_time(self):
+        led = TwinLedger("UTC", 40.0, -80.0)
+        assert led.early_pace_on() is None
+        for d in self._days("2026-01-01", 6, {5: 30.0, 6: 60.0}) + self._days(
+            "2026-01-07", 5, {3: 30.0, 4: 60.0, 5: 60.0, 6: 60.0}
+        ):
+            led.inputs[d.date] = d
+        assert led.early_pace_on() == 1.0 and led.early_pace_on("2026-01-07") == 3.0
 
 
 # ── The twin ───────────────────────────────────────────────────────

@@ -42,6 +42,8 @@ from ..engine.twin import (
     classify_aux,
     comfort_miss_hours,
     depth_schedule,
+    early_pace,
+    early_starts,
     energy_kwh,
     hourly_kwh,
     learn_preheat,
@@ -149,8 +151,8 @@ def _arm_label(key: str, cooling: bool, ref_heat: float, ref_cool: float, short:
 
 
 SCHEMA_VERSION = 2
-# Bumped when the simulated thermostat's strip logic changes, so stored days run again.
-RULE_VERSION = 3
+# Bumped when the simulated thermostat's strip or early start logic changes, so stored days run again.
+RULE_VERSION = 4
 
 
 def _r(value: float | None, digits: int = 2) -> float | None:
@@ -587,6 +589,7 @@ class TwinLedger:
         self._heat_run_min = 0.0
         self._today_cache: tuple[str, dict] | None = None
         self._preheat_cache: tuple[tuple[int, str], bool] | None = None
+        self._early_cache: tuple[tuple[int, str], list[tuple[str, float]]] | None = None
         # The thermostat's own thresholds, as the owner entered them
         # (``twin_house.thermostat_rule``). Live and recorder days are run
         # with them; an imported day keeps the rule its own starts taught,
@@ -759,6 +762,7 @@ class TwinLedger:
             inputs.indoor_start if start is None else start,
             self.prior_fit.sun_for(inputs, prev),
             preheat=self.preheat,
+            early_pace=self.early_pace_on(inputs.date),
         )
         return None if res is None else _arm_summary(res, inputs, self._prior_watts() or watts)
 
@@ -1036,6 +1040,7 @@ class TwinLedger:
         aux_threshold: float | None,
         typical: dict | None,
         arms: tuple[str, ...] | None,
+        pace: float | None = None,
     ) -> dict:
         out_frac = sum(1 for v in inputs.outdoor if v is not None) / inputs.hours if inputs.hours else 0.0
         aux_classes = classify_aux(inputs, aux_threshold)
@@ -1100,6 +1105,7 @@ class TwinLedger:
         rec["warmup"] = not continuing
         preheat = self.preheat
         rec["preheat"] = preheat
+        pace = self.early_pace_on(inputs.date) if pace is None else pace
         rec["rule"] = self._rule_signature()
         sun = fit.sun_for(inputs, prev)
         schedules = arm_schedules(
@@ -1117,6 +1123,7 @@ class TwinLedger:
                 sun,
                 # The plan's setpoints would be written as holds, which a thermostat does not start early for.
                 preheat=preheat and arm != "plan",
+                early_pace=pace,
             )
             if res is None:
                 continue
@@ -1262,6 +1269,8 @@ class TwinLedger:
         model_aux = getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0
         simulated = 0
         prev: DayInputs | None = None
+        # The export's own early starts: the thermostat may have behaved differently then.
+        starts = early_starts(house_days)
         for d in new:
             fit_heat, fit_cool, fit_aux = fitted_watts(power_fit, d)
             watts = resolve_watts(
@@ -1288,6 +1297,7 @@ class TwinLedger:
                 aux_threshold,
                 None,
                 ("replay", "reference", "warmer", "setback"),
+                early_pace(starts, d.date),
             )
             rec["metered"] = {}
             self.records[d.date] = rec
@@ -1331,9 +1341,7 @@ class TwinLedger:
         learned = ""
         if reading is not None:
             half = [reading.get(k) for k in ("on_f", "off_f", "sag_f", "release_f")]
-            lead = reading.get("lead_min")
             learned = "/".join("" if v is None else f"{round(v * 2) / 2:g}" for v in half)
-            learned += "/" + ("" if lead is None else f"{round(lead / 30) * 30:g}")
         return (
             f"{RULE_VERSION}|" + "|".join("" if t.get(k) is None else f"{float(t[k]):g}" for k in keys) + f"|{learned}"
         )
@@ -1345,6 +1353,18 @@ class TwinLedger:
         if self._preheat_cache is None or self._preheat_cache[0] != key:
             self._preheat_cache = (key, learn_preheat(self.inputs.values()))
         return self._preheat_cache[1]
+
+    @property
+    def heat_run_minutes(self) -> float:
+        """How long the compressor has been heating without a break, as of the last sample."""
+        return self._heat_run_min
+
+    def early_pace_on(self, day: str | None = None) -> float | None:
+        """The pace the thermostat allowed for an early start on ``day``; None for now (``early_pace``)."""
+        key = (len(self.inputs), max(self.inputs, default=""))
+        if self._early_cache is None or self._early_cache[0] != key:
+            self._early_cache = (key, early_starts(self.inputs.values()))
+        return early_pace(self._early_cache[1], day)
 
     def pending_dates(self) -> list[str]:
         """Live or recorder days that kept their inputs and need a run.
@@ -1776,6 +1796,7 @@ class TwinLedger:
                     ends[n] if continuing else inputs.indoor_start,
                     sun,
                     preheat=preheat,
+                    early_pace=self.early_pace_on(d),
                 )
                 if res is None:
                     break

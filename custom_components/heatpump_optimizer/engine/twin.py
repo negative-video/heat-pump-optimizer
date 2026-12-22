@@ -91,6 +91,16 @@ PREHEAT_SHORT_F = 1.5  # idle with the house this far short of the new one: no e
 PREHEAT_IDLE_MIN = 5.0
 PREHEAT_LEARN_STEPS = 14  # the most recent steps that say either way
 PREHEAT_MIN_SEEN = 3
+EARLY_STARTS_USED = 5  # the pace is the median of this many recent early starts
+EARLY_STARTS_MIN = 3
+EARLY_MIN_GAP_F = 1.5  # a start with less than this to make up says little about the pace
+EARLY_MIN_LEAD_MIN = 10.0
+EARLY_SAME_STEP_MIN = 10.0  # the same scheduled step on another day falls within this
+EARLY_STEP_DAYS = 3  # a step seen on fewer days is a change by hand, which it cannot see coming
+EARLY_RAMP_MIN = 15.0  # rises this soon after a step belong to it
+EARLY_HELD_F = 0.3  # started within this of the old setpoint: it may have been holding it
+EARLY_HELD_MAX_MIN = 150.0  # and ran this long: a cold night's holding, not an early start
+EARLY_BREAK_MIN = 15.0  # an hour with no more rest than this (a fan break, say) ran right through
 
 MODES = ("heat", "cool", "heat_cool", "off")
 
@@ -159,7 +169,7 @@ class DayInputs:
     # the outdoor temperature it tells a frosting hour from a dry one.
     humidity: list[float | None] = field(default_factory=list)
     # The thermostat's heating runs as ``HeatRunTracker`` saw them: lists of
-    # rows under "starts", "stops", "strips" and "leads".
+    # rows under "starts", "stops" and "strips".
     heat_runs: dict[str, list[list]] = field(default_factory=dict)
 
     @property
@@ -928,12 +938,14 @@ def run_scenario(
     start_temp: float,
     sun: list[tuple] | None = None,
     preheat: bool = False,
+    early_pace: float | None = None,
 ) -> DayResult | None:
     """Simulate one arm's schedule over one day.
 
     ``preheat``: the thermostat starts early for the schedule's steps
     (``learn_preheat``). For the arms that are the thermostat's own program,
     not the plan arm, whose setpoints the optimizer would write as holds.
+    ``early_pace``: the pace it allows for them (``early_pace()``).
 
     ``sun`` is the day's sun series (``twin_house.sun_series``), shared by
     every arm. A model with ``with_sun`` gets its own copy reading from it,
@@ -953,7 +965,7 @@ def run_scenario(
     # day's recorded offset, with the schedule. ``start_temp`` and
     # ``end_temp`` are H, so continuous runs carry the house across days.
     offset = inputs.offset_at()
-    simulator = ThermalSimulator(model, offset=offset, preheat=preheat)
+    simulator = ThermalSimulator(model, offset=offset, preheat=preheat, early_pace=early_pace)
     points = simulator.simulate(start_temp + offset(start), forecast, entries, dt_minutes=float(STEP_MINUTES))
     end_temp = points[-1].house_temp if points and points[-1].house_temp is not None else start_temp
     # The last point sits on the end instant; it belongs to the next day.
@@ -1137,6 +1149,97 @@ def learn_preheat(days: Iterable[DayInputs]) -> bool:
     return early >= PREHEAT_MIN_SEEN and early * 2 > len(votes)
 
 
+def _early_start(day: DayInputs, minute: float) -> tuple[float, int] | None:
+    """``(lead minutes, hour it began)`` of the heating that ran into the step at ``minute``.
+
+    From the hourly record, so good to a few minutes: a run is followed back
+    through every hour it filled but for a short break, and on through an hour
+    it rested in once the house was there. None when nothing ran into the step.
+    """
+    h = int((minute - 1e-9) // 60)
+    run = day.heat_min
+    if h < 1 or h >= min(day.hours, len(run)):
+        return None
+    before = minute - h * 60
+    if run[h - 1] >= 60 - EARLY_BREAK_MIN:
+        lead = min(run[h], before)
+    else:
+        # Past the step it runs to close the gap, so the rest came before.
+        lead = max(0.0, min(before, run[h] - (60 - before)))
+    if lead <= 0 and run[h - 1] < PREHEAT_IDLE_MIN:
+        return None
+    # What ran in the earliest hour is taken to have run to its end.
+    began = h
+    while began > 0 and run[began - 1] >= PREHEAT_IDLE_MIN:
+        through = 60 - EARLY_BREAK_MIN
+        if began < h and run[began] < through and run[began - 1] < through:
+            break
+        began -= 1
+        lead = minute - 60 * (began + 1) + run[began]
+    return lead, began
+
+
+def early_starts(days: Iterable[DayInputs]) -> list[tuple[str, float]]:
+    """``(date, pace)`` of each heating early start, oldest first.
+
+    The pace is the gap to the coming setpoint when the heat came on over the
+    time that was left (F per hour): what the thermostat allowed itself, not
+    what the house then did. Read from the hourly record, for steps the
+    schedule makes at the same time on other days too. A run that began at
+    the old setpoint and lasted for hours was holding it through a cold night,
+    and says nothing about when the thermostat would have started.
+    """
+    found: list[tuple[str, float, float, float]] = []  # (date, minute, old, new)
+    by_date: dict[str, DayInputs] = {}
+    for day in sorted(days, key=lambda d: d.date):
+        if day.controlled > PLAN_MAX_CONTROLLED:
+            continue
+        by_date[day.date] = day
+        last = None
+        for minute, mode, old, new in comfort_steps(day.setpoints):
+            if mode != "heat" or (last is not None and minute - last <= EARLY_RAMP_MIN):
+                continue
+            last = minute
+            for row in day.setpoints:
+                heat = _effective_row(row[1], row[2], row[3])[1]
+                if heat is not None and minute <= float(row[0]) <= minute + EARLY_RAMP_MIN:
+                    new = max(new, heat)
+            found.append((day.date, minute, old, new))
+    out: list[tuple[str, float]] = []
+    for when, minute, old, new in found:
+        if len({d for d, m, _o, _n in found if abs(m - minute) <= EARLY_SAME_STEP_MIN}) < EARLY_STEP_DAYS:
+            continue
+        day = by_date[when]
+        start = _early_start(day, minute)
+        if start is None or start[0] < EARLY_MIN_LEAD_MIN:
+            continue
+        lead, hour = start
+        seen = day.observed_indoor()
+        temp = seen[hour] if hour < len(seen) else None
+        if temp is None or new - temp < EARLY_MIN_GAP_F:
+            continue
+        if temp - old < EARLY_HELD_F and lead > EARLY_HELD_MAX_MIN:
+            continue
+        out.append((when, (new - temp) / lead * 60.0))
+    return out
+
+
+def early_pace(starts: list[tuple[str, float]], before: str | None = None) -> float | None:
+    """The pace (F per hour) the thermostat allows for an early start, or None.
+
+    The median of its last few, so a thermostat that was reset or that has
+    adapted is followed within days. ``before``: as it stood on that date;
+    the first few stand in for the days ahead of them.
+    """
+    use = starts if before is None else [s for s in starts if s[0] < before]
+    use = use[-EARLY_STARTS_USED:] if len(use) >= EARLY_STARTS_MIN else starts[:EARLY_STARTS_USED]
+    if len(use) < EARLY_STARTS_MIN:
+        return None
+    paces = sorted(p for _d, p in use)
+    mid = len(paces) // 2
+    return round(paces[mid] if len(paces) % 2 else (paces[mid - 1] + paces[mid]) / 2, 2)
+
+
 # ── Aux run classification (section 5.4) ───────────────────────────
 
 
@@ -1237,17 +1340,14 @@ class HeatRunTracker:
     * ``strips``  ``[gap, staged down]``: how far below the setpoint it read
       when strips went off, and 1 when the compressor carried on without
       them, 0 when the whole call ended.
-    * ``leads``   ``[minutes]``: how long the compressor had been heating
-      when a scheduled setpoint stepped up (0 when it was resting).
     """
 
-    KINDS = ("starts", "stops", "strips", "leads")
+    KINDS = ("starts", "stops", "strips")
 
     def __init__(self) -> None:
         self.events: dict[str, list[list]] = {k: [] for k in self.KINDS}
         self._idle = 0.0
         self._run: list | None = None  # [gap, start reading, setpoint, outdoor, lowest, minutes]
-        self._heat_min = 0.0  # compressor heating without a break
         self._since_aux = HEAT_RUN_IDLE_MIN  # minutes since strips last ran
         self._prev: list | None = None  # [heating, aux, reading, setpoint, reading before]
         self._strip_end: list | None = None  # [gap, compressor-only minutes since]
@@ -1267,8 +1367,6 @@ class HeatRunTracker:
         if prev is not None:
             was_heating, was_aux, last, last_sp, before = prev
             same_sp = setpoint is not None and last_sp is not None and abs(setpoint - last_sp) <= 0.2
-            if setpoint is not None and last_sp is not None and setpoint - last_sp >= STEP_LEAD_MIN_F:
-                self.events["leads"].append([round(self._heat_min)])
             if was_heating and not heating and same_sp and last is not None and self._since_aux >= HEAT_RUN_IDLE_MIN:
                 change = None if before is None else round(last - before, 2)
                 self.events["stops"].append([round(last_sp - last, 2), change])
@@ -1292,7 +1390,6 @@ class HeatRunTracker:
                     self.events["strips"].append([self._strip_end[0], 1])
                     self._strip_end = None
         self._note_start(dt, heating, aux, reading, setpoint, outdoor)
-        self._heat_min = self._heat_min + dt if heating else 0.0
         self._since_aux = 0.0 if aux else self._since_aux + dt
         self._prev = [heating, aux, reading, setpoint, prev[2] if prev is not None else None]
 
@@ -1338,7 +1435,6 @@ class HeatRunTracker:
             "events": {k: [list(r) for r in v] for k, v in self.events.items()},
             "idle": self._idle,
             "run": self._run,
-            "heat_min": self._heat_min,
             "since_aux": self._since_aux,
             "prev": self._prev,
             "strip_end": self._strip_end,
@@ -1352,7 +1448,6 @@ class HeatRunTracker:
             out.events = {k: [list(r) for r in events.get(k) or []] for k in cls.KINDS}
             out._idle = float(data.get("idle") or 0.0)
             out._run = list(data["run"]) if data.get("run") else None
-            out._heat_min = float(data.get("heat_min") or 0.0)
             out._since_aux = float(data.get("since_aux", HEAT_RUN_IDLE_MIN))
             out._prev = list(data["prev"]) if data.get("prev") else None
             out._strip_end = list(data["strip_end"]) if data.get("strip_end") else None

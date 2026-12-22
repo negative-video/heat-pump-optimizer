@@ -262,12 +262,6 @@ class TestRunTracker:
         run = [(True, False, 66.0), (True, True, 66.5), (True, True, 67.0)] + [(True, False, 67.2)] * 4
         assert self._feed(self.IDLE + run).finish()["strips"] == [[1.0, 1]]
 
-    def test_a_step_gives_how_long_the_compressor_had_been_heating(self):
-        early = [(False, False, 62.5, 62.0)] * 2 + [(True, False, 62.6, 62.0)] * 9 + [(True, False, 64.0, 66.0)]
-        cold = [(False, False, 62.5, 62.0)] * 3 + [(True, False, 62.4, 66.0)]
-        assert self._feed(early).finish()["leads"] == [[45]]
-        assert self._feed(cold).finish()["leads"] == [[0]]
-
     def test_survives_a_restart_mid_run(self):
         samples = self.IDLE + [(True, False, 67.0), (True, False, 66.8)]
         t = HeatRunTracker.from_dict(self._feed(samples).to_dict())
@@ -312,7 +306,7 @@ STARTS = [[1.0, 0.6, 30.0]] * 25
 class TestLearnedReading:
     def test_nothing_seen_nothing_learned(self):
         assert learn_reading(None) is None
-        assert learn_reading({"starts": STARTS[:19], "leads": [[60]] * 7, "strips": [[0.4, 0]] * 7}) is None
+        assert learn_reading({"starts": STARTS[:19], "strips": [[0.4, 0]] * 7}) is None
 
     def test_start_and_fall_from_the_usual_run(self):
         rows = [[0.9, 0.2, 40.0]] * 10 + [[1.0, 0.6, 30.0]] * 11 + [[1.1, 1.4, 20.0]] * 10 + [[5.0, 3.0, 20.0]] * 30
@@ -339,10 +333,8 @@ class TestLearnedReading:
         got = learn_reading({"starts": [[0.4, 0.1, 30.0]] * 25, "stops": [[0.6, 0.0]] * 25})
         assert got["on_f"] == 0.4 and got["off_f"] == -0.2
 
-    def test_early_start_limit_from_its_own_early_starts(self):
-        leads = [[0]] * 40 + [[m] for m in (30, 40, 50, 55, 60, 65, 70, 85, 110, 300)]
-        assert learn_reading({"leads": leads}) == {"lead_min": 85}
-        assert learn_reading({"leads": [[0]] * 40 + [[60]] * 7}) is None
+    def test_early_start_minutes_stored_by_older_versions_are_ignored(self):
+        assert learn_reading({"leads": [[60]] * 30}) is None
 
     def test_strips_held_to_the_end_set_no_release(self):
         assert learn_reading({"strips": [[0.4, 0]] * 9 + [[1.0, 1]] * 3}) is None
@@ -354,9 +346,9 @@ class TestLearnedReading:
     def test_the_fit_keeps_runs_once_per_day_and_through_a_round_trip(self):
         fit = TwinFit(40.0, -80.0)
         day = _frost_day("2026-01-10", 85.0, 0.2)
-        day.heat_runs = {"starts": STARTS, "leads": [[60]] * 9}
+        day.heat_runs = {"starts": STARTS}
         assert fit.note_runs(day) is True and fit.note_runs(day) is False
-        assert fit.reading() == {"on_f": 1.0, "off_f": 0.0, "sag_f": 0.6, "runs": 25, "lead_min": 60}
+        assert fit.reading() == {"on_f": 1.0, "off_f": 0.0, "sag_f": 0.6, "runs": 25}
         back = TwinFit.from_dict(fit.to_dict())
         assert back.reading() == fit.reading() and back.note_runs(day) is False
 

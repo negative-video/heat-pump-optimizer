@@ -84,9 +84,6 @@ READING_MAX_ROWS = 600  # of each kind
 READING_GAP_RANGE_F = (0.3, 2.0)
 READING_OFF_RANGE_F = (-0.5, 1.0)
 READING_SAG_MAX_F = 1.5
-READING_MIN_LEADS = 8
-READING_LEAD_RANGE_MIN = (30.0, 240.0)  # a longer run before a step is the house being held, not an early start
-READING_LEAD_SHARE = 0.8  # the limit is where this share of its early starts fall under
 READING_MIN_STRIP_ENDS = 8
 
 # Frost. Between these outdoor temperatures a humid hour frosts the outdoor
@@ -626,7 +623,6 @@ def learn_reading(events: dict[str, list[list]] | None) -> dict | None:
       it runs alone the thermostat reads lower than the house by the usual
       fall. The stop is read off the last sample of a run, moved on by half
       of what the reading was gaining per sample.
-    * ``lead_min``: the longest it starts ahead of a scheduled step.
     * ``release_f``: set when its strips usually go off ahead of the
       compressor, to the gap they go off at. Absent, strips stay until the
       call for heat ends.
@@ -649,12 +645,6 @@ def learn_reading(events: dict[str, list[list]] | None) -> dict | None:
         dips = [max(float(r[1]), 0.0) for r in starts if len(r) > 1 and r[1] is not None]
         out["sag_f"] = round(min(_median(dips), READING_SAG_MAX_F), 2) if len(dips) >= READING_MIN_DIPS else 0.0
         out["runs"] = len(starts)
-    lo, hi = READING_LEAD_RANGE_MIN
-    leads = sorted(
-        float(r[0]) for r in events.get("leads") or [] if r and r[0] is not None and 10.0 <= float(r[0]) < hi
-    )
-    if len(leads) >= READING_MIN_LEADS:
-        out["lead_min"] = round(max(leads[min(int(len(leads) * READING_LEAD_SHARE), len(leads) - 1)], lo))
     ends = [r for r in events.get("strips") or [] if len(r) > 1 and r[0] is not None]
     staged = [max(float(r[0]), 0.0) for r in ends if r[1]]
     if len(ends) >= READING_MIN_STRIP_ENDS and len(staged) * 2 > len(ends):

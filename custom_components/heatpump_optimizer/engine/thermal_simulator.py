@@ -50,9 +50,11 @@ AUX_BALANCE_MARGIN_F = 5.0
 # step arrives. The setpoint it reports does not move until the step.
 # A step smaller than this is not worth starting early for.
 PREHEAT_STEP_F = 1.5
-# The thermostat looks no further ahead than this, until its own early starts
-# say how far it does (``model.reading["lead_min"]``).
+# The thermostat looks no further ahead than this.
 PREHEAT_MAX_LEAD_MIN = 360.0
+# Heat already running this far past the setpoint in force is an early start
+# under way, not the end of an ordinary cycle.
+PREHEAT_UNDERWAY_F = 0.5
 # Below this rate (F per hour) the system is taken as unable to close the
 # gap, and the early start goes out to the full look-ahead.
 PREHEAT_MIN_RATE = 0.05
@@ -94,9 +96,6 @@ READING_TAU_MIN = 10.0  # how fast the thermostat's reading sags once a run star
 #                        this far below the house, coming back once strips or
 #                        still air take over. The swing decides when strips
 #                        start; it is not part of the temperatures reported.
-#     ``lead_min``       the longest it starts ahead of a scheduled step. It
-#                        plans on its usual pace, so a cold morning arrives
-#                        short.
 #     ``release_f``      strips go off once the house is within this of the
 #                        setpoint. Absent, they stay until the call ends.
 
@@ -109,6 +108,7 @@ class ThermalSimulator:
         model: PerformanceModel,
         offset: Callable[[datetime], float] | None = None,
         preheat: bool = False,
+        early_pace: float | None = None,
     ):
         self.model = model
         # b(t): what the thermostat reads above the house at time t.
@@ -117,6 +117,10 @@ class ThermalSimulator:
         # (see PREHEAT_STEP_F). Off for setpoints the optimizer writes as
         # holds: a thermostat only starts early for its own program.
         self.preheat = bool(preheat)
+        # The pace (F per hour) this thermostat allows for a heating early
+        # start, learned from its recent ones (``twin.early_pace``). None: the
+        # rate the model expects in the weather.
+        self.early_pace = early_pace
 
     def _offset_at(self, when: datetime) -> float:
         return self.offset(when) if self.offset is not None else 0.0
@@ -130,6 +134,7 @@ class ThermalSimulator:
         passive_only: bool = False,
         initial_hvac_on: bool = False,
         initial_mode: str | None = None,
+        initial_run_minutes: float | None = None,
     ) -> list[SimulationPoint]:
         """Simulate indoor temp over the schedule period.
 
@@ -145,6 +150,9 @@ class ThermalSimulator:
                 start of the window (seeds the hysteresis state)
             initial_mode: "heat" or "cool", what it is running for. Without
                 it a running compressor is not carried into the first step.
+            initial_run_minutes: How long that run has lasted. None when not
+                known: the thermostat's reading is taken as fully settled
+                into the run, and the strips' wait starts from here.
 
         Returns:
             List of SimulationPoints at each time step
@@ -169,7 +177,9 @@ class ThermalSimulator:
         aux_rule = getattr(self.model, "aux_rule", None)
         if not isinstance(aux_rule, dict):
             aux_rule = None
-        heat_run_minutes = 0.0  # compressor heating without a break, this call
+        heating_now = hvac_on and active_mode == "heat"
+        # Compressor heating without a break, this call.
+        heat_run_minutes = float(initial_run_minutes or 0.0) if heating_now else 0.0
         aux_on = False  # strips latched on by the runtime rule
         staged = (
             aux_rule is not None and aux_rule.get("runtime_min") is not None and aux_rule.get("lockout_f") is not None
@@ -188,12 +198,21 @@ class ThermalSimulator:
             else None
         )
         sag = float(reading.get("sag_f") or 0.0) if reading is not None else 0.0
-        self._lead_cap = float((reading or {}).get("lead_min") or PREHEAT_MAX_LEAD_MIN)
         release = reading.get("release_f") if reading is not None else None
         sag_keep = math.exp(-dt_minutes / READING_TAU_MIN) if sag else 0.0
-        read_adj = 0.0  # how far the thermostat reads from the house while the compressor runs
+        # How far the thermostat reads from the house while the compressor
+        # runs. A run in progress has already pulled the reading down.
+        read_adj = 0.0
+        if sag and heating_now:
+            read_adj = -sag
+            if initial_run_minutes is not None:
+                read_adj *= 1.0 - math.exp(-max(float(initial_run_minutes), 0.0) / READING_TAU_MIN)
         steps = self._comfort_steps(schedule) if self.preheat and not passive_only else []
         recovering: tuple[datetime, str, float] | None = None  # the step being started early for
+        if steps and hvac_on:
+            entry = self._get_schedule_entry(start_time, schedule)
+            observed = house_temp + self._offset_at(start_time) + read_adj
+            recovering = self._preheat_underway(steps, start_time, entry, observed, active_mode)
 
         while current_time <= end_time:
             if begin_step is not None:
@@ -347,19 +366,19 @@ class ThermalSimulator:
         """The next step, if it is time to start for it.
 
         The thermostat starts once the time it expects to need, the gap to
-        the coming setpoint over the rate the system manages in this weather,
-        is all the time that is left.
+        the coming setpoint over the pace it allows (``early_pace``, else the
+        rate the system manages in this weather), is all the time that is left.
         """
         for step in steps:
             when, mode, target = step
             minutes = (when - now).total_seconds() / 60.0
             if minutes <= 0:
                 continue
-            if minutes > getattr(self, "_lead_cap", PREHEAT_MAX_LEAD_MIN):
+            if minutes > PREHEAT_MAX_LEAD_MIN:
                 return None
             if mode == "heat":
                 gap = target - observed
-                rate = self.model.heating_delta(outdoor_temp, indoor_temp) + frost_adj
+                rate = self.early_pace or self.model.heating_delta(outdoor_temp, indoor_temp) + frost_adj
                 slack = max(self.model.heat_differential, MIN_DIFFERENTIAL_F) / 2
             else:
                 gap = observed - target
@@ -369,6 +388,31 @@ class ThermalSimulator:
                 return None
             need = gap / rate * 60.0 if rate > PREHEAT_MIN_RATE else PREHEAT_MAX_LEAD_MIN
             return step if need >= minutes else None
+        return None
+
+    def _preheat_underway(
+        self,
+        steps: list[tuple[datetime, str, float]],
+        now: datetime,
+        entry: ScheduleEntry | None,
+        observed: float,
+        mode: str,
+    ) -> tuple[datetime, str, float] | None:
+        """The step a system already running at the start is running for, if any.
+
+        Heat that runs with the house past the setpoint in force is not
+        holding that setpoint: the thermostat has started for the next one.
+        """
+        now_target = self._entry_target(entry, mode) if entry is not None else None
+        if now_target is None:
+            return None
+        past = observed - now_target if mode == "heat" else now_target - observed
+        if past < PREHEAT_UNDERWAY_F:
+            return None
+        for step in steps:
+            minutes = (step[0] - now).total_seconds() / 60.0
+            if step[1] == mode and 0 < minutes <= PREHEAT_MAX_LEAD_MIN:
+                return step
         return None
 
     def _preheat_running(
