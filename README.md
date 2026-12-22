@@ -23,6 +23,10 @@ The screenshots on this page use sample data.
 - Learns what the heat pump and its strip heat draw from your whole-home meter, so energy, cost and CO₂ are in real kWh without a power sensor on the unit.
 - With control on, holds your comfort range, shapes the morning warm-up around the forecast, widens the range when nobody is home, and pauses when someone changes the thermostat by hand.
 - Weighs strip heat when it plans the night: if the morning warm-up is expected to need it, a shallower setback or a stepped warm-up is used when that takes less energy in total.
+- Ranks the changes that would save most (a degree, another setback depth, a later warm-up, the thermostat's early start, the strip heat lockout), each with what it costs in comfort.
+- With time-of-use or hourly prices, plans around the expensive hours: it pre-heats or pre-cools ahead of them when that makes the day cheaper.
+- Prices the hours your house really used under another rate plan, so you can see whether switching plans would pay.
+- Says the evening before when backup heat is expected, and in summer when it is cooler outside than in.
 
 ## Who it fits
 
@@ -85,11 +89,11 @@ On the first day the Home tab shows what it is waiting for, step by step, and no
 
 | Tab | What it shows |
 |-----|---------------|
-| **Home** | What the integration is doing, today's energy and cost, two savings figures with how well they are checked, and learning progress. |
+| **Home** | What the integration is doing, today's energy and cost, two savings figures with how well they are checked, the changes that would save most, and learning progress. On the first days it shows what your thermostat's history already says about the house. |
 | **Today** | The last 24 hours and the forecast for the next 24, with setpoints and when the system ran or is expected to run. |
 | **House** | The measured rate of temperature change at each outdoor temperature, and how much data backs each degree. |
 | **Energy** | Heating hours against outdoor temperature, runtime by month and by hour of day, morning warm-up times, and days when strip heat ran. A **Meter check** card says whether your metered energy agrees with the twin, and a **Power draw** card shows what the heat pump draws at each outdoor temperature. |
-| **Savings** | The twin in detail: each day replayed under your real setpoints, your usual schedule, the plan, a fixed reference temperature, and a degree either side. What a degree costs today and over a month, and what a setback of each depth saves. |
+| **Savings** | The twin in detail: each day replayed under your real setpoints, your usual schedule, the plan, a fixed reference temperature, and a degree either side. What a degree costs today and over a month, what a setback of each depth saves, and your rates against another rate plan. |
 
 ![The Today tab: the last 24 hours and the forecast for the next 24](docs/images/today.png)
 
@@ -113,7 +117,7 @@ No savings figures are shown while the twin's accuracy grade is poor. The check 
 
 See [How it works](docs/how-it-works.md#how-the-twin-reports-savings).
 
-The integration also creates entities for your own dashboards and automations. A bare install (thermostat and weather only) has 34, or 35 if the thermostat reports humidity. See the [entity reference](docs/entities.md).
+The integration also creates entities for your own dashboards and automations. A bare install (thermostat and weather only) has 36, or 37 if the thermostat reports humidity. See the [entity reference](docs/entities.md).
 
 ## Room sensors
 
@@ -144,7 +148,7 @@ A checkpoint tells the integration the date and what changed. It does two things
 
 ### Adding one
 
-Run the `heatpump_optimizer.add_checkpoint` action from **Developer tools → Actions**, on the day of the work or afterwards:
+Open the panel's **House** tab and use **Changed the house?**, on the day of the work or afterwards. The same thing as an action, from **Developer tools → Actions**:
 
 ```yaml
 action: heatpump_optimizer.add_checkpoint

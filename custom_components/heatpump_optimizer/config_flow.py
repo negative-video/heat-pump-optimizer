@@ -74,6 +74,7 @@ from .const import (
     CONF_OUTDOOR_TEMP_ENTITIES,
     CONF_OVERRIDE_GRACE_PERIOD_HOURS,
     CONF_PRECONDITIONING_BUFFER_MINUTES,
+    CONF_PRICE_SHIFTING,
     CONF_PROFILE_CONTROL_ENABLED,
     CONF_PROFILE_ENTITY,
     CONF_PROFILE_ENTITY_TYPE,
@@ -97,6 +98,13 @@ from .const import (
     CONF_SOLAR_PRODUCTION_ENTITY,
     CONF_STRIP_AVOIDANCE,
     CONF_SUN_ENTITY,
+    CONF_TOU_OFFPEAK_END,
+    CONF_TOU_OFFPEAK_RATE,
+    CONF_TOU_OFFPEAK_START,
+    CONF_TOU_PEAK_DAYS,
+    CONF_TOU_PEAK_END,
+    CONF_TOU_PEAK_RATE,
+    CONF_TOU_PEAK_START,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
     CONF_TWIN_REFERENCE_COOL_F,
@@ -127,6 +135,7 @@ from .const import (
     DEFAULT_OCCUPIED_WEIGHT_MULTIPLIER,
     DEFAULT_OVERRIDE_GRACE_PERIOD_HOURS,
     DEFAULT_PRECONDITIONING_BUFFER_MINUTES,
+    DEFAULT_PRICE_SHIFTING,
     DEFAULT_PROFILE_CONTROL_ENABLED,
     DEFAULT_PROFILE_ENTITY_TYPE,
     DEFAULT_PROFILE_MAP_AWAY,
@@ -177,6 +186,7 @@ from .config_flow_helpers import (  # noqa: E402
     threshold_from_form,
     uses_celsius,
 )
+from .engine.rates import DAYS_ALL, DAYS_WEEKDAYS, DAYS_WEEKENDS, parse_time  # noqa: E402
 
 # ─────────────────────────────────────────────────────────────────────
 # Config Flow — 3-step initial setup
@@ -656,6 +666,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                 "sleep_schedule",
                 "presence",
                 "energy",
+                "rates",
                 "equipment",
                 "advanced",
             ],
@@ -1088,6 +1099,79 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         ),
                     ),
+                }
+            ),
+            errors=errors,
+        )
+
+    # ── Time-of-use rates ───────────────────────────────────────────
+
+    async def async_step_rates(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """A peak window and an off-peak window priced apart from the flat rate."""
+        errors: dict[str, str] = {}
+        windows = (
+            (CONF_TOU_PEAK_RATE, CONF_TOU_PEAK_START, CONF_TOU_PEAK_END),
+            (CONF_TOU_OFFPEAK_RATE, CONF_TOU_OFFPEAK_START, CONF_TOU_OFFPEAK_END),
+        )
+        if user_input is not None:
+            user_input = self._strip_empty_strings(user_input)
+            for rate_key, start_key, end_key in windows:
+                start = parse_time(user_input.get(start_key))
+                end = parse_time(user_input.get(end_key))
+                if user_input.get(rate_key) and (start is None or end is None or start == end):
+                    errors[rate_key] = "tou_window_incomplete"
+            if not errors:
+                self._update_options(user_input, tuple(key for window in windows for key in window))
+                return self.async_create_entry(title="", data=self._options)
+
+        currency = getattr(self.hass.config, "currency", None)
+        rate_selector = selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=0.0,
+                max=5.0,
+                step=0.001,
+                unit_of_measurement=f"{currency if isinstance(currency, str) and currency else '$'}/kWh",
+                mode=selector.NumberSelectorMode.BOX,
+            )
+        )
+
+        def _suggest(key: str) -> dict[str, Any]:
+            shown = (user_input or {}).get(key, self._options.get(key))
+            return {"suggested_value": shown or None}
+
+        return self.async_show_form(
+            step_id="rates",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_TOU_PEAK_RATE, description=_suggest(CONF_TOU_PEAK_RATE)): rate_selector,
+                    vol.Optional(
+                        CONF_TOU_PEAK_START, description=_suggest(CONF_TOU_PEAK_START)
+                    ): selector.TimeSelector(),
+                    vol.Optional(CONF_TOU_PEAK_END, description=_suggest(CONF_TOU_PEAK_END)): selector.TimeSelector(),
+                    vol.Optional(
+                        CONF_TOU_PEAK_DAYS,
+                        default=self._options.get(CONF_TOU_PEAK_DAYS) or DAYS_WEEKDAYS,
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value=DAYS_WEEKDAYS, label="Weekdays"),
+                                selector.SelectOptionDict(value=DAYS_ALL, label="Every day"),
+                                selector.SelectOptionDict(value=DAYS_WEEKENDS, label="Weekends"),
+                            ],
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(CONF_TOU_OFFPEAK_RATE, description=_suggest(CONF_TOU_OFFPEAK_RATE)): rate_selector,
+                    vol.Optional(
+                        CONF_TOU_OFFPEAK_START, description=_suggest(CONF_TOU_OFFPEAK_START)
+                    ): selector.TimeSelector(),
+                    vol.Optional(
+                        CONF_TOU_OFFPEAK_END, description=_suggest(CONF_TOU_OFFPEAK_END)
+                    ): selector.TimeSelector(),
+                    vol.Optional(
+                        CONF_PRICE_SHIFTING,
+                        default=self._options.get(CONF_PRICE_SHIFTING, DEFAULT_PRICE_SHIFTING),
+                    ): selector.BooleanSelector(),
                 }
             ),
             errors=errors,

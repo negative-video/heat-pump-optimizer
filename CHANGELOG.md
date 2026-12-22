@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.15.0
+
+### Added
+
+- **What would save most, on the Home tab.** The changes that would save most over a month of the recent weather, largest first: a degree less comfort, another setback depth, a morning warm-up an hour later, the thermostat's early start turned off, and a lower strip heat lockout. Each is the twin running your last three weeks again with one thing changed, and each says what it costs in comfort and backup heat. A change smaller than the twin can tell over the days it ran stays in the drawer, and so does a lower strip heat lockout until backup heat has been checked. Heating season only for now.
+- **Time-of-use rates and planning around expensive hours.** A new **Time-of-use rates** page in the options takes a peak and an off-peak window. Hourly prices are also read from a rate entity's own forecast (Nord Pool, Octopus Agile and similar). When prices differ through the day, the planner tries pre-heating or pre-cooling ahead of the expensive blocks and uses a shift only if the day comes out at least 3% cheaper without leaving comfort. The Today chart shades the costly hours and the planner drawer shows each candidate's cost. With one price all day nothing changes, and a switch turns it off.
+- **Rate plan comparison, on the Savings tab.** Enter another plan and the hours your house really used are priced under both: a month on each, the difference, and the share of your energy that fell in its peak hours. From the whole-home meter when there is one, otherwise the heat pump's own hours. Also the `compare_rate_plan` and `clear_rate_plan` actions.
+- **Backup heat expected.** A binary sensor that is on while the next 24 hours of the forecast have strip heat in them, with when it starts, how long, and the cost. A line on the Home tab, the `heatpump_optimizer_strip_heat_expected` event, and a blueprint that sends one notification the evening before.
+- **Cooler outside.** A binary sensor that is on in cooling season while the outdoor air is cooler than the house, dry enough, and forecast to stay that way. A line on the Home tab, an event, a blueprint, and on the Energy tab the share of recent cooling that ran while it was cooler outside.
+- **Your house so far, on the Home tab.** Until the twin has figures of its own, the Home tab shows what the replayed thermostat history already says: heating hours a day, the hardest day, where heating starts, and the days backup heat ran.
+- **Checkpoints from the panel.** The House tab has a form for recording a change to the house. It asks once more before it starts the model again.
+
+### Changed
+
+- **The electricity rate now has a time.** With time-of-use windows set and no rate entity, energy is priced at the window the hour falls in, not the flat rate.
+- **A saving has to be larger to count as one.** The Savings tab and the setback card used to accept anything above the twin's average miss, which can sit near zero by luck. They now also need it to be above the twin's daily error averaged over the days used. On the development house, savings of 1 to 3% changed sign between the two halves of a month.
+
 ## 0.14.4
 
 ### Fixed

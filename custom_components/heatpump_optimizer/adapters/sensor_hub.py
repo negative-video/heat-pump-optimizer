@@ -135,6 +135,7 @@ class SensorHub:
         co2_fixed: float | None = None,
         rate_entity: str | None = None,
         flat_rate: float | None = None,
+        rate_plan: Any = None,
         # Humidity-gated sensor squelching (wet rooms)
         humidity_squelch_pairs: list[dict] | None = None,
     ) -> None:
@@ -181,6 +182,8 @@ class SensorHub:
         self._co2_fixed = co2_fixed  # g/kWh when there is no intensity sensor
         self._rate_entity = rate_entity
         self._flat_rate = flat_rate
+        # A time-of-use plan (engine/rates.RatePlan), or None.
+        self._rate_plan = rate_plan
 
         # Last-known caches for fallback
         self._last_outdoor_temp: SensorReading | None = None
@@ -935,13 +938,28 @@ class SensorHub:
                 return grams
         return self._co2_fixed
 
-    def read_electricity_rate(self) -> float | None:
-        """Electricity rate in $/kWh. Entity → flat rate."""
+    def read_electricity_rate(self, now: datetime | None = None) -> float | None:
+        """Electricity price per kWh now: the entity, else the time-of-use plan, else the flat rate."""
         if self._rate_entity:
             value = self._read_entity(self._rate_entity, 0.0, 10.0, "Electricity rate")
             if value is not None:
                 return value
+        plan = self._rate_plan
+        if plan is not None and getattr(plan, "varies", False):
+            try:
+                return float(plan.rate_at(self._local_now(now)))
+            except (TypeError, ValueError, AttributeError):
+                pass
         return self._flat_rate
+
+    @staticmethod
+    def _local_now(now: datetime | None = None) -> datetime:
+        try:
+            from homeassistant.util import dt as dt_util
+
+            return dt_util.as_local(now) if now is not None else dt_util.now()
+        except (ImportError, AttributeError):
+            return (now or datetime.now()).astimezone()
 
     def read_net_power_draw(self, hvac_power: float | None) -> float | None:
         """Net HVAC power draw after solar offset.

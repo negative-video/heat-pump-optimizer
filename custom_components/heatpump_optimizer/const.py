@@ -1,7 +1,7 @@
 """Constants for the Heat Pump Optimizer integration."""
 
 DOMAIN = "heatpump_optimizer"
-VERSION = "0.14.4"
+VERSION = "0.15.0"
 PLATFORMS = ["sensor", "binary_sensor", "switch"]
 DEVICE_MANUFACTURER = "negative-video"
 
@@ -28,6 +28,19 @@ CONF_CO2_ENTITY = "co2_entity"
 CONF_CO2_FIXED_INTENSITY = "co2_fixed_intensity"  # g/kWh, used without an intensity sensor
 CONF_ELECTRICITY_RATE_ENTITY = "electricity_rate_entity"
 CONF_ELECTRICITY_FLAT_RATE = "electricity_flat_rate"
+# Time-of-use rates: the flat rate is the price outside these windows. See
+# engine/rates.py. (The retired ``tou_schedule`` was a JSON text field.)
+CONF_TOU_PEAK_RATE = "tou_peak_rate"
+CONF_TOU_PEAK_START = "tou_peak_start"
+CONF_TOU_PEAK_END = "tou_peak_end"
+CONF_TOU_PEAK_DAYS = "tou_peak_days"
+CONF_TOU_OFFPEAK_RATE = "tou_offpeak_rate"
+CONF_TOU_OFFPEAK_START = "tou_offpeak_start"
+CONF_TOU_OFFPEAK_END = "tou_offpeak_end"
+# Let the plan move runtime to cheaper hours when the price changes through
+# the day (engine/schedule_planner.py, part 4).
+CONF_PRICE_SHIFTING = "price_shifting"
+DEFAULT_PRICE_SHIFTING = True
 CONF_HVAC_POWER_ENTITY = "hvac_power_entity"
 CONF_HVAC_POWER_DEFAULT_WATTS = "hvac_power_default_watts"
 # Whole-home energy statistic (a utility meter's long-term statistic, or an
@@ -135,6 +148,10 @@ EVENT_SAFE_MODE_ENTERED = f"{DOMAIN}_safe_mode_entered"
 EVENT_DISTURBED = f"{DOMAIN}_disturbed"
 EVENT_CONFIDENCE_REACHED = f"{DOMAIN}_confidence_reached"
 EVENT_BASELINE_COMPLETE = f"{DOMAIN}_baseline_complete"
+# Backup (strip) heat is in the forecast for the coming day; fired once per run, ahead of it.
+EVENT_STRIP_HEAT_EXPECTED = f"{DOMAIN}_strip_heat_expected"
+# Cooling season: the outdoor air became cooler than the house (or stopped being).
+EVENT_COOLER_OUTSIDE = f"{DOMAIN}_cooler_outside"
 
 # Demand response
 DEFAULT_DEMAND_RESPONSE_DELTA_F = 3.0

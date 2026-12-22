@@ -29,6 +29,7 @@ The scores are on the Today tab, under **Details**, **Weather services compared*
 | **Sleep schedule** | [Night comfort range and the morning warm-up](#sleep-schedule) |
 | **Presence & away** | [Presence entities, away widening, extra home zones](#presence-and-away) |
 | **Energy, price & carbon** | [Power sensor, wattage, electricity rate, grid carbon intensity, solar](#energy-price-and-carbon) |
+| **Time-of-use rates** | [Peak and off-peak hours and prices, and whether the plan may shift running around them](#electricity-rate-and-time-of-use) |
 | **HVAC system** | [Home size, equipment, strip heat, the twin's reference temperatures](#hvac-system) |
 | **Advanced settings** | A second menu: [Control behavior](#control-behavior), [Calendars & pre-conditioning](#calendars-and-pre-conditioning), [Indoor sensing](#indoor-sensing), [Outdoor & building sensors](#outdoor-and-building-sensors), [Wet room sensors](#wet-room-sensors), [Appliances](#appliances), [Thermostat profile control](#thermostat-profile-control) |
 
@@ -187,7 +188,31 @@ Limits: a clothes dryer or oven running in a cold hour while the heat is on, wit
 
 The rate is read every five minutes and kept hour by hour, so the twin prices each hour's energy at that hour's rate. A rate entity that changes through the day (a utility integration, Octopus Agile, Nord Pool) works as it is.
 
-A fixed time-of-use tariff can be written as a template sensor and used as the rate entity. This one charges 0.35 per kWh from 4 PM to 9 PM on weekdays and 0.12 per kWh at all other times. Add it to `configuration.yaml`, restart, and pick it as the **Electricity rate entity**:
+A fixed time-of-use tariff is entered under **Configure → Time-of-use rates**. The flat rate under Energy, price & carbon is the price outside the windows. Then:
+
+| Field | Meaning |
+|-------|---------|
+| **Peak rate**, **Peak starts**, **Peak ends**, **Peak days** | The expensive window. An end before the start runs past midnight. Days are every day, weekdays or weekends. |
+| **Off-peak rate**, **Off-peak starts**, **Off-peak ends** | An optional cheap window, every day. Where the two overlap, peak wins. |
+| **Plan around expensive hours** | On by default. See below. |
+
+A window with a rate but no hours (or hours but no rate) is refused. Clear all three fields to remove a window. A rate entity, when one is set, wins over these windows for the hour in progress; the windows price the hours ahead unless the entity carries its own price forecast.
+
+#### Prices for the hours ahead
+
+The plan and the Today chart need a price for each of the next 24 hours. They come, in order, from:
+
+1. **The rate entity's forecast attributes**, where it has them: Nord Pool's `raw_today` and `raw_tomorrow`, Octopus Agile-style `rates`, or a list under `forecast`, `forecasts` or `prices`, each row with a start time and a value. Half-hourly rows are averaged to the hour. A series whose unit disagrees with the entity's state (cents against dollars) is rescaled to it, and one that cannot be reconciled is ignored.
+2. **The time-of-use windows** above.
+3. **The current rate**, for every hour, when neither is there. Prices then do not vary and the plan ignores them.
+
+#### Planning around expensive hours
+
+When the next day's prices differ by 10% or more, the planner finds the expensive blocks (hours priced in the top 40% of the day's range, the two largest blocks) and tries pre-heating or pre-cooling 1 to 4 hours ahead of each, 1 to 3°F into your comfort range, so the system coasts through the block. Candidates are ranked by comfort first and then by the day's cost, and a shift is used only when it makes the day at least 3% cheaper than the flat schedule without leaving comfort. It often uses slightly more kWh and costs less. The planner drawer on the Today tab shows each candidate's cost, and the chart shades the costly hours.
+
+With one price all day nothing changes: the plan is ranked by energy as before. Turn **Plan around expensive hours** off to keep that behavior on a time-of-use tariff. Like every plan, this one only reaches the thermostat while control is on.
+
+The older way still works: a time-of-use tariff written as a template sensor and used as the rate entity. This one charges 0.35 per kWh from 4 PM to 9 PM on weekdays and 0.12 per kWh at all other times. Add it to `configuration.yaml`, restart, and pick it as the **Electricity rate entity**. A template sensor has no price forecast, so enter the same windows under Time-of-use rates if you want the plan to see them:
 
 ```yaml
 template:

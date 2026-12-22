@@ -166,6 +166,13 @@ class TestRestoreRoundTrip:
             "a restart mid-trial must not silently resume the optimizer"
         )
 
+    def test_an_announced_backup_heat_run_is_not_announced_again(self):
+        stub = _StubCoordinator()
+        stub._strip_warned_for = "2026-12-23TAM"
+        fresh = _StubCoordinator()
+        fresh._restore_learning_state(_persist(stub))
+        assert fresh._strip_warned_for == "2026-12-23TAM"
+
     def test_restore_relinks_baseline_to_dependents(self):
         """from_dict replaces the objects, so the wiring must be rebuilt."""
         stub = _StubCoordinator()

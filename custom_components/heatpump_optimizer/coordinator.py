@@ -85,6 +85,7 @@ from .const import (
     CONF_OUTDOOR_HUMIDITY_ENTITIES,
     CONF_OUTDOOR_TEMP_ENTITIES,
     CONF_PRECONDITIONING_BUFFER_MINUTES,
+    CONF_PRICE_SHIFTING,
     CONF_PROFILE_CONTROL_ENABLED,
     CONF_PROFILE_ENTITY,
     CONF_PROFILE_ENTITY_TYPE,
@@ -97,6 +98,13 @@ from .const import (
     CONF_SOLAR_IRRADIANCE_ENTITY,
     CONF_SOLAR_PRODUCTION_ENTITY,
     CONF_SUN_ENTITY,
+    CONF_TOU_OFFPEAK_END,
+    CONF_TOU_OFFPEAK_RATE,
+    CONF_TOU_OFFPEAK_START,
+    CONF_TOU_PEAK_DAYS,
+    CONF_TOU_PEAK_END,
+    CONF_TOU_PEAK_RATE,
+    CONF_TOU_PEAK_START,
     CONF_TRAVEL_TIME_SENSOR,
     CONF_TRAVEL_TIME_SENSORS,
     CONF_WHOLE_HOME_ENERGY_STAT,
@@ -113,6 +121,7 @@ from .const import (
     DEFAULT_OCCUPANCY_DEBOUNCE_MINUTES,
     DEFAULT_OCCUPIED_WEIGHT_MULTIPLIER,
     DEFAULT_PRECONDITIONING_BUFFER_MINUTES,
+    DEFAULT_PRICE_SHIFTING,
     DEFAULT_PROFILE_CONTROL_ENABLED,
     DEFAULT_PROFILE_ENTITY_TYPE,
     DEFAULT_PROFILE_MAP_AWAY,
@@ -147,6 +156,7 @@ from .const import (
 from .controllers.strategic import StrategicPlanner
 from .controllers.tactical import TacticalController, TacticalState
 from .controllers.watchdog import WatchdogController
+from .coordinator_advice import AdviceMixin
 from .coordinator_checkpoint import CheckpointMixin
 from .coordinator_dashboard import DashboardMixin
 from .coordinator_data_builder import DataBuilderMixin
@@ -175,6 +185,7 @@ from .engine.morning_recovery import (
 from .engine.optimizer import ScheduleOptimizer
 from .engine.performance_model import PerformanceModel
 from .engine.precondition_planner import PreconditionPlanner
+from .engine.rates import plan_from_fields, rates_vary
 from .engine.thermal_simulator import ThermalSimulator
 from .learning.ab_trial import (
     DEFAULT_PERIOD_DAYS as AB_TRIAL_DEFAULT_PERIOD_DAYS,
@@ -226,6 +237,7 @@ class HeatPumpOptimizerCoordinator(
     WeatherServicesMixin,
     PowerFitMixin,
     CheckpointMixin,
+    AdviceMixin,
     DataUpdateCoordinator,
 ):
     """Coordinator that manages the full optimization lifecycle."""
@@ -288,6 +300,19 @@ class HeatPumpOptimizerCoordinator(
         self._co2_fixed: float | None = opts.get(CONF_CO2_FIXED_INTENSITY) or None
         self._rate_entity_id: str | None = opts.get(CONF_ELECTRICITY_RATE_ENTITY) or None
         self._flat_rate: float | None = opts.get(CONF_ELECTRICITY_FLAT_RATE) or None
+        # The time-of-use plan: the flat rate outside its windows. None
+        # without a flat rate; no windows means one price all day.
+        self._rate_plan = plan_from_fields(
+            self._flat_rate,
+            peak_rate=opts.get(CONF_TOU_PEAK_RATE),
+            peak_start=opts.get(CONF_TOU_PEAK_START),
+            peak_end=opts.get(CONF_TOU_PEAK_END),
+            peak_days=opts.get(CONF_TOU_PEAK_DAYS),
+            offpeak_rate=opts.get(CONF_TOU_OFFPEAK_RATE),
+            offpeak_start=opts.get(CONF_TOU_OFFPEAK_START),
+            offpeak_end=opts.get(CONF_TOU_OFFPEAK_END),
+        )
+        self._price_shifting: bool = bool(opts.get(CONF_PRICE_SHIFTING, DEFAULT_PRICE_SHIFTING))
         self._power_entity_id: str | None = opts.get(CONF_HVAC_POWER_ENTITY) or None
         self._whole_home_stat_id: str | None = (opts.get(CONF_WHOLE_HOME_ENERGY_STAT) or "").strip() or None
         self._aux_heat_override_entity_id: str | None = opts.get(CONF_AUX_HEAT_OVERRIDE_ENTITY) or None
@@ -350,6 +375,7 @@ class HeatPumpOptimizerCoordinator(
             co2_fixed=self._co2_fixed,
             rate_entity=self._rate_entity_id,
             flat_rate=self._flat_rate,
+            rate_plan=self._rate_plan,
             humidity_squelch_pairs=self._parse_squelch_pairs(opts.get(CONF_HUMIDITY_SQUELCH_PAIRS, "")),
         )
 
@@ -434,6 +460,7 @@ class HeatPumpOptimizerCoordinator(
         # replaced when learned state is restored.
         self.simulator = ThermalSimulator(self.model, offset=self._thermostat_offset_at)
         self.optimizer = ScheduleOptimizer(self.model, self.simulator)
+        self.optimizer.price_shifting = self._price_shifting
 
         # Aux heat activation learner
         self.aux_heat_learner = AuxHeatLearner(default_hp_watts=self._power_default_watts)
@@ -622,6 +649,7 @@ class HeatPumpOptimizerCoordinator(
         self._store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._init_power_fit()
         self._init_checkpoints()
+        self._init_advice()
         self._unsub_state_listener = None
         self._unsub_occupancy_listener = None
 
@@ -1054,6 +1082,13 @@ class HeatPumpOptimizerCoordinator(
             _LOGGER.warning("Energy accounting failed", exc_info=True)
 
         self._last_hvac_power_watts = power_watts
+
+        # ── What is coming: backup heat, cooler air outside ───────
+
+        try:
+            self._update_outlooks(now, thermo_state, outdoor_temp, new_forecast or self._last_good_forecast)
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+            _LOGGER.debug("Outlook update failed", exc_info=True)
 
         # ── Hourly record for the whole-home meter power fit ──────
 
@@ -1490,6 +1525,15 @@ class HeatPumpOptimizerCoordinator(
             co2_entity_id=self._co2_entity_id,
             rate_entity_id=self._rate_entity_id,
             flat_rate=self._flat_rate,
+            rate_plan=self._rate_plan,
+        )
+        # Each hour's price as the plan saw it, for the panel. Kept only when
+        # the price moves: one price for every hour is already the rate tile.
+        priced = [(pt.time, pt.electricity_rate) for pt in forecast[:48] if pt.electricity_rate is not None]
+        self._plan_hour_rates = (
+            [[when.isoformat(), round(rate, 5)] for when, rate in priced]
+            if rates_vary(rate for _, rate in priced)
+            else []
         )
 
         thermo_state = self._in_model_terms(self.thermostat.read_state())

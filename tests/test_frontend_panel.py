@@ -293,3 +293,49 @@ def test_phone_tables_keep_the_figure_their_card_is_for():
     """
     wide = re.findall(r'\["([^"]+)",\s*"[^"]*\bwide\b[^"]*"\]', _source())
     assert sorted(wide) == ["Indoor", "Outdoor"]
+
+
+# ── Advice, forms and rate plans ───────────────────────────────────
+
+
+def test_forms_call_only_the_integrations_own_actions():
+    """The panel's forms and buttons reach nothing but this integration's actions."""
+    src = _source()
+    calls = re.findall(r'callService\("([a-z_]+)"', src)
+    assert sorted(set(calls)) == ["heatpump_optimizer", "switch"]
+    assert 'callService("heatpump_optimizer", el.dataset.service, data)' in src
+    services = set(re.findall(r'form\(\s*"\w+",\s*"(\w+)"', src)) | set(re.findall(r'data-call="(\w+)"', src))
+    assert services == {"add_checkpoint", "compare_rate_plan", "clear_rate_plan"}
+    registered = _read(os.path.join(CC, "services.py"))
+    for name in services:
+        assert f'"{name}"' in registered
+
+
+def test_a_checkpoint_from_the_panel_asks_twice():
+    src = _source()
+    block = src[src.index("function checkpointForm()") : src.index("function ratePlanForm(")]
+    assert "confirm:" in block
+    assert "if (el.dataset.confirm && !st.armed)" in src
+
+
+def test_form_fields_match_the_action_schemas():
+    """A field the panel sends that the action does not take would fail the whole call."""
+    src = _source()
+    registered = _read(os.path.join(CC, "services.py"))
+    for func, service in (("checkpointForm", "SERVICE_ADD_CHECKPOINT"), ("ratePlanForm", "SERVICE_COMPARE_RATE_PLAN")):
+        start = src.index(f"function {func}(")
+        block = src[start : src.index("\n}\n", start)]
+        fields = re.findall(r'\{ name: "(\w+)"', block)
+        assert fields
+        at = registered.index(f"        {service},")
+        schema = registered[at : registered.index("supports_response", at)]
+        for name in fields:
+            assert f'"{name}"' in schema, (service, name)
+
+
+def test_new_copy_has_no_em_dash():
+    src = _source()
+    start = src.index("// ── What is coming, what to change, which rate plan")
+    block = src[start : src.index("function renderHome(")]
+    body = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("//"))
+    assert "\u2014" not in body

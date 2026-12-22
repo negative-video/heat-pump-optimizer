@@ -29,6 +29,7 @@ from ..dashboard_archive import fit_runtime_to_weather
 from ..engine.twin import (
     DEFAULT_REFERENCE_COOL_F,
     DEFAULT_REFERENCE_HEAT_F,
+    LATER_STEP_MINUTES,
     SETBACK_DEPTHS,
     STEP_MINUTES,
     DayInputs,
@@ -46,7 +47,9 @@ from ..engine.twin import (
     early_starts,
     energy_kwh,
     hourly_kwh,
+    later_schedule,
     learn_preheat,
+    replay_schedule,
     resolve_watts,
     run_scenario,
     setback_program,
@@ -94,6 +97,8 @@ DEGREE_MONTH_MIN_DAYS = 7
 # Setback depth: the stored days it is run over, and the fewest that count.
 DEPTH_DAYS = 21
 DEPTH_MIN_DAYS = 7
+# What-ifs: how much further down the strip lockout is tried.
+WHATIF_STRIP_CUT_F = 5.0
 HEAT_BALANCE_RANGE = range(45, 71)
 COOL_BALANCE_RANGE = range(60, 81)
 
@@ -624,6 +629,8 @@ class TwinLedger:
         # The last ``setback_depths`` result. Not stored: it is run again
         # from the kept days after a restart and after each day closes.
         self.depth: dict | None = None
+        # The last ``what_ifs`` result, kept the same way.
+        self.whatifs: dict | None = None
         # The household's typical schedule by season, kept from the last time
         # there were enough uncontrolled days to build it, so the optimizer's
         # effect can still be measured after months of control.
@@ -1888,6 +1895,160 @@ class TwinLedger:
             "rows": rows,
         }
 
+    def what_ifs(self, base_model: Any = None, price: float | None = None) -> dict | None:
+        """What a few changes to the schedule and the thermostat would save.
+
+        The stored days are run again as they were (the real setpoints, the
+        thermostat's early start and strip rule as the twin has them), and
+        once more for each change:
+
+        * ``later``: each morning step up in heat an hour later.
+        * ``no_early``: the thermostat does not start early for a scheduled
+          step (only when it is seen to).
+        * ``strips_lower``: strip heat locked out ``WHATIF_STRIP_CUT_F``
+          further down (only when strips ran on these days).
+
+        Each is one continuous run across the days, compared with the run
+        that changes nothing. ``short_h`` is the extra time the house spends
+        over a degree off the setpoints it was really given: what the saving
+        costs in comfort. Heating season only for now.
+
+        Heavy: call it from an executor on a copy. None until the twin is
+        trusted and ``DEPTH_MIN_DAYS`` days count.
+        """
+        acc = self.accuracy()
+        if acc["grade"] not in TRUSTED_GRADES:
+            return None
+        gc = _gain_clamped(acc["gain"])
+        valid = self.valid_records()
+        if not valid or not heating_season(valid[-WINDOW_DAYS:]):
+            return None
+        dates = [
+            d
+            for d in sorted(self.inputs)
+            if self.in_era(d)
+            and (rec := self.records.get(d)) is not None
+            and rec.get("simulated")
+            and rec.get("source") != "import"
+            and not rec.get(OLD_MODEL_KEY)
+            and is_heating_day(rec)
+            and self.inputs[d].indoor_start is not None
+            and can_simulate(self.inputs[d])
+        ][-DEPTH_DAYS:]
+        if len(dates) < DEPTH_MIN_DAYS:
+            return None
+        preheat = self.preheat
+        rule = self.fit.aux_rule(self.thermostat or None) if self.fit is not None else None
+        lockout = rule.get("lockout_f") if rule else None
+        keys = ["base", "later"]
+        if preheat:
+            keys.append("no_early")
+        if lockout is not None:
+            keys.append("strips_lower")
+        sums = {k: {"e": 0.0, "cost": 0.0, "aux_h": 0.0, "short_h": 0.0, "changed": 0} for k in keys}
+        priced = True
+        counted = 0
+        ends: dict[str, float] = {}
+        prev_date: str | None = None
+        for d in dates:
+            inputs = self.inputs[d]
+            thermostat = self._thermostat_for(inputs)
+            model = self.fit.model_for(inputs, base_model, thermostat)
+            if model is None:
+                ends, prev_date = {}, None
+                continue
+            linked = prev_date is not None and (date.fromisoformat(d) - date.fromisoformat(prev_date)).days == 1
+            continuing = linked and len(ends) == len(keys)
+            sun = self.fit.sun_for(inputs, self.inputs.get(prev_date) if linked else None)
+            watts = _watts_of(self.records[d])
+            real = replay_schedule(inputs)
+            later = later_schedule(inputs, self.tz)
+            runs: dict[str, tuple] = {
+                "base": (model, real, preheat, False),
+                "later": (model, later or real, preheat, later is not None),
+            }
+            if "no_early" in keys:
+                runs["no_early"] = (model, real, False, True)
+            if "strips_lower" in keys:
+                lower = self.fit.model_for(
+                    inputs,
+                    base_model,
+                    {**(thermostat or {}), "aux_max_outdoor_f": lockout - WHATIF_STRIP_CUT_F},
+                )
+                runs["strips_lower"] = (lower or model, real, preheat, lower is not None)
+            day: dict[str, dict] = {}
+            for key in keys:
+                run_model, schedule, early, changed = runs[key]
+                res = run_scenario(
+                    run_model,
+                    inputs,
+                    schedule,
+                    ends[key] if continuing else inputs.indoor_start,
+                    sun,
+                    preheat=early,
+                    early_pace=self.early_pace_on(d),
+                )
+                if res is None:
+                    break
+                hourly = hourly_kwh(res.heat_min_hourly, res.cool_min_hourly, res.aux_min_hourly, watts)
+                rate = _priced(hourly, inputs)["price_w"]
+                rate = price if rate is None else rate
+                e = energy_kwh(res.heat_h, res.cool_h, res.aux_h, watts)
+                day[key] = {
+                    "e": e,
+                    "cost": None if rate is None else e * rate,
+                    "aux_h": res.aux_h,
+                    "short_h": res.off_setpoint_h,
+                    "end": res.end_temp,
+                    "changed": changed,
+                }
+            if len(day) < len(keys):
+                ends, prev_date = {}, None
+                continue
+            ends, prev_date = {k: day[k]["end"] for k in keys}, d
+            if not continuing:
+                continue
+            counted += 1
+            for key in keys:
+                for field_name in ("e", "aux_h", "short_h"):
+                    sums[key][field_name] += day[key][field_name]
+                sums[key]["changed"] += 1 if day[key]["changed"] else 0
+                if day[key]["cost"] is None:
+                    priced = False
+                else:
+                    sums[key]["cost"] += day[key]["cost"]
+        if counted < DEPTH_MIN_DAYS:
+            return None
+        base = sums["base"]
+        rows = []
+        for key in keys[1:]:
+            got = sums[key]
+            # A change that touched too few days says nothing about a month.
+            if got["changed"] < max(3, counted // 3):
+                continue
+            row = {
+                "key": key,
+                "saved_kwh": _r((base["e"] - got["e"]) / gc / counted, 3),
+                "saved_cost": _r((base["cost"] - got["cost"]) / gc / counted, 3) if priced else None,
+                "aux_h": _r((got["aux_h"] - base["aux_h"]) / counted, 2),
+                "short_h": _r((got["short_h"] - base["short_h"]) / counted, 2),
+                "days_changed": got["changed"],
+            }
+            if key == "later":
+                row["minutes"] = LATER_STEP_MINUTES
+            if key == "strips_lower":
+                row["from_f"] = _r(lockout, 1)
+                row["to_f"] = _r(lockout - WHATIF_STRIP_CUT_F, 1)
+            rows.append(row)
+        return {
+            "season": "heat",
+            "days": counted,
+            "base_kwh": _r(base["e"] / gc / counted, 2),
+            "base_cost": _r(base["cost"] / gc / counted, 2) if priced else None,
+            "base_aux_h": _r(base["aux_h"] / counted, 2),
+            "rows": rows,
+        }
+
     def _recent_weighted(self, key: str, fallback: float | None) -> float | None:
         """The window's actual energy-weighted price (or intensity); ``fallback`` without any."""
         num = den = 0.0
@@ -2223,6 +2384,7 @@ class TwinLedger:
             "arms": arm_rows,
             "degree": deg,
             "setback": self.depth,
+            "whatifs": self.whatifs,
             "aux": aux,
             "yoy": self.year_over_year(watts),
             "daily": daily,

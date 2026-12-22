@@ -32,6 +32,8 @@ async def async_setup_entry(
     ]
     if getattr(coordinator, "_aux_heat_type", "unknown") in ("electric_strip", "unknown"):
         entities.append(AuxHeatActiveSensor(coordinator, entry))
+        entities.append(StripHeatExpectedSensor(coordinator, entry))
+    entities.append(CoolerOutsideSensor(coordinator, entry))
     _remove_obsolete_entities(hass, entry)
     async_add_entities(entities)
 
@@ -125,3 +127,37 @@ class AuxHeatActiveSensor(_OptimizerBinarySensor):
     def extra_state_attributes(self) -> dict[str, str | None]:
         """Which signal this comes from: thermostat, sensor, duct or none."""
         return {"source": (self.coordinator.data or {}).get("aux_signal_source")}
+
+
+class StripHeatExpectedSensor(_OptimizerBinarySensor):
+    """On while the forecast for the coming day has electric strip heat in it."""
+
+    _attr_translation_key = "strip_heat_expected"
+    _attr_icon = "mdi:radiator"
+    _data_key = "strip_heat_expected"
+
+    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "strip_heat_expected")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """When it starts and ends, for how long, and what it costs."""
+        outlook = (self.coordinator.data or {}).get("strip_outlook") or {}
+        return {key: outlook.get(key) for key in ("start", "end", "minutes", "lowest_outdoor", "kwh", "cost", "basis")}
+
+
+class CoolerOutsideSensor(_OptimizerBinarySensor):
+    """On in cooling season while open windows would cool the house."""
+
+    _attr_translation_key = "cooler_outside"
+    _attr_icon = "mdi:window-open-variant"
+    _data_key = "cooler_outside"
+
+    def __init__(self, coordinator: HeatPumpOptimizerCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "cooler_outside")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """How much cooler it is outside, for how long, and why the answer is what it is."""
+        outlook = (self.coordinator.data or {}).get("window_outlook") or {}
+        return {key: outlook.get(key) for key in ("gap_f", "hours", "until", "dew_point_f", "reason")}

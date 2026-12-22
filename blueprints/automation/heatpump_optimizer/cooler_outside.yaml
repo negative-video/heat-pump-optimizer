@@ -1,0 +1,95 @@
+blueprint:
+  name: Heat Pump Optimizer, cooler outside
+  description: >-
+    In cooling season, notifies when the air outside has become cooler than
+    the house, is dry enough, and is forecast to stay that way for a while:
+    open windows would do the compressor's work for nothing. Optionally
+    notifies again when it is time to close them.
+  domain: automation
+  source_url: https://github.com/negative-video/heat-pump-optimizer/blob/main/blueprints/automation/heatpump_optimizer/cooler_outside.yaml
+  input:
+    sensor:
+      name: Cooler outside
+      description: The integration's "Cooler outside" binary sensor.
+      selector:
+        entity:
+          filter:
+            - integration: heatpump_optimizer
+              domain: binary_sensor
+    notify_service:
+      name: Notify service
+      description: The notify service to call, such as notify.mobile_app_my_phone.
+      selector:
+        text:
+    hold:
+      name: How long it must last first
+      description: The sensor has to stay on (or off) this long before a notification goes out.
+      default:
+        minutes: 10
+      selector:
+        duration:
+    not_before:
+      name: Not before
+      default: "07:00:00"
+      selector:
+        time:
+    not_after:
+      name: Not after
+      default: "22:00:00"
+      selector:
+        time:
+    notify_close:
+      name: Also say when to close them
+      default: true
+      selector:
+        boolean:
+
+mode: single
+
+trigger:
+  - platform: state
+    entity_id: !input sensor
+    to: "on"
+    for: !input hold
+    id: open
+  - platform: state
+    entity_id: !input sensor
+    from: "on"
+    to: "off"
+    for: !input hold
+    id: close
+
+variables:
+  sensor: !input sensor
+  notify_close: !input notify_close
+  gap: "{{ state_attr(sensor, 'gap_f') }}"
+  hours: "{{ state_attr(sensor, 'hours') | int(0) }}"
+
+condition:
+  - condition: time
+    after: !input not_before
+    before: !input not_after
+
+action:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: open
+        sequence:
+          - service: !input notify_service
+            data:
+              title: Cooler outside
+              message: >-
+                It is {{ gap | float(0) | round(0) | int }}°F cooler outside than in
+                {%- if hours > 0 %} for about the next {{ hours }} {{ 'hour' if hours == 1 else 'hours' }}{% endif %}.
+                Open windows would cool the house for nothing.
+      - conditions:
+          - condition: trigger
+            id: close
+          - condition: template
+            value_template: "{{ notify_close }}"
+        sequence:
+          - service: !input notify_service
+            data:
+              title: Close the windows
+              message: The air outside is no longer cooler than the house.

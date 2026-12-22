@@ -38,8 +38,18 @@ The replacement has three parts:
    plan is always in the candidate set, so a search that finds nothing better
    ships flat.
 
+4. **A price that changes through the day opens its own gate.** When the
+   forecast hours carry different electricity prices (a time-of-use plan, or
+   a price entity that publishes the coming hours), the search also tries
+   pre-conditioning ahead of each expensive block, and candidates are ranked
+   by simulated cost, not kWh. Storing heat or coolth in the house costs
+   energy, so a shifted plan uses more kWh and is shipped only when it still
+   costs clearly less than flat. On one price for every hour this gate never
+   opens and the plan is exactly what it was.
+
 Ratios of temperature deltas never decide anything here. Every comparison is
-between two simulated trajectories priced in kWh.
+between two simulated trajectories priced in kWh, or in money when the price
+moves.
 """
 
 from __future__ import annotations
@@ -81,6 +91,20 @@ EXCURSION_EQUIVALENCE_DEGREE_MINUTES = 30.0
 # Balance-point margin for labeling an hour as passive coasting.
 BALANCE_POINT_MARGIN_F = 2.0
 
+# Price shifting. An hour is expensive when its price sits this far up the
+# day's range, and at most this many expensive blocks are planned around.
+PRICE_BLOCK_LEVEL = 0.6
+PRICE_MAX_BLOCKS = 2
+# Leads tried ahead of an expensive block. Shorter than the comfort leads:
+# heat stored many hours early has leaked away before the block starts.
+PRICE_LEAD_HOURS = (1, 2, 3, 4)
+# A shifted plan ships only when it costs this much less than flat. Below it
+# the difference is inside what the house model can tell apart.
+PRICE_MIN_SAVING = 0.03
+# Hourly prices within this share of their mean are one price (the same
+# figure as ``rates.VARY_MIN_SPREAD``).
+PRICE_VARY_MIN_SPREAD = 0.10
+
 
 @dataclass
 class PlanCandidate:
@@ -103,6 +127,11 @@ class PlanCandidate:
     # Simulation times where the trajectory really left the tolerated band.
     over_points: list[datetime] = field(default_factory=list)
     under_points: list[datetime] = field(default_factory=list)
+    # What the run costs at each hour's own price. None when the hours carry
+    # no price, or one price for all of them (cost then ranks as kWh does).
+    cost: float | None = None
+    # True for a candidate that exists only because the price moves.
+    price_shift: bool = False
 
     @property
     def excursion_points(self) -> list[datetime]:
@@ -121,6 +150,12 @@ class PlanCandidate:
         bucket = round(self.excursion_degree_minutes / EXCURSION_EQUIVALENCE_DEGREE_MINUTES)
         return (float(bucket), round(self.energy_kwh, 4))
 
+    @property
+    def cost_key(self) -> tuple[float, float]:
+        """Comfort first (bucketed), cost second: the ranking when the price moves."""
+        bucket = round(self.excursion_degree_minutes / EXCURSION_EQUIVALENCE_DEGREE_MINUTES)
+        return (float(bucket), round(self.cost if self.cost is not None else self.energy_kwh, 4))
+
 
 @dataclass
 class PlanResult:
@@ -133,6 +168,8 @@ class PlanResult:
     candidates_evaluated: int = 1
     # Every candidate priced, flat first. Just the flat one when the gate is shut.
     candidates: list[PlanCandidate] = field(default_factory=list)
+    # True when the hours carried different prices and cost did the ranking.
+    priced: bool = False
 
     def summary(self, limit: int = 12) -> dict[str, Any]:
         """What the planner weighed and what its choice would do, for the panel.
@@ -145,6 +182,7 @@ class PlanResult:
         def row(c: PlanCandidate) -> dict[str, Any]:
             return {
                 "label": c.label,
+                "cost": None if c.cost is None else round(c.cost, 3),
                 "kwh": round(c.energy_kwh, 2),
                 "runtime_min": round(c.runtime_minutes),
                 "aux_min": round(c.aux_minutes),
@@ -152,7 +190,10 @@ class PlanResult:
                 "chosen": c is self.chosen,
             }
 
-        ranked = sorted(self.candidates or [self.flat], key=lambda c: c.rank_key)
+        ranked = sorted(
+            self.candidates or [self.flat],
+            key=(lambda c: c.cost_key) if self.priced else (lambda c: c.rank_key),
+        )
         hours: list[dict[str, Any]] = []
         last_key = None
         for pt in self.chosen.simulation:
@@ -182,6 +223,9 @@ class PlanResult:
             "chosen": self.chosen.label,
             "flat_kwh": round(self.flat.energy_kwh, 2),
             "chosen_kwh": round(self.chosen.energy_kwh, 2),
+            "priced": self.priced,
+            "flat_cost": None if self.flat.cost is None else round(self.flat.cost, 3),
+            "chosen_cost": None if self.chosen.cost is None else round(self.chosen.cost, 3),
             "candidates": [row(c) for c in ranked[:limit]],
             "candidates_evaluated": self.candidates_evaluated,
             "hours": hours[:24],
@@ -191,9 +235,11 @@ class PlanResult:
 class SchedulePlanner:
     """Builds a setpoint schedule: flat by default, searched when gated."""
 
-    def __init__(self, model, simulator):
+    def __init__(self, model, simulator, price_shifting: bool = True):
         self.model = model
         self.simulator = simulator
+        # Off: the hours' prices are ignored and plans are ranked in kWh.
+        self.price_shifting = price_shifting
 
     # ── Entry point ────────────────────────────────────────────────
 
@@ -225,6 +271,8 @@ class SchedulePlanner:
                 gate_reason="no forecast hours",
             )
 
+        rates = self._hour_rates(hour_keys, forecast) if self.price_shifting else None
+
         flat_entries = self.build_flat_schedule(
             hour_keys,
             forecast,
@@ -240,6 +288,7 @@ class SchedulePlanner:
             forecast,
             comfort_range,
             per_hour_comfort,
+            rates,
         )
 
         gate_open, event_hour, gate_reason = self._gate(
@@ -249,8 +298,11 @@ class SchedulePlanner:
             hour_keys,
             comfort_range,
         )
+        if event_hour is None:
+            gate_open = False
+        blocks = self._price_blocks(hour_keys, rates) if rates and mode in ("heat", "cool") else []
 
-        if not gate_open or event_hour is None:
+        if not gate_open and not blocks:
             _LOGGER.debug(
                 "Planner [%s]: flat schedule, gate closed (%s)",
                 mode,
@@ -262,42 +314,89 @@ class SchedulePlanner:
                 gate_open=False,
                 gate_reason=gate_reason,
                 candidates=[flat],
+                priced=rates is not None,
             )
 
-        candidates = [flat]
-        for lead in CANDIDATE_LEAD_HOURS:
-            for depth in CANDIDATE_DEPTHS_F:
-                entries = self._window_schedule(
-                    hour_keys,
-                    forecast,
-                    comfort_range,
-                    mode,
-                    per_hour_comfort,
-                    event_hour,
-                    lead,
-                    depth,
-                    per_hour_target,
-                )
-                if entries is None:
-                    continue
-                label = f"{'pre-cool' if mode == 'cool' else 'pre-heat'} {lead}h @ {depth:.1f}F"
-                candidates.append(
-                    self._evaluate(
-                        label,
+        verb = "pre-cool" if mode == "cool" else "pre-heat"
+
+        def search(event: datetime, leads: tuple[int, ...], suffix: str, shift: bool) -> list[PlanCandidate]:
+            found = []
+            for lead in leads:
+                for depth in CANDIDATE_DEPTHS_F:
+                    entries = self._window_schedule(
+                        hour_keys,
+                        forecast,
+                        comfort_range,
+                        mode,
+                        per_hour_comfort,
+                        event,
+                        lead,
+                        depth,
+                        per_hour_target,
+                    )
+                    if entries is None:
+                        continue
+                    candidate = self._evaluate(
+                        f"{verb} {lead}h @ {depth:.1f}F{suffix}",
                         entries,
                         indoor_temp,
                         forecast,
                         comfort_range,
                         per_hour_comfort,
+                        rates,
                     )
-                )
+                    candidate.price_shift = shift
+                    found.append(candidate)
+            return found
 
-        best = min(candidates, key=lambda c: c.rank_key)
+        candidates = [flat]
+        if gate_open and event_hour is not None:
+            candidates += search(event_hour, CANDIDATE_LEAD_HOURS, "", False)
+
+        if blocks:
+            best_per_block = []
+            for block in blocks:
+                found = search(block, PRICE_LEAD_HOURS, f" before {block.strftime('%H:%M')}", True)
+                candidates += found
+                if found:
+                    best_per_block.append(min(found, key=lambda c: c.cost_key))
+            if len(best_per_block) > 1:
+                merged = self._merge_windows(flat_entries, [c.entries for c in best_per_block])
+                both = self._evaluate(
+                    f"{verb} before each expensive block",
+                    merged,
+                    indoor_temp,
+                    forecast,
+                    comfort_range,
+                    per_hour_comfort,
+                    rates,
+                )
+                both.price_shift = True
+                candidates.append(both)
+
+        priced = rates is not None
+        key = (lambda c: c.cost_key) if priced else (lambda c: c.rank_key)
+        best = min(candidates, key=key)
+        if best.price_shift and not self._worth_shifting(best, flat):
+            # Cheaper, but by less than the model can tell: keep what the
+            # comfort gate alone would have chosen.
+            best = min((c for c in candidates if not c.price_shift), key=key)
+
+        reasons = []
+        if gate_open:
+            reasons.append(gate_reason)
+        if blocks and rates:
+            first = blocks[0]
+            reasons.append(
+                f"electricity costs more from {first.strftime('%H:%M')} "
+                f"({rates[first]:.3g} against {min(rates.values()):.3g} per kWh)"
+            )
+        reason = "; ".join(reasons) or gate_reason
         _LOGGER.info(
             "Planner [%s]: gate open (%s), %d candidates, chose '%s' "
             "(%.2f kWh, %.0f degree-min excursion) vs flat (%.2f kWh, %.0f)",
             mode,
-            gate_reason,
+            reason,
             len(candidates),
             best.label,
             best.energy_kwh,
@@ -309,10 +408,77 @@ class SchedulePlanner:
             chosen=best,
             flat=flat,
             gate_open=True,
-            gate_reason=gate_reason,
+            gate_reason=reason,
             candidates_evaluated=len(candidates),
             candidates=candidates,
+            priced=priced,
         )
+
+    # ── Prices ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def _hour_rates(hour_keys: list[datetime], forecast: list[ForecastPoint]) -> dict[datetime, float] | None:
+        """Each planned hour's electricity price, or None when prices cannot rank plans.
+
+        They cannot when any hour has no price, or when every hour has the
+        same one: cost is then a multiple of kWh and the kWh ranking stands.
+        """
+        by_hour: dict[datetime, list[float]] = {}
+        for pt in forecast:
+            if pt.electricity_rate is not None:
+                by_hour.setdefault(pt.time.replace(minute=0, second=0, microsecond=0), []).append(pt.electricity_rate)
+        rates: dict[datetime, float] = {}
+        for hour in hour_keys:
+            values = by_hour.get(hour)
+            if not values:
+                return None
+            rates[hour] = sum(values) / len(values)
+        values = list(rates.values())
+        mean = sum(values) / len(values)
+        spread = max(values) - min(values)
+        if len(values) < 2 or (spread < PRICE_VARY_MIN_SPREAD * mean if mean > 0 else spread <= 1e-6):
+            return None
+        return rates
+
+    @staticmethod
+    def _price_blocks(hour_keys: list[datetime], rates: dict[datetime, float] | None) -> list[datetime]:
+        """The first hour of each expensive block worth pre-conditioning ahead of.
+
+        An hour is expensive when its price is ``PRICE_BLOCK_LEVEL`` of the
+        way up the range. A block that is already under way at the first
+        planned hour has nothing ahead of it to shift into.
+        """
+        if not rates:
+            return []
+        lo, hi = min(rates.values()), max(rates.values())
+        level = lo + PRICE_BLOCK_LEVEL * (hi - lo)
+        starts = []
+        previous_expensive = True  # the first hour cannot start a block
+        for hour in hour_keys:
+            expensive = rates[hour] >= level
+            if expensive and not previous_expensive:
+                starts.append(hour)
+            previous_expensive = expensive
+        return starts[:PRICE_MAX_BLOCKS]
+
+    @staticmethod
+    def _merge_windows(flat: list[ScheduleEntry], shifted: list[list[ScheduleEntry]]) -> list[ScheduleEntry]:
+        """One schedule holding every window: each hour's entry is the one that left flat."""
+        merged = list(flat)
+        for entries in shifted:
+            for i, entry in enumerate(entries):
+                if i < len(flat) and abs(entry.target_temp - flat[i].target_temp) > 1e-6:
+                    merged[i] = entry
+        return merged
+
+    @staticmethod
+    def _worth_shifting(candidate: PlanCandidate, flat: PlanCandidate) -> bool:
+        """Whether a price-shifted plan beats flat by more than the model's noise."""
+        if candidate.cost is None or flat.cost is None:
+            return False
+        if candidate.cost_key[0] > flat.cost_key[0]:
+            return False
+        return flat.cost - candidate.cost >= PRICE_MIN_SAVING * abs(flat.cost)
 
     # ── Schedule construction ──────────────────────────────────────
 
@@ -398,6 +564,27 @@ class SchedulePlanner:
     ) -> PlanCandidate:
         """Simulate an externally-built schedule and price it in kWh."""
         return self._evaluate(label, entries, indoor_temp, forecast, comfort_range, per_hour_comfort)
+
+    def cost_of(self, simulation: list[SimulationPoint], rates: dict[datetime, float]) -> float:
+        """What a simulated run costs with each hour at its own price."""
+        if len(simulation) < 2:
+            return 0.0
+        dt_hours = (simulation[1].time - simulation[0].time).total_seconds() / 3600.0
+        if dt_hours <= 0:
+            return 0.0
+        fallback = sum(rates.values()) / len(rates) if rates else 0.0
+        total = 0.0
+        for point in simulation:
+            if not point.hvac_running:
+                continue
+            watts = self.model.hvac_power_watts(
+                point.hvac_mode or "cool",
+                point.outdoor_temp,
+                aux_active=point.aux_running,
+            )
+            rate = rates.get(point.time.replace(minute=0, second=0, microsecond=0), fallback)
+            total += watts * dt_hours / 1000.0 * rate
+        return total
 
     def _window_schedule(
         self,
@@ -683,6 +870,7 @@ class SchedulePlanner:
         forecast: list[ForecastPoint],
         comfort_range: tuple[float, float],
         per_hour_comfort: dict[datetime, tuple[float, float]] | None,
+        rates: dict[datetime, float] | None = None,
     ) -> PlanCandidate:
         """Simulate a candidate and price it."""
         sim = self.simulator.simulate(indoor_temp, forecast, entries)
@@ -700,6 +888,7 @@ class SchedulePlanner:
             excursion_under_degree_minutes=metrics["under"],
             over_points=metrics["over_points"],
             under_points=metrics["under_points"],
+            cost=self.cost_of(sim, rates) if rates else None,
         )
 
     def _comfort_metrics(

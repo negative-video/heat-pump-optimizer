@@ -179,6 +179,12 @@ class OptimizedSchedule:
     # Energy estimates for the flat baseline and the shipped plan
     baseline_kwh: float | None = None
     optimized_kwh: float | None = None
+    # The same two priced hour by hour, when the price changes through the
+    # horizon. A plan that moves runtime to cheaper hours uses more kWh and
+    # costs less, so ``savings_pct`` (energy) can be negative while these
+    # show the saving.
+    baseline_cost: float | None = None
+    optimized_cost: float | None = None
     # What the planner weighed and what its choice would do hour by hour
     # (PlanResult.summary()). ``simulation`` is replaced by the thermostat's
     # own schedule when the optimizer is not in control; this is not.

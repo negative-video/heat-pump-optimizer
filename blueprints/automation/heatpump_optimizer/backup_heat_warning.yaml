@@ -1,0 +1,74 @@
+blueprint:
+  name: Heat Pump Optimizer, backup heat warning
+  description: >-
+    Sends one notification each evening when the forecast for the coming day
+    has backup (strip) heat in it: when it starts, for how long, and what it
+    costs. Use it to raise the setback, start the warm-up earlier, or just
+    know what tomorrow's bill will carry.
+  domain: automation
+  source_url: https://github.com/negative-video/heat-pump-optimizer/blob/main/blueprints/automation/heatpump_optimizer/backup_heat_warning.yaml
+  input:
+    sensor:
+      name: Backup heat expected
+      description: The integration's "Backup heat expected" binary sensor.
+      selector:
+        entity:
+          filter:
+            - integration: heatpump_optimizer
+              domain: binary_sensor
+    notify_service:
+      name: Notify service
+      description: The notify service to call, such as notify.mobile_app_my_phone.
+      selector:
+        text:
+    at:
+      name: Time of day
+      description: When to check the forecast and send the notification.
+      default: "20:00:00"
+      selector:
+        time:
+    min_minutes:
+      name: Shortest run worth a notification
+      description: Skip the notification when less backup heat than this is expected.
+      default: 20
+      selector:
+        number:
+          min: 15
+          max: 240
+          unit_of_measurement: min
+
+mode: single
+
+trigger:
+  - platform: time
+    at: !input at
+
+variables:
+  sensor: !input sensor
+  min_minutes: !input min_minutes
+  minutes: "{{ state_attr(sensor, 'minutes') | int(0) }}"
+  start: "{{ state_attr(sensor, 'start') }}"
+  end: "{{ state_attr(sensor, 'end') }}"
+  cost: "{{ state_attr(sensor, 'cost') }}"
+  kwh: "{{ state_attr(sensor, 'kwh') }}"
+  lowest: "{{ state_attr(sensor, 'lowest_outdoor') }}"
+
+condition:
+  - condition: state
+    entity_id: !input sensor
+    state: "on"
+  - condition: template
+    value_template: "{{ minutes >= min_minutes | int(0) }}"
+
+action:
+  - service: !input notify_service
+    data:
+      title: Backup heat may run
+      message: >-
+        About {{ minutes }} min of backup heat from
+        {{ as_timestamp(start) | timestamp_custom('%-I:%M %p') }} to
+        {{ as_timestamp(end) | timestamp_custom('%-I:%M %p') }}
+        {%- if cost not in (none, '', 'None') %}, {{ '%.2f' | format(cost | float(0)) }} at your rate
+        {%- elif kwh not in (none, '', 'None') %}, {{ kwh }} kWh
+        {%- endif %}.
+        {%- if lowest not in (none, '', 'None') %} Lowest outdoor temperature then: {{ lowest }}°F.{% endif %}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -170,6 +171,14 @@ OBSOLETE_SENSOR_KEYS = (
 )
 
 
+def _round_or_none(value: Any, digits: int) -> float | None:
+    """A rounded number, or None for anything that is not one."""
+    try:
+        return None if value is None else round(float(value), digits)
+    except (TypeError, ValueError):
+        return None
+
+
 def _remove_obsolete_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Drop registry entries for sensors this version no longer provides."""
     try:
@@ -222,6 +231,10 @@ class NextActionSensor(OptimizerBaseSensor):
             "plan": data.get("plan_label"),
             # The plan's runtime against holding the comfort-band edge.
             "projected_savings_pct": data.get("savings_pct"),
+            # Set only when the price changes through the day: what the plan
+            # costs against holding the comfort-band edge.
+            "projected_cost": _round_or_none(data.get("plan_cost"), 2),
+            "projected_flat_cost": _round_or_none(data.get("plan_flat_cost"), 2),
             "forecast_basis": data.get("forecast_basis"),
         }
 

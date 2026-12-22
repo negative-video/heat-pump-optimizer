@@ -93,7 +93,9 @@ By default the schedule is flat. It sits at the edge of the comfort range for th
 
 In either case the planner simulates a small set of candidates (start 2-6 hours before the event, depth 1-3°F into the range) and picks the best one by comfort excursion first and energy second. The flat plan is always a candidate.
 
-The plan's projected saving (the `projected_savings_pct` attribute of **Next change**) is measured against the flat plan. A normal day reports 0.0%, and a day with pre-cooling to protect comfort can report slightly negative. Electricity rates and carbon intensity do not enter the plan.
+There is a third case when electricity prices change through the day (a time-of-use tariff or an hourly price forecast): pre-conditioning ahead of an expensive block, so the system coasts through it. The candidates are priced hour by hour and ranked by comfort first and cost second, and one is used only if the day comes out at least 3% cheaper than the flat plan. See [Planning around expensive hours](configuration.md#planning-around-expensive-hours).
+
+The plan's projected saving (the `projected_savings_pct` attribute of **Next change**) is measured against the flat plan. A normal day reports 0.0%, and a day with pre-cooling to protect comfort can report slightly negative. With varying prices the same sensor carries `projected_cost` and `projected_flat_cost`. Carbon intensity does not enter the plan.
 
 ## How the twin reports savings
 
@@ -153,6 +155,24 @@ The usual schedule is built from recent days the integration did not control (at
 - **Savings vs reference (30 days)** answers question 2.
 - **One degree, energy today** and **Cost of one degree today** answer question 3. They are looked up by today's full-day mean outdoor temperature (the hours so far and the forecast) in 5°F bins of past days. Until the grade is Good or Fair, a degree-day fit of your actual energy supplies the kWh.
 - **Optimizer savings total** is question 1 summed over every stored day the integration controlled, once the grade is Good or Fair.
+
+### What would save most
+
+The Home tab ranks a few changes by what they would save over a month of the recent weather. Each is the twin running the last three weeks of real days again with one thing changed, compared with the same days run as they were:
+
+| Change | The run |
+|--------|---------|
+| A degree less comfort | The one-degree figure above, over a month. |
+| Another setback depth | The best depth from the setback runs against your schedule's own depth. |
+| A later warm-up | Each morning step up in the heat setpoint an hour later. |
+| No early start | The thermostat does not start early for a scheduled step. Only where it is seen to. |
+| A lower strip lockout | Strip heat locked out 5°F further down. Only where a lockout is known. |
+
+Beside the saving, each line says what it costs: the extra time the house spends more than a degree off the setpoints it was really given, and the change in backup heat. A change that moves the energy by less than the twin can tell is "too small to tell yet". That limit is the largest of three: the twin's miss against your meter, its daily error divided by the square root of the days it ran, and 1%. The setback card uses the same limit. A lower backup heat lockout also waits until backup heat has been checked. All of these stay in the drawer, with the changes that would use more. The list is heating season only for now. Nothing here changes the thermostat.
+
+### Rate plans
+
+Comparing rate plans needs no model. The whole-home meter is kept hour by hour, so the hours the house really used are priced twice: under your rates and under the plan you enter on the Savings tab (or with [`compare_rate_plan`](services.md#heatpump_optimizercompare_rate_plan--clear_rate_plan)). Only days with at least 20 metered hours count, and at least 14 such days are needed. A yearly figure is given only with 330 days or more, since a plan that wins in winter can lose in summer. Without a whole-home meter the heat pump's own hours are priced instead, and the card says it covers heating and cooling only. The one assumption is that you would use power at the same times.
 
 ## The meter check
 

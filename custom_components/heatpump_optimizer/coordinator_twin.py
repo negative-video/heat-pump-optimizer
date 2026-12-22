@@ -240,10 +240,17 @@ class TwinMixin:
             base_model = self._get_active_model()
             rate, _ = self._twin_prices_now()
 
-            def _run() -> dict | None:
-                return TwinLedger.from_dict(snapshot, tz).setback_depths(base_model, price=rate)
+            def _run() -> tuple[dict | None, dict | None]:
+                copy = TwinLedger.from_dict(snapshot, tz)
+                depth = copy.setback_depths(base_model, price=rate)
+                try:
+                    whatifs = copy.what_ifs(base_model, price=rate)
+                except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError, IndexError):
+                    _LOGGER.debug("What-if runs failed", exc_info=True)
+                    whatifs = None
+                return depth, whatifs
 
-            self._twin_depth = await self.hass.async_add_executor_job(_run)
+            self._twin_depth, self._twin_whatifs = await self.hass.async_add_executor_job(_run)
             self._twin_summary_cache = None
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError, IndexError):
             _LOGGER.debug("Setback depth runs failed", exc_info=True)
@@ -304,6 +311,7 @@ class TwinMixin:
         self.twin_ledger.degree_step = self._degree_step_f()
         # Kept here, not on the ledger: a background job can swap the ledger.
         self.twin_ledger.depth = getattr(self, "_twin_depth", None)
+        self.twin_ledger.whatifs = getattr(self, "_twin_whatifs", None)
         return self.twin_ledger.payload(
             datetime.now(UTC),
             rate=rate,

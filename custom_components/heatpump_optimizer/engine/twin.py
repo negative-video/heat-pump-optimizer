@@ -534,6 +534,40 @@ def replay_schedule(inputs: DayInputs) -> list[list]:
     return [list(r) for r in inputs.setpoints]
 
 
+# What-ifs behind the advice (learning/twin_ledger.TwinLedger.what_ifs).
+# A morning step up is a heat setpoint rising at least ``STEP_LEAD_MIN_F``
+# in these local hours; "later" delays it by this long.
+LATER_STEP_MINUTES = 60
+LATER_STEP_HOURS = (3, 12)
+
+
+def later_schedule(inputs: DayInputs, tz: tzinfo, delay_min: int = LATER_STEP_MINUTES) -> list[list] | None:
+    """The day's real setpoints with each morning step up in heat delayed.
+
+    The earlier setpoint holds for ``delay_min`` longer. A step whose delay
+    would run into the next change is left where it is. None when the day
+    has no step to move.
+    """
+    rows = [list(r) for r in inputs.setpoints]
+    start = inputs.start
+    lo, hi = LATER_STEP_HOURS
+    moved = False
+    for i in range(1, len(rows)):
+        before, after = rows[i - 1][2], rows[i][2]
+        if before is None or after is None or after - before < STEP_LEAD_MIN_F:
+            continue
+        local = (start + timedelta(minutes=rows[i][0])).astimezone(tz)
+        if not lo <= local.hour < hi:
+            continue
+        minute = rows[i][0] + delay_min
+        limit = rows[i + 1][0] if i + 1 < len(rows) else inputs.minutes
+        if minute >= limit:
+            continue
+        rows[i][0] = minute
+        moved = True
+    return rows if moved else None
+
+
 def reference_schedule(
     inputs: DayInputs,
     ref_heat: float = DEFAULT_REFERENCE_HEAT_F,

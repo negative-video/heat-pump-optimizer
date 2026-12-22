@@ -327,6 +327,17 @@ class DashboardMixin:
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
             _LOGGER.debug("Meter check failed", exc_info=True)
             payload["meter_check"] = None
+        # What to change, what is coming and which rate plan (coordinator_advice.py).
+        try:
+            payload["advice"] = self.advice_payload(payload.get("twin"))
+            payload["rate_compare"] = self.rate_compare_payload()
+            payload["outlook"] = {
+                "strip": getattr(self, "_strip_outlook", None),
+                "windows": getattr(self, "_window_outlook", None),
+                "cooler_outside": self.cooler_outside_payload(),
+            }
+        except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
+            _LOGGER.debug("Advice payload failed", exc_info=True)
         try:
             payload.update(self._panel_sections())
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
@@ -411,6 +422,9 @@ class DashboardMixin:
                 "label": d.get("plan_label"),
                 "savings_pct": d.get("savings_pct"),
                 "planner": d.get("planner"),
+                # Hourly prices, only when they differ through the day.
+                "rates": d.get("hour_rates") or [],
+                "price_shifting": d.get("price_shifting", True),
                 "own_entries": (d.get("own_schedule_detail") or [])[:48],
             },
             "model": {

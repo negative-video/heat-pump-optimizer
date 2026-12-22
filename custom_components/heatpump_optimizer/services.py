@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, time
 
 import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
@@ -12,6 +12,8 @@ from homeassistant.exceptions import HomeAssistantError
 from .adapters.occupancy import OccupancyMode
 from .const import DOMAIN
 from .coordinator import HeatPumpOptimizerCoordinator
+from .coordinator_advice import RatePlanError
+from .engine.rates import DAY_CHOICES
 from .learning.checkpoints import KINDS as CHECKPOINT_KINDS
 from .learning.checkpoints import CheckpointError
 
@@ -33,6 +35,23 @@ SERVICE_AB_TRIAL_RESULT = "ab_trial_result"
 SERVICE_IMPORT_THERMOSTAT_HISTORY = "import_thermostat_history"
 SERVICE_ADD_CHECKPOINT = "add_checkpoint"
 SERVICE_REMOVE_CHECKPOINT = "remove_checkpoint"
+SERVICE_COMPARE_RATE_PLAN = "compare_rate_plan"
+SERVICE_CLEAR_RATE_PLAN = "clear_rate_plan"
+
+
+def _between(low: float, high: float, kind: type = float):
+    """A schema validator: a number of ``kind`` from ``low`` to ``high``."""
+
+    def check(value):
+        try:
+            number = kind(value)
+        except (TypeError, ValueError) as err:
+            raise vol.Invalid("expected a number") from err
+        if not low <= number <= high:
+            raise vol.Invalid(f"must be between {low} and {high}")
+        return number
+
+    return check
 
 
 async def async_setup_services(hass: HomeAssistant) -> None:
@@ -137,6 +156,23 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             return {}
         _LOGGER.info("Service call: remove the latest checkpoint")
         return await coordinator.async_remove_checkpoint()
+
+    async def handle_compare_rate_plan(call: ServiceCall) -> dict:
+        coordinator = await _get_coordinator()
+        if not coordinator:
+            return {}
+        _LOGGER.info("Service call: compare with another rate plan")
+        try:
+            return await coordinator.async_compare_rate_plan(dict(call.data))
+        except RatePlanError as err:
+            raise HomeAssistantError(f"No comparison: {err}") from err
+
+    async def handle_clear_rate_plan(call: ServiceCall) -> dict:
+        coordinator = await _get_coordinator()
+        if not coordinator:
+            return {}
+        _LOGGER.info("Service call: forget the rate plan being compared")
+        return await coordinator.async_clear_rate_plan()
 
     async def handle_set_constraint(call: ServiceCall) -> None:
         coordinator = await _get_coordinator()
@@ -267,6 +303,34 @@ async def async_setup_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN,
+        SERVICE_COMPARE_RATE_PLAN,
+        handle_compare_rate_plan,
+        schema=vol.Schema(
+            {
+                vol.Optional("name", default="Other plan"): str,
+                vol.Required("base_rate"): _between(0.0001, 10),
+                vol.Optional("peak_rate"): _between(0, 10),
+                vol.Optional("peak_start"): vol.Any(str, time),
+                vol.Optional("peak_end"): vol.Any(str, time),
+                vol.Optional("peak_days"): vol.In(list(DAY_CHOICES)),
+                vol.Optional("offpeak_rate"): _between(0, 10),
+                vol.Optional("offpeak_start"): vol.Any(str, time),
+                vol.Optional("offpeak_end"): vol.Any(str, time),
+                vol.Optional("fixed_monthly"): _between(0, 1000),
+                vol.Optional("current_fixed_monthly"): _between(0, 1000),
+                vol.Optional("days", default=365): _between(14, 800, int),
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CLEAR_RATE_PLAN,
+        handle_clear_rate_plan,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
         SERVICE_SET_CONSTRAINT,
         handle_set_constraint,
         schema=vol.Schema(
@@ -324,3 +388,5 @@ async def async_unload_services(hass: HomeAssistant) -> None:
     hass.services.async_remove(DOMAIN, SERVICE_IMPORT_THERMOSTAT_HISTORY)
     hass.services.async_remove(DOMAIN, SERVICE_ADD_CHECKPOINT)
     hass.services.async_remove(DOMAIN, SERVICE_REMOVE_CHECKPOINT)
+    hass.services.async_remove(DOMAIN, SERVICE_COMPARE_RATE_PLAN)
+    hass.services.async_remove(DOMAIN, SERVICE_CLEAR_RATE_PLAN)

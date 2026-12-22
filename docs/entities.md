@@ -6,7 +6,7 @@ All entities belong to one device, named after the entry, on **Settings → Devi
 
 Entities are listed in two groups. Everyday entities are what a dashboard or an automation usually needs. Diagnostics give more detail, and three of them are disabled by default. Enable those on the entity's settings page.
 
-Entities for features that are not set up are not created. An install with only a thermostat and a weather source has 34 entities: 15 everyday and 19 diagnostic. It has 35 if the thermostat reports humidity, and 30 if the auxiliary heat type is `none`, `gas` or `oil`. See [Entities that need a feature](#entities-that-need-a-feature).
+Entities for features that are not set up are not created. An install with only a thermostat and a weather source has 36 entities: 17 everyday and 19 diagnostic. It has 37 if the thermostat reports humidity, and 31 if the auxiliary heat type is `none`, `gas` or `oil`. See [Entities that need a feature](#entities-that-need-a-feature).
 
 Temperatures follow your unit system. Temperature differences and rates (forecast error, the thermostat offset, heating and cooling rates) are published in your unit as differences (1°F = 5/9°C). Money is in Home Assistant's currency.
 
@@ -33,6 +33,8 @@ On upgrade, each entity keeps its entity ID, including where the display name ch
 | **Controlling thermostat** | Binary sensor | On while the integration is writing setpoints. |
 | **Manual override** | Binary sensor | On during the override grace period after a manual change to the thermostat. |
 | **Aux heat running** | Binary sensor | On while electric strip (auxiliary or emergency) heat runs. Created when the auxiliary heat type is electric strip or left at unknown. |
+| **Backup heat expected** | Binary sensor | On while the forecast for the next 24 hours has at least 15 minutes of strip heat in it. Created with **Aux heat running**. |
+| **Cooler outside** | Binary sensor | On in cooling season while the outdoor air is at least 3°F cooler than the house, its dew point is at or under 62°F, it is not raining, and the forecast keeps it cooler for two hours or more. It stays on until the gap closes to 1.5°F. |
 
 ### Status
 
@@ -65,6 +67,8 @@ Attributes:
 | **HVAC power** | `source` (`measured`, `fitted` or `rated`), `meter`, `meter_lag_hours`, `meter_error`, `hours_recorded`, `fit` (the learned draw by outdoor band, strip size and appliance terms) |
 | **Strip heat energy** | `signal` (what detects strip heat: `thermostat`, `sensor`, `duct` or `none`), `duct_compressor_level_f` (supply air the duct probe has learned for the compressor alone; strips read 12°F above it), `estimated_from_meter_hours` (strip hours the whole-home meter suggests for hours nothing was watching; not in the total) |
 | **Aux heat running** | `source`, the same as `signal` above |
+| **Backup heat expected** | `start`, `end`, `minutes`, `lowest_outdoor` (°F, while strips run), `kwh` and `cost` (when the strip size and a rate are known), `basis` (`plan` or `thermostat`: whose schedule the forecast follows) |
+| **Cooler outside** | `gap_f` (indoor minus outdoor, °F), `hours` and `until` (how long the forecast keeps it cooler), `dew_point_f`, `reason` (`cooler_outside`, or why it is off: `not_cooling`, `not_cooler`, `humid`, `rain`, `brief`, `no_reading`) |
 | **Learning progress** | `status`, `observations`, `history_replayed`, `usual_schedule_known`, `twin_grade`, `twin_days`, `meter_check_days_needed`, `activation_tier` |
 
 ## The twin's figures
@@ -114,7 +118,7 @@ Each figure is in kWh, with money and grams of CO₂ as attributes. Every hour's
 |---------|----------|
 | Indoor humidity sensor, or a thermostat that reports humidity | **Feels-like temperature** |
 | Electricity rate entity or flat rate | **Cost of one degree today** |
-| Backup heat electric strip or unknown (the default) | **Aux heat running**, **Strip heat energy**, **Aux heat threshold**, **Strip heat energy today** |
+| Backup heat electric strip or unknown (the default) | **Aux heat running**, **Backup heat expected**, **Strip heat energy**, **Aux heat threshold**, **Strip heat energy today** |
 | Room temperature sensors | **Thermostat offset** (diagnostic): b, what the thermostat is expected to read above the house at this time of day. Attributes: `reading_now`, `by_hour` (the hourly profile) |
 | HVAC power sensor | **Net HVAC power** (diagnostic): power draw, net of solar when a solar production sensor is set. Attributes: gross power, solar production |
 | Calendars | **Occupancy forecast** (the occupancy mode, the next transition and the timeline) and **Pre-conditioning** (the plan for the next arrival) |

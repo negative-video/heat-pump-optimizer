@@ -182,6 +182,37 @@ The response:
 
 After a checkpoint, `reset_model` and `rebootstrap` also replay history only from the checkpoint on.
 
+### `heatpump_optimizer.compare_rate_plan` / `clear_rate_plan`
+
+Prices the energy the house really used, hour by hour, under your current rates and under another plan. The panel's Savings tab has the same thing as a form. It returns both totals, and the plan stays on the Savings tab until `clear_rate_plan` removes it. Nothing about the thermostat changes.
+
+```yaml
+service: heatpump_optimizer.compare_rate_plan
+data:
+  name: Time-of-use
+  base_rate: 0.115
+  peak_rate: 0.34
+  peak_start: "15:00"
+  peak_end: "18:00"
+  peak_days: weekdays
+  offpeak_rate: 0.08
+  offpeak_start: "23:00"
+  offpeak_end: "05:00"
+  fixed_monthly: 12
+  current_fixed_monthly: 7.58
+response_variable: plans
+```
+
+| Field | Description |
+|-------|-------------|
+| `base_rate` | Required. The plan's price per kWh outside its windows. |
+| `peak_rate`, `peak_start`, `peak_end`, `peak_days` | The peak window. `peak_days` is `all`, `weekdays` or `weekends`. |
+| `offpeak_rate`, `offpeak_start`, `offpeak_end` | An off-peak window, every day. |
+| `fixed_monthly`, `current_fixed_monthly` | Each plan's fixed charge per month. Leave both out when they are the same. |
+| `days` | How far back to price. Default 365, or as much as is on record. |
+
+Your current rates are the flat rate and any windows under **Configure → Time-of-use rates**. The response has `current` and `other` (each with `total`, `per_month`, `energy_cost`, `fixed_cost`, `avg_rate` and the energy in each window), `difference` (negative when the other plan costs less), `difference_per_month`, `difference_pct`, `days`, and `scope` (`home` for the whole-home meter, `hvac` for the heat pump alone). It fails with a reason when no flat rate is set or fewer than 14 days of hourly energy are on record. See [Rate plans](how-it-works.md#rate-plans).
+
 ## Events
 
 The integration fires these events:
@@ -200,8 +231,26 @@ The integration fires these events:
 | `heatpump_optimizer_calendar_override` | Presence overrode the calendar (someone came home early) | `reason`, `calendar_mode`, `effective_mode` |
 | `heatpump_optimizer_profile_changed` | Thermostat profile control set a new profile | `old_profile`, `new_profile`, `effective_mode` |
 | `heatpump_optimizer_demand_response` | Demand response started, was restored, or expired | `mode` (`reduce`, `restore` or `auto_restored`) |
+| `heatpump_optimizer_strip_heat_expected` | Backup heat first appears in the forecast for the next 24 hours, at least 30 minutes ahead. Once per run of it | `start`, `end`, `minutes`, `lowest_outdoor`, `kwh`, `cost`, `basis` |
+| `heatpump_optimizer_cooler_outside` | The **Cooler outside** sensor turned on or off | `on`, `gap_f`, `hours`, `until`, `dew_point_f` |
 
 The usual schedule needs at least five weekdays and two weekend days from the last 60 on which the integration did not control the thermostat. Days replayed from the recorder count.
+
+## Blueprints
+
+Two automations come as blueprints in the repository's `blueprints/automation/heatpump_optimizer/` folder. Import one under **Settings → Automations & scenes → Blueprints → Import blueprint** with its address:
+
+| Blueprint | What it does |
+|-----------|--------------|
+| `backup_heat_warning.yaml` | One notification each evening (8 PM by default) when the **Backup heat expected** sensor is on: when strip heat starts, for how long, and what it costs. |
+| `cooler_outside.yaml` | A notification when the **Cooler outside** sensor turns on, and optionally when it turns off, within the hours you allow. |
+
+```text
+https://github.com/negative-video/heat-pump-optimizer/blob/main/blueprints/automation/heatpump_optimizer/backup_heat_warning.yaml
+https://github.com/negative-video/heat-pump-optimizer/blob/main/blueprints/automation/heatpump_optimizer/cooler_outside.yaml
+```
+
+Each asks for the sensor and a notify service such as `notify.mobile_app_my_phone`. Temperatures in the messages are in °F.
 
 ## Automation examples
 

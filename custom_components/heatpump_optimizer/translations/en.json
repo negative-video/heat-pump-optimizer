@@ -112,6 +112,7 @@
           "sleep_schedule": "Sleep schedule",
           "presence": "Presence & away",
           "energy": "Energy, price & carbon",
+          "rates": "Time-of-use rates",
           "equipment": "HVAC system",
           "advanced": "Advanced settings"
         }
@@ -416,6 +417,25 @@
           "squelch_temp_entity": "Temperature sensor",
           "squelch_humidity_entity": "Humidity sensor in the same room"
         }
+      },
+      "rates": {
+        "title": "Time-of-use rates",
+        "description": "For a plan whose price changes by time of day. The flat rate under Energy, price & carbon is the price outside these hours. Leave a rate empty if your plan has no such window. A rate entity that publishes the coming hours is used ahead of these.",
+        "data": {
+          "tou_peak_rate": "Peak rate (per kWh)",
+          "tou_peak_start": "Peak starts",
+          "tou_peak_end": "Peak ends",
+          "tou_peak_days": "Peak days",
+          "tou_offpeak_rate": "Off-peak rate (per kWh)",
+          "tou_offpeak_start": "Off-peak starts",
+          "tou_offpeak_end": "Off-peak ends",
+          "price_shifting": "Move runtime to cheaper hours"
+        },
+        "data_description": {
+          "tou_peak_days": "Holidays are not known: a weekday holiday is priced as a weekday.",
+          "tou_offpeak_rate": "A second window, such as a low overnight rate. It applies every day.",
+          "price_shifting": "With control on, the plan heats or cools ahead of an expensive block when that costs clearly less, inside your comfort range. Off: prices only turn the figures into money."
+        }
       }
     },
     "error": {
@@ -423,7 +443,8 @@
       "cool_range_inverted": "The cooling minimum must be below the cooling maximum.",
       "heat_range_inverted": "The heating minimum must be below the heating maximum.",
       "safety_above_comfort": "The safety minimum must be below the heating minimum.",
-      "comfort_above_safety": "The cooling maximum must be below the safety maximum."
+      "comfort_above_safety": "The cooling maximum must be below the safety maximum.",
+      "tou_window_incomplete": "Give this rate a start and an end time that differ."
     }
   },
   "services": {
@@ -560,6 +581,64 @@
     "remove_checkpoint": {
       "name": "Remove latest checkpoint",
       "description": "Takes the latest checkpoint back and restores the model from before it. Days recorded since are kept."
+    },
+    "compare_rate_plan": {
+      "name": "Compare rate plan",
+      "description": "Prices the energy this house really used, hour by hour, under your current rates and under another plan, and returns both totals. The plan stays on the Savings tab until it is cleared. Nothing about the thermostat changes.",
+      "fields": {
+        "name": {
+          "name": "Plan name",
+          "description": "What to call the plan on the panel, such as Time-of-use."
+        },
+        "base_rate": {
+          "name": "Base rate",
+          "description": "The plan's price per kWh outside its peak and off-peak hours."
+        },
+        "peak_rate": {
+          "name": "Peak rate",
+          "description": "Price per kWh in the peak hours. Leave out for a plan with one price."
+        },
+        "peak_start": {
+          "name": "Peak starts",
+          "description": "When the peak hours start."
+        },
+        "peak_end": {
+          "name": "Peak ends",
+          "description": "When the peak hours end. A time before the start runs past midnight."
+        },
+        "peak_days": {
+          "name": "Peak days",
+          "description": "all, weekdays or weekends. Defaults to all."
+        },
+        "offpeak_rate": {
+          "name": "Off-peak rate",
+          "description": "Price per kWh in the off-peak hours, if the plan has them."
+        },
+        "offpeak_start": {
+          "name": "Off-peak starts",
+          "description": "When the off-peak hours start."
+        },
+        "offpeak_end": {
+          "name": "Off-peak ends",
+          "description": "When the off-peak hours end."
+        },
+        "fixed_monthly": {
+          "name": "Fixed charge, other plan",
+          "description": "The other plan's fixed charge per month."
+        },
+        "current_fixed_monthly": {
+          "name": "Fixed charge, your plan",
+          "description": "Your current plan's fixed charge per month. Leave both out when they are the same."
+        },
+        "days": {
+          "name": "Days to price",
+          "description": "How far back to price. Defaults to a year, or as much as is on record."
+        }
+      }
+    },
+    "clear_rate_plan": {
+      "name": "Clear compared rate plan",
+      "description": "Takes the compared rate plan off the Savings tab."
     }
   },
   "issues": {
@@ -727,6 +806,12 @@
       },
       "aux_heat_active": {
         "name": "Aux heat running"
+      },
+      "strip_heat_expected": {
+        "name": "Backup heat expected"
+      },
+      "cooler_outside": {
+        "name": "Cooler outside"
       }
     },
     "switch": {

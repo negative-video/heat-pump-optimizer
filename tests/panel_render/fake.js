@@ -275,7 +275,7 @@ function buildBase(scenario) {
       monitor_only: !mature, paused: false, override: false, energy_today_kwh: kwhToday, energy_source: mature ? "measured" : "estimated",
       aux_kwh_today: mature ? 1.2 : 0, cost_today: mature ? r2(kwhToday * 0.1432) : null, rate: mature ? 0.1432 : null, co2_intensity: mature ? 380 : null,
     },
-    schedule: { entries, forecast, weather: forecast.map((p) => ({ time: p.time, outdoor: p.outdoor, humidity: 60, cloud_cover: 0.4 })), basis: mature ? "plan" : "thermostat", label: "flat", savings_pct: 6 },
+    schedule: { entries, forecast, weather: forecast.map((p) => ({ time: p.time, outdoor: p.outdoor, humidity: 60, cloud_cover: 0.4 })), basis: mature ? "plan" : "thermostat", label: "flat", savings_pct: 6, rates: mature ? forecast.map((p) => [p.time, hourOf(Date.parse(p.time)) >= 15 && hourOf(Date.parse(p.time)) < 18 ? 0.34 : 0.115]) : [] },
     model: {
       confidence: mature ? 82 : 3, observations: mature ? 71976 : 120,
       modes: mature
@@ -316,6 +316,38 @@ function buildBase(scenario) {
         : null,
     },
     recent: { hour: openHour, setpoints },
+    // What to change, what is coming and which rate plan (coordinator_advice.py).
+    advice: mature
+      ? {
+          unit: "cost", miss: 0.02, season: "heat",
+          items: [
+            { key: "degree", saved_kwh: 60.0, saved_cost: 8.59, share: 0.08, real: true, days: 30, season: "heat" },
+            { key: "later", saved_kwh: 27.0, saved_cost: 3.87, share: 0.04, real: true, days: 20, aux_h: -0.1, short_h: 0.8, minutes: 60 },
+          ],
+          small: [{ key: "no_early", saved_kwh: 3.0, saved_cost: 0.43, share: 0.004, real: false, days: 20, aux_h: 0.0, short_h: 0.3 }],
+          costs: [{ key: "strips_lower", saved_kwh: -12.0, saved_cost: -1.72, share: -0.014, real: false, days: 20, aux_h: -0.3, short_h: 0.5, from_f: 35, to_f: 30 }],
+        }
+      : null,
+    rate_compare: mature
+      ? {
+          scope: "home", days: 200, from: date(now - 200 * 24 * H), to: date(now - 24 * H), kwh: 8099, full_year: false,
+          current: { name: "current", energy_cost: 1159.78, fixed_cost: 0, total: 1159.78, per_month: 176.5, avg_rate: 0.1432, hvac_cost: 463.9, windows: [{ name: "base", rate: 0.1432, kwh: 8099, share: 1, hvac_kwh: 3240 }] },
+          other: {
+            name: "Time-of-use", energy_cost: 1024.74, fixed_cost: 78.85, total: 1103.59, per_month: 167.95, avg_rate: 0.1265, hvac_cost: 409.89,
+            windows: [
+              { name: "base", rate: 0.115, kwh: 6020, share: 0.743, hvac_kwh: 2408 },
+              { name: "off-peak", rate: 0.08, kwh: 1440, share: 0.178, hvac_kwh: 576 },
+              { name: "peak", rate: 0.34, kwh: 639, share: 0.079, hvac_kwh: 256 },
+            ],
+          },
+          difference: -56.19, difference_per_month: -8.55, difference_per_year: null, difference_pct: -0.048,
+        }
+      : null,
+    outlook: {
+      strip: mature ? { start: iso(now + 10 * H), end: iso(now + 10 * H + 50 * 60e3), minutes: 50, lowest_outdoor: 24.0, kwh: 8.2, cost: 1.17, basis: "plan" } : null,
+      windows: { on: false, reason: "not_cooling", gap_f: 28.0, hours: 0, until: null },
+      cooler_outside: null,
+    },
     unit: "F",
     generated: stamp(now),
   };

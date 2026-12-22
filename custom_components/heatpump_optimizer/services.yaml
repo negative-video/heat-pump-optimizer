@@ -237,3 +237,126 @@ remove_checkpoint:
   name: Remove latest checkpoint
   description: >-
     Takes the latest checkpoint back and restores the model from before it. Days recorded since are kept.
+
+compare_rate_plan:
+  name: Compare rate plan
+  description: >-
+    Prices the energy this house really used, hour by hour, under your current rates and under another plan, and returns both totals. The plan stays on the Savings tab until it is cleared. Nothing about the thermostat changes.
+  fields:
+    name:
+      name: Plan name
+      description: >-
+        What to call the plan on the panel, such as Time-of-use.
+      example: Time-of-use
+      selector:
+        text:
+    base_rate:
+      name: Base rate
+      description: >-
+        The plan's price per kWh outside its peak and off-peak hours.
+      required: true
+      example: 0.11
+      selector:
+        number:
+          min: 0
+          max: 10
+          step: 0.0001
+          mode: box
+    peak_rate:
+      name: Peak rate
+      description: >-
+        Price per kWh in the peak hours. Leave out for a plan with one price.
+      example: 0.32
+      selector:
+        number:
+          min: 0
+          max: 10
+          step: 0.0001
+          mode: box
+    peak_start:
+      name: Peak starts
+      description: >-
+        When the peak hours start.
+      example: "15:00"
+      selector:
+        time:
+    peak_end:
+      name: Peak ends
+      description: >-
+        When the peak hours end. A time before the start runs past midnight.
+      example: "18:00"
+      selector:
+        time:
+    peak_days:
+      name: Peak days
+      description: >-
+        all, weekdays or weekends. Defaults to all.
+      example: weekdays
+      selector:
+        select:
+          options:
+            - all
+            - weekdays
+            - weekends
+    offpeak_rate:
+      name: Off-peak rate
+      description: >-
+        Price per kWh in the off-peak hours, if the plan has them.
+      example: 0.07
+      selector:
+        number:
+          min: 0
+          max: 10
+          step: 0.0001
+          mode: box
+    offpeak_start:
+      name: Off-peak starts
+      description: >-
+        When the off-peak hours start.
+      example: "23:00"
+      selector:
+        time:
+    offpeak_end:
+      name: Off-peak ends
+      description: >-
+        When the off-peak hours end.
+      example: "05:00"
+      selector:
+        time:
+    fixed_monthly:
+      name: Fixed charge, other plan
+      description: >-
+        The other plan's fixed charge per month.
+      example: 12
+      selector:
+        number:
+          min: 0
+          max: 1000
+          step: 0.01
+          mode: box
+    current_fixed_monthly:
+      name: Fixed charge, your plan
+      description: >-
+        Your current plan's fixed charge per month. Leave both out when they are the same.
+      example: 7.58
+      selector:
+        number:
+          min: 0
+          max: 1000
+          step: 0.01
+          mode: box
+    days:
+      name: Days to price
+      description: >-
+        How far back to price. Defaults to a year, or as much as is on record.
+      default: 365
+      selector:
+        number:
+          min: 14
+          max: 800
+          mode: box
+
+clear_rate_plan:
+  name: Clear compared rate plan
+  description: >-
+    Takes the compared rate plan off the Savings tab.

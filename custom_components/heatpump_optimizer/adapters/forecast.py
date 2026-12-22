@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
+from typing import Any
+from zoneinfo import ZoneInfo
 
 from homeassistant.components.weather import (
     ATTR_FORECAST_CLOUD_COVERAGE,
@@ -17,6 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util.unit_conversion import SpeedConverter, TemperatureConverter
 
 from ..engine.data_types import ForecastPoint
+from ..engine.rates import RatePlan, hourly_rates, price_forecast
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -191,18 +194,35 @@ def _ensure_mph(hass: HomeAssistant, entity_id: str, wind_speed: float) -> float
     return wind_speed
 
 
+def _local_zone(hass: HomeAssistant) -> tzinfo:
+    """Home Assistant's configured time zone, UTC when it cannot be read."""
+    name = getattr(getattr(hass, "config", None), "time_zone", None)
+    if isinstance(name, str) and name:
+        try:
+            return ZoneInfo(name)
+        except (KeyError, ValueError):
+            pass
+    return UTC
+
+
 async def enrich_forecast_with_grid_data(
     hass: HomeAssistant,
     forecast: list[ForecastPoint],
     co2_entity_id: str | None = None,
     rate_entity_id: str | None = None,
     flat_rate: float | None = None,
+    rate_plan: Any = None,
 ) -> list[ForecastPoint]:
     """Enrich forecast points with carbon intensity and electricity rate data.
 
     Reads current values from configured HA sensor entities and applies them
     to forecast points. If the CO2 sensor exposes a 'forecast' attribute with
     hourly data, uses per-hour values; otherwise applies current value to all hours.
+
+    Each hour gets its own electricity price where one is known: the rate
+    entity's published forecast, else the time-of-use plan (``rate_plan``),
+    else the entity's current reading or the flat rate for every hour
+    (``engine/rates.hourly_rates``).
     """
     # ── Carbon intensity ────────────────────────────────────────────
     co2_current: float | None = None
@@ -244,9 +264,29 @@ async def enrich_forecast_with_grid_data(
             except (ValueError, TypeError):
                 _LOGGER.debug("Could not parse electricity rate from %s", rate_entity_id)
 
-    # Fall back to flat rate from config
-    if rate_current is None and flat_rate is not None:
-        rate_current = flat_rate
+    now = datetime.now(UTC)
+    tz = _local_zone(hass)
+    rate_series: dict[int, float] = {}
+    if rate_entity_id:
+        rate_state = hass.states.get(rate_entity_id)
+        attributes = getattr(rate_state, "attributes", None)
+        if isinstance(attributes, dict):
+            try:
+                rate_series = price_forecast(attributes, tz, now=now, state=rate_current)
+            except (TypeError, ValueError, AttributeError, OverflowError):
+                _LOGGER.debug("Could not read a price forecast from %s", rate_entity_id, exc_info=True)
+
+    plan = rate_plan
+    if plan is None and flat_rate:
+        plan = RatePlan(base=float(flat_rate))
+    rate_by_hour = hourly_rates(
+        [pt.time for pt in forecast],
+        tz,
+        plan=plan,
+        current=rate_current,
+        forecast=rate_series,
+        now=now,
+    )
 
     # ── Apply to forecast points ────────────────────────────────────
     for pt in forecast:
@@ -258,9 +298,9 @@ async def enrich_forecast_with_grid_data(
         elif co2_current is not None:
             pt.carbon_intensity = co2_current
 
-        # Rate: the rate entity, else the flat rate
-        if rate_current is not None:
-            pt.electricity_rate = rate_current
+        # Rate: this hour's own price (forecast, time-of-use plan, or one rate)
+        if hour_key in rate_by_hour:
+            pt.electricity_rate = rate_by_hour[hour_key]
 
     enriched_count = sum(1 for pt in forecast if pt.carbon_intensity is not None or pt.electricity_rate is not None)
     _LOGGER.debug(

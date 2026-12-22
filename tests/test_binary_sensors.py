@@ -177,11 +177,20 @@ class TestSetupEntry:
 
     def test_everyday_and_diagnostic_sensors(self, mock_hass, mock_coordinator):
         found = self._setup(mock_hass, mock_coordinator, "electric_strip")
-        assert found == {"OptimizerActiveSensor", "OverrideDetectedSensor", "StaleSensorDetectedSensor", "AuxHeatActiveSensor"}
+        assert found == {
+            "OptimizerActiveSensor",
+            "OverrideDetectedSensor",
+            "StaleSensorDetectedSensor",
+            "AuxHeatActiveSensor",
+            "StripHeatExpectedSensor",
+            "CoolerOutsideSensor",
+        }
 
     def test_no_aux_sensor_without_strip_heat(self, mock_hass, mock_coordinator):
         found = self._setup(mock_hass, mock_coordinator, "gas")
         assert "AuxHeatActiveSensor" not in found
+        assert "StripHeatExpectedSensor" not in found
+        assert "CoolerOutsideSensor" in found
 
     def test_names_come_from_translations(self, mock_coordinator):
         for cls in (OptimizerActiveSensor, OverrideDetectedSensor, StaleSensorDetectedSensor, AuxHeatActiveSensor):

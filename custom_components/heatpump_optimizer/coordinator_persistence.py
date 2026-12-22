@@ -103,6 +103,10 @@ class PersistenceMixin:
             "_bootstrap_retry_count": self._bootstrap_retry_count,
             "indoor_signal": self.indoor_signal.to_dict(),
             "checkpoints": self.checkpoints.to_dict(),
+            # The rate plan the owner asked to compare with (coordinator_advice.py).
+            "rate_compare": self.rate_compare_state() if hasattr(self, "rate_compare_state") else None,
+            # The backup heat run already announced, so a restart does not announce it again.
+            "strip_warned_for": getattr(self, "_strip_warned_for", None),
         }
         await self._store.async_save(data)
 
@@ -131,6 +135,13 @@ class PersistenceMixin:
                 self._STATE_SCHEMA_VERSION,
             )
             # Add migration logic here when _STATE_SCHEMA_VERSION is bumped
+        if stored.get("rate_compare") and hasattr(self, "restore_rate_compare"):
+            try:
+                self.restore_rate_compare(stored["rate_compare"])
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning("Failed to restore the rate plan to compare", exc_info=True)
+        if isinstance(stored.get("strip_warned_for"), str):
+            self._strip_warned_for = stored["strip_warned_for"]
         if "checkpoints" in stored:
             try:
                 self.checkpoints = CheckpointLog.from_dict(stored["checkpoints"])

@@ -89,6 +89,8 @@ class TestServiceRegistration:
             "import_thermostat_history",
             "add_checkpoint",
             "remove_checkpoint",
+            "compare_rate_plan",
+            "clear_rate_plan",
         ]
         for name in expected:
             assert name in registered
@@ -97,7 +99,7 @@ class TestServiceRegistration:
     def test_unload_removes_all(self, mock_hass):
         _run(services_mod.async_unload_services(mock_hass))
         removed = [a[0][1] for a in mock_hass.services.async_remove.call_args_list]
-        assert len(removed) == 16
+        assert len(removed) == 18
 
 
 # ── import_thermostat_history ────────────────────────────────────────

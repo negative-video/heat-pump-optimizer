@@ -46,6 +46,9 @@ class ScheduleOptimizer:
     def __init__(self, model: PerformanceModel, simulator: ThermalSimulator):
         self.model = model
         self.simulator = simulator
+        # Whether a price that changes through the day may move runtime
+        # (schedule_planner, part 4). Set from the options.
+        self.price_shifting = True
 
     @property
     def planner(self) -> SchedulePlanner:
@@ -54,7 +57,7 @@ class ScheduleOptimizer:
         The coordinator hot-swaps ``self.model`` when the active model
         changes, so the planner is built per call rather than cached.
         """
-        return SchedulePlanner(self.model, self.simulator)
+        return SchedulePlanner(self.model, self.simulator, price_shifting=self.price_shifting)
 
     def score_hours(self, forecast: list[ForecastPoint], mode: str) -> list[HourScore]:
         """Score each hour in the forecast by the energy cost of running it.
@@ -295,6 +298,8 @@ class ScheduleOptimizer:
             plan_label=chosen.label,
             baseline_kwh=flat.energy_kwh,
             optimized_kwh=chosen.energy_kwh,
+            baseline_cost=flat.cost,
+            optimized_cost=chosen.cost,
             planner=result.summary(),
         )
 

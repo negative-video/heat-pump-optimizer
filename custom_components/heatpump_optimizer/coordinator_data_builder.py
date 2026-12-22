@@ -218,6 +218,12 @@ class DataBuilderMixin:
             # whether it handed the thermostat a heat floor / cool ceiling pair.
             "plan_label": schedule.plan_label if schedule else None,
             "planner": getattr(schedule, "planner", None) if schedule else None,
+            # The plan priced hour by hour against the flat schedule, when
+            # the price changes through the day; None on one price.
+            "plan_cost": getattr(schedule, "optimized_cost", None) if schedule else None,
+            "plan_flat_cost": getattr(schedule, "baseline_cost", None) if schedule else None,
+            "hour_rates": getattr(self, "_plan_hour_rates", None) or [],
+            "price_shifting": bool(getattr(self, "_price_shifting", True)),
             "dual_setpoint": schedule.dual_setpoint if schedule else False,
             "last_optimization": (
                 self.strategic.last_optimization_time.isoformat() if self.strategic.last_optimization_time else None
@@ -279,6 +285,11 @@ class DataBuilderMixin:
             "own_schedule_detail": self._build_own_schedule_detail(),
             "forecast_detail": self._build_forecast_detail(schedule),
             "forecast_basis": getattr(self, "_forecast_basis", "plan"),
+            # What is coming (coordinator_advice.py): strip heat in the forecast, cooler air outside.
+            "strip_outlook": getattr(self, "_strip_outlook", None),
+            "strip_heat_expected": getattr(self, "_strip_outlook", None) is not None,
+            "window_outlook": getattr(self, "_window_outlook", None),
+            "cooler_outside": bool((getattr(self, "_window_outlook", None) or {}).get("on")),
             # SensorHub diagnostics
             "outdoor_temp_info": _outdoor_info,
             "indoor_temp_info": {
