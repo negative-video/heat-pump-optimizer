@@ -342,3 +342,15 @@ class TestCheckpointServices:
         mock_coordinator.async_remove_checkpoint = _remove
         handler = _handler(mock_hass, "remove_checkpoint")
         assert _run(handler(_call()))["restored"] is True
+
+
+def test_number_steps_are_ones_home_assistant_accepts():
+    """One refused step makes Home Assistant drop the descriptions of every action."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent / "custom_components" / "heatpump_optimizer"
+    steps = re.findall(r"^\s+step:\s*(\S+)\s*$", (root / "services.yaml").read_text(), re.M)
+    steps += re.findall(r"\bstep=([\d.]+)", (root / "config_flow.py").read_text())
+    assert len(steps) > 10
+    assert [s for s in steps if s != "any" and float(s) < 0.001] == []

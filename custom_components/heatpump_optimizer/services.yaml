@@ -260,7 +260,7 @@ compare_rate_plan:
         number:
           min: 0
           max: 10
-          step: 0.0001
+          step: any
           mode: box
     peak_rate:
       name: Peak rate
@@ -271,7 +271,7 @@ compare_rate_plan:
         number:
           min: 0
           max: 10
-          step: 0.0001
+          step: any
           mode: box
     peak_start:
       name: Peak starts
@@ -307,7 +307,7 @@ compare_rate_plan:
         number:
           min: 0
           max: 10
-          step: 0.0001
+          step: any
           mode: box
     offpeak_start:
       name: Off-peak starts

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.1
+
+### Fixed
+
+- **Action descriptions.** The price fields of `compare_rate_plan` asked for steps finer than Home Assistant allows, which made it drop the descriptions and input forms of every action. The actions themselves still worked.
+
 ## 0.15.0
 
 ### Added
