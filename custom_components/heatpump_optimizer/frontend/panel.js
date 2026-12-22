@@ -2232,6 +2232,8 @@ function renderSavings(d, L) {
   if (!tw) return card("Savings", empty("No twin data yet."));
   const trusted = TRUSTED.includes(tw.grade);
   const acc = num(tw.gain) == null ? "" : `Twin ${signed((tw.gain - 1) * 100, 0)}% against the meter, daily ±${fmt((tw.daily_error || 0) * 100, 0)}%, graded ${esc(String(tw.grade).replace("_", " "))}.`;
+  const ac = tw.aux_check;
+  const auxNote = !ac ? "" : num(ac.days) < num(ac.needed) ? ` Backup heat is not checked yet: ${fmt(ac.days, 0)} of ${fmt(ac.needed, 0)} days with it so far, real or simulated.` : " Backup heat is not checked yet: it has run too little.";
   const auxHours = sum(Object.values(((tw.aux || {}).window || {}).classes || {}).map((v) => num(v) || 0));
   const yoy = tw.yoy || [];
   const yoyReal = yoy.some((r) => !r.within_noise);
@@ -2247,7 +2249,7 @@ function renderSavings(d, L) {
     yoyReal && (() => card("Same weather, last year", yoyTable(yoy), { meta: "running time", help: "Running time this year against last year in the same weather, split into house and settings. Months within noise are left out." })),
   ])}
   ${howWeKnow(esc(twinEvidence(tw)), [
-    ["savings-twin", "Actual against the twin, daily", `<p class="note">The twin simulates each day with your real settings and is graded on how close it comes to your metered energy. Savings show only when the grade is good or fair. ${acc}</p>` + twinDaily(tw, L.full)],
+    ["savings-twin", "Actual against the twin, daily", `<p class="note">The twin simulates each day with your real settings and is graded on how close it comes to your metered energy. Savings show only when the grade is good or fair. ${acc}${auxNote}</p>` + twinDaily(tw, L.full)],
     ["savings-err", "Twin error by outdoor temperature", twinErrors(tw, L.full)],
     ["savings-arms", trusted ? "The twin's runs, last 30 days (modeled)" : "The twin's runs, last 30 days", armsTable(tw)],
     ["savings-units", "The figures in money, energy and CO₂", unitsTable(d)],

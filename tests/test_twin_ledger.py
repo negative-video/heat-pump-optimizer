@@ -10,6 +10,7 @@ import pytest
 
 from custom_components.heatpump_optimizer.engine.twin import DayInputs, Watts
 from custom_components.heatpump_optimizer.learning.twin_ledger import (
+    AUX_GAIN_MIN_DAYS,
     GRADE_MIN_DAYS,
     TwinLedger,
     accuracy,
@@ -99,6 +100,51 @@ class TestGrade:
         assert grade(10, 100, 1.0, 0.15, comp=1.3, aux=0.7) == "poor"
         assert grade(10, 100, 1.0, 0.15, comp=1.2, aux=0.8) == "fair"
         assert grade(10, 100, 1.0, 0.15, comp=1.05, aux=None) == "good"
+
+    def test_strips_not_judged_yet_cap_the_grade_at_fair(self):
+        assert grade(10, 100, 1.0, 0.15, comp=1.05, aux_open=True) == "fair"
+        assert grade(10, 100, 1.3, 0.15, comp=1.05, aux_open=True) == "poor"
+
+
+class TestStripCheck:
+    """Strip heat is judged over enough days, not on one cold morning."""
+
+    @staticmethod
+    def _recs(real: list[float], simulated: list[float], n: int = 30) -> list[dict]:
+        pad = [0.0] * n
+        return [
+            _rec(d, act=(10.0, 0.0, a), replay=(10.0, 0.0, r), mae=None)
+            for d, a, r in zip(_days(n), [*real, *pad], [*simulated, *pad], strict=False)
+        ]
+
+    def test_two_days_do_not_decide(self):
+        acc = accuracy(self._recs([1.0, 1.0], [2.7, 0.0]))
+        assert acc["aux_gain"] is None and acc["aux_open"] and acc["aux_days"] == 2
+        assert acc["grade"] == "fair"
+
+    def test_ten_days_do(self):
+        acc = accuracy(self._recs([1.0] * AUX_GAIN_MIN_DAYS, [1.5] * AUX_GAIN_MIN_DAYS))
+        assert acc["aux_gain"] == pytest.approx(1.5) and not acc["aux_open"]
+        assert acc["grade"] == "poor"
+        acc = accuracy(self._recs([1.0] * AUX_GAIN_MIN_DAYS, [1.05] * AUX_GAIN_MIN_DAYS))
+        assert acc["grade"] == "good"
+
+    def test_strips_only_the_twin_ran_count_as_days(self):
+        """A twin that runs strips on days the house did not cannot wait it out."""
+        acc = accuracy(self._recs([1.0, 1.0], [0.4] * AUX_GAIN_MIN_DAYS))
+        assert acc["aux_gain"] == pytest.approx(2.0)
+        assert acc["grade"] == "poor"
+
+    def test_a_trace_of_strips_does_not_hold_the_grade_back(self):
+        acc = accuracy(self._recs([0.3], [0.2]))
+        assert acc["aux_gain"] is None and not acc["aux_open"]
+        assert acc["grade"] == "good"
+
+    def test_the_payload_says_how_far_along_it_is(self):
+        now = datetime(2026, 3, 1, tzinfo=UTC)
+        p = _ledger_with(self._recs([1.0, 1.0], [2.7, 0.0])).payload(now)
+        assert p["aux_check"] == {"days": 2, "needed": AUX_GAIN_MIN_DAYS}
+        assert _ledger_with(self._recs([], [])).payload(now)["aux_check"] is None
 
 
 class TestGainCorrection:

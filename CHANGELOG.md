@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.4
+
+### Fixed
+
+- **The twin's mornings ran about an hour late when its history came from other sensors.** An imported export reads the house with the thermostat's own sensors, and rooms can cool faster than those do. The twin learned mostly from the export, so its nights cooled too slowly and its morning heat came on late. Your own recent days now count for more than older ones when that predicts days it has not seen better, and by how much is measured, not assumed. On the development house over 22 days, morning heat went from 56 to 29 minutes late and the twin's indoor miss from 1.4 to 0.8°F. Stored days are run again once.
+- **Two days of backup heat could grade the twin poor and hide every savings figure.** Backup heat changes a lot from day to day. On a real winter where the twin had it right to 4% overall, two days of it landed within the limit for fair only 58% of the time. It now counts toward the grade after 10 days with backup heat, real or simulated. Until then the grade can be fair at best, and the Savings tab says under How we know that backup heat is not checked yet.
+
 ## 0.14.3
 
 ### Added

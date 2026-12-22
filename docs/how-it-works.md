@@ -137,6 +137,8 @@ Every day the replay run's energy is compared with your real runtime energy. Ove
 | Fair | Gains within 25% and daily error within 35% |
 | Poor | Neither |
 
+Backup heat changes a lot from day to day, so its ratio is judged only once strips have run, for real or in the replay, on 10 of those days. Until then the grade rests on the rest and can be Fair at best.
+
 Savings figures are shown only for Good or Fair. Each figure is divided by the gain, so a twin that reads 10% high does not report 10% more savings. Each carries an uncertainty band of at least 10%.
 
 ### How long it takes

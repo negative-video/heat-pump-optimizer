@@ -26,6 +26,12 @@ The fit is kept as running sums (sufficient statistics), split into two folds
 by day parity and decayed with a one-year half-life, so winter coefficients
 survive a summer and every day can be simulated by a model that never saw it.
 
+The house's own recent days can count for more than the rest. An imported
+export reads the house with other sensors than the integration does, and a
+house read in a hallway and one bedroom cools more slowly at night than the
+same house read in six rooms. How little the rest then counts is not assumed:
+it is the weight that best predicts recent days the fit did not see.
+
 Known limits, stated rather than fixed: one thermal node (stored heat appears
 only through the sun lags), sun is clear-sky scaled by cloud cover, and the
 fit is linear in outdoor temperature.
@@ -56,6 +62,12 @@ TWIN_FIT_HALF_LIFE_DAYS = 365.0
 TWIN_FIT_MIN_DAYS = 14
 TWIN_FIT_MIN_MODE_H = 20.0
 TWIN_FIT_MAX_DATES = 800
+
+# What the older days may count for beside the house's own recent ones. Never
+# nothing: they carry the seasons the recent days have not seen.
+RECENT_WEIGHTS = (1.0, 0.3, 0.1, 0.03)
+RECENT_MIN_DAYS = 5  # recent days per fold before they can outweigh the rest
+RECENT_SLACK = 1.05  # the largest weight that predicts within this of the best one
 
 TWIN_AUX_MIN_STARTS = 10
 TWIN_AUX_MAX_STARTS = 500
@@ -390,6 +402,13 @@ class Sums:
         out.yty = self.yty + other.yty
         out.n = self.n + other.n
         return out
+
+    def blend(self, recent: Sums, weight: float) -> Sums:
+        """These days at ``weight``, with ``recent`` (days among them) still counted in full."""
+        rest, own = self.plus(Sums()), recent.plus(Sums())
+        rest.scale(weight)
+        own.scale(1.0 - weight)
+        return rest.plus(own)
 
     def solve(self) -> list[float] | None:
         if self.n <= N_COEF:
@@ -735,6 +754,10 @@ class TwinFit:
         self.run_dates: list[str] = []
         self._cache: dict = {}
         self._wall_az: int | None = None
+        # The house's own recent days (``use_recent``), and what was worked
+        # out from them: (wall azimuth, sums by fold, weight of the rest).
+        self._recent_days: list[DayInputs] = []
+        self._recent: tuple[int, list[Sums], float] | None = None
 
     # -- accumulation ------------------------------------------------------
 
@@ -789,6 +812,7 @@ class TwinFit:
         if added:
             self.days[fold] += weight
         self._wall_az = None
+        self._recent = None
         if len(self._cache) > 50000:
             self._cache.clear()
         return added
@@ -885,10 +909,72 @@ class TwinFit:
     def fold_ready(self, fold: int) -> bool:
         return self.days[fold] >= TWIN_FIT_MIN_DAYS - 1e-6
 
-    def coefficients(self, fold: int | None = None) -> list[float] | None:
-        """Fitted coefficients for one fold, or both combined (``None``)."""
+    def use_recent(self, days: Iterable[DayInputs]) -> None:
+        """Take the house's own recent days, which may count for more than the rest.
+
+        Imported days are left out: they read the house with other sensors.
+        """
+        self._recent_days = sorted(
+            (d for d in days if d.source != "import" and d.signal == "house" and fit_valid(d)), key=lambda d: d.date
+        )
+        self._recent = None
+
+    def _recent_fit(self) -> tuple[list[Sums], float]:
+        """The recent days' own sums by fold, and the weight the rest gets beside them."""
+        az = self.wall_az
+        if self._recent is None or self._recent[0] != az:
+            sums, counts = [Sums(), Sums()], [0, 0]
+            for i, d in enumerate(self._recent_days):
+                around = [self._recent_days[j] if 0 <= j < len(self._recent_days) else None for j in (i - 1, i + 1)]
+                gaps = [
+                    None if o is None else abs((date.fromisoformat(o.date) - date.fromisoformat(d.date)).days)
+                    for o in around
+                ]
+                prev = around[0] if gaps[0] == 1 else None
+                nxt = around[1] if gaps[1] == 1 else None
+                next_top = nxt.indoor_top[0] if nxt is not None and nxt.indoor_top else None
+                rows = fit_rows(d, sun_series(d, prev, self.lat, self.lon, az, self._cache), next_top)
+                fold = fold_of(d.date)
+                for x, y in rows:
+                    sums[fold].add(x, y)
+                counts[fold] += bool(rows)
+            weight = self._choose_weight(az, sums) if min(counts) >= RECENT_MIN_DAYS else 1.0
+            self._recent = (az, sums, weight)
+        return self._recent[1], self._recent[2]
+
+    def _choose_weight(self, az: int, recent: list[Sums]) -> float:
+        """The weight for older days that best predicts each fold's recent days from the other fold."""
+        missed: list[tuple[float, float]] = []
+        for weight in RECENT_WEIGHTS:
+            total = 0.0
+            for fold in (0, 1):
+                beta = self.sums[1 - fold][az].blend(recent[1 - fold], weight).solve()
+                if beta is None:
+                    break
+                total += max(recent[fold].rss(beta), 0.0)
+            else:
+                missed.append((weight, math.sqrt(total)))
+        if not missed or missed[0][0] != 1.0:
+            return 1.0
+        best = min(m for _w, m in missed)
+        return next(w for w, m in missed if m <= best * RECENT_SLACK)
+
+    @property
+    def older_weight(self) -> float:
+        """What an older day counts for beside a recent one: 1 when they are treated alike."""
+        return self._recent_fit()[1]
+
+    def coefficients(self, fold: int | None = None, recent: bool = True) -> list[float] | None:
+        """Fitted coefficients for one fold, or both combined (``None``).
+
+        ``recent`` False weighs every day by its age alone.
+        """
         az = self.wall_az
         s = self.sums[0][az].plus(self.sums[1][az]) if fold is None else self.sums[fold][az]
+        if recent:
+            own, weight = self._recent_fit()
+            if weight < 1.0:
+                s = s.blend(own[0].plus(own[1]) if fold is None else own[fold], weight)
         return s.solve()
 
     def aux_rule(self, thermostat: dict | None = None) -> dict | None:
@@ -917,7 +1003,8 @@ class TwinFit:
             mode = "heat" if day.heat_h >= day.cool_h else "cool"
             if self.mode_hours(other, mode) < TWIN_FIT_MIN_MODE_H:
                 return None
-        beta = self.coefficients(other)
+        # An imported day was read with the export's sensors, like the rest of the export.
+        beta = self.coefficients(other, recent=day.source != "import")
         if beta is None:
             return None
         return TwinHouseModel(
@@ -942,6 +1029,7 @@ class TwinFit:
         return {
             "wall_az": self.wall_az,
             "days": [round(n, 1) for n in self.days],
+            "older_weight": self.older_weight,
             "days_needed": int(math.ceil(sum(max(0.0, TWIN_FIT_MIN_DAYS - n) for n in self.days))),
             "heat_h": [round(self.mode_hours(f, "heat"), 1) for f in (0, 1)],
             "cool_h": [round(self.mode_hours(f, "cool"), 1) for f in (0, 1)],
@@ -954,7 +1042,13 @@ class TwinFit:
     # -- persistence -------------------------------------------------------
 
     def to_dict(self) -> dict:
+        # The ledger keeps the recent days themselves and hands them over again.
+        # Their sums are stored for a fit frozen at a checkpoint, whose days go.
+        own, weight = self._recent_fit()
         return {
+            "recent": {"az": self.wall_az, "weight": weight, "sums": [s.to_dict() for s in own]}
+            if weight < 1.0
+            else None,
             "lat": self.lat,
             "lon": self.lon,
             "sums": [{str(az): s.to_dict() for az, s in fold.items()} for fold in self.sums],
@@ -991,4 +1085,11 @@ class TwinFit:
             {k: [list(r) for r in v][-READING_MAX_ROWS:] for k, v in stored.items()} if isinstance(stored, dict) else {}
         )
         out.run_dates = [str(d) for d in data.get("run_dates", [])]
+        recent = data.get("recent")
+        if isinstance(recent, dict) and len(recent.get("sums") or []) == 2:
+            out._recent = (
+                int(recent.get("az", 0)),
+                [Sums.from_dict(s) for s in recent["sums"]],
+                float(recent.get("weight", 1.0)),
+            )
         return out

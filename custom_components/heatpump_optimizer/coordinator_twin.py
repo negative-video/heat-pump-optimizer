@@ -540,6 +540,7 @@ class TwinMixin:
             tmp._heat_run_min = live._heat_run_min
         tmp.metered_backfilled = tmp.metered_backfilled or live.metered_backfilled
         tmp.prune()
+        tmp.share_recent()
         self.twin_ledger = tmp
         self._twin_summary_cache = None
 

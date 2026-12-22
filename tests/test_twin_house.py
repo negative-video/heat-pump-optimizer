@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import random
 from datetime import UTC, date, datetime, timedelta
+from typing import ClassVar
 
 import pytest
 
@@ -13,6 +16,7 @@ from custom_components.heatpump_optimizer.engine.thermal_simulator import Therma
 from custom_components.heatpump_optimizer.engine.twin import DayInputs, run_continuous, run_scenario
 from custom_components.heatpump_optimizer.engine.twin_house import (
     N_COEF,
+    RECENT_MIN_DAYS,
     TWIN_AUX_MIN_STARTS,
     TWIN_FIT_HALF_LIFE_DAYS,
     TWIN_FIT_MIN_DAYS,
@@ -27,6 +31,7 @@ from custom_components.heatpump_optimizer.engine.twin_house import (
     sun_position,
     sun_series,
 )
+from custom_components.heatpump_optimizer.learning.twin_ledger import TwinLedger
 
 LAT, LON = 40.0, -80.0
 
@@ -282,6 +287,115 @@ class TestTwinFit:
         fit = TwinFit(LAT, LON)
         fit.add_day(d)
         assert fit.aux_starts == [[2.0, 18.0, 3.5]]
+
+
+def _noisy(days: list[DayInputs], source: str, seed: int = 3, spread: float = 0.15) -> list[DayInputs]:
+    """The same days with sensor noise at the top of each hour."""
+    rng = random.Random(seed)
+    for d in days:
+        d.source = source
+        d.indoor_top = [t + rng.gauss(0, spread) for t in d.indoor_top]
+    return days
+
+
+class TestRecentDays:
+    """The house's own recent days outweigh the rest when that predicts better."""
+
+    # The same house read by sensors that cool faster.
+    OTHER = [*TRUE_BETA[:5], 0.08, 0.2, *TRUE_BETA[7:]]
+
+    _built: ClassVar[dict] = {}
+
+    def _fit(self, recent_beta, n_recent=24):
+        """A fit of 120 imported days and ``n_recent`` own ones, built once and copied."""
+        key = (tuple(recent_beta), n_recent)
+        if key not in self._built:
+            old = _noisy(_synthetic_days(120, TRUE_BETA, 270, first="2026-06-01"), "import")
+            new = _noisy(_synthetic_days(n_recent, recent_beta, 270, first="2026-10-01", seed=11), "live", seed=5)
+            fit = TwinFit(LAT, LON)
+            fit.add_days(old)
+            fit.add_days(new)
+            fit._cache.clear()
+            self._built[key] = (fit, old, new)
+        return copy.deepcopy(self._built[key])
+
+    def test_other_sensors_make_the_older_days_count_for_less(self):
+        fit, _old, new = self._fit(self.OTHER)
+        assert fit.older_weight == 1.0  # nothing handed over yet
+        plain = fit.coefficients()
+        fit.use_recent(new)
+        assert fit.older_weight < 1.0
+        k = 5
+        assert abs(fit.coefficients()[k] - self.OTHER[k]) < 0.5 * abs(plain[k] - self.OTHER[k])
+        assert fit.summary()["older_weight"] == fit.older_weight
+
+    def test_same_sensors_leave_every_day_alike(self):
+        fit, _old, new = self._fit(TRUE_BETA)
+        plain = fit.coefficients()
+        fit.use_recent(new)
+        assert fit.older_weight == 1.0
+        assert fit.coefficients() == plain
+
+    def test_a_few_days_are_not_enough(self):
+        fit, _old, new = self._fit(self.OTHER, n_recent=2 * RECENT_MIN_DAYS - 2)
+        fit.use_recent(new)
+        assert fit.older_weight == 1.0
+
+    def test_imported_days_keep_the_model_of_their_own_sensors(self):
+        fit, old, new = self._fit(self.OTHER)
+        fit.use_recent([*old, *new])  # imports are left out of the recent days
+        assert fit.older_weight < 1.0
+        day = old[-1]
+        fold = 1 - fold_of(day.date)
+        assert fit.model_for(day).beta == fit.coefficients(fold, recent=False)
+        day = new[-1]
+        fold = 1 - fold_of(day.date)
+        assert fit.model_for(day).beta == fit.coefficients(fold)
+        assert fit.coefficients(fold) != fit.coefficients(fold, recent=False)
+
+    def test_a_day_is_never_judged_by_a_model_that_saw_it(self):
+        fit, _old, new = self._fit(self.OTHER)
+        fit.use_recent(new)
+        day = new[-1]
+        before = fit.model_for(day).beta
+        changed = [DayInputs.from_dict(d.to_dict()) for d in new]
+        changed[-1].indoor_top = [t + 5 * h for h, t in enumerate(changed[-1].indoor_top)]
+        own, _w = fit._recent_fit()
+        fit.use_recent(changed)
+        again, _w = fit._recent_fit()
+        fold = fold_of(day.date)
+        assert again[fold].xty != own[fold].xty
+        assert again[1 - fold].n == own[1 - fold].n
+        # This day's model is made from the other fold's sums, and those did not move.
+        assert again[1 - fold].xtx == own[1 - fold].xtx
+        assert before is not None
+
+    def test_a_frozen_fit_keeps_its_weighting(self):
+        fit, _old, new = self._fit(self.OTHER)
+        fit.use_recent(new)
+        back = TwinFit.from_dict(json.loads(json.dumps(fit.to_dict())))
+        assert back.older_weight == fit.older_weight
+        assert back.coefficients() == pytest.approx(fit.coefficients())
+        # One stored before this existed weighs every day alike.
+        data = fit.to_dict()
+        del data["recent"]
+        assert TwinFit.from_dict(data).older_weight == 1.0
+
+    def test_the_ledger_hands_over_its_days_and_runs_them_again(self):
+        fit, _old, new = self._fit(self.OTHER)
+        led = TwinLedger(UTC, LAT, LON)
+        led.fit = fit
+        led.inputs = {d.date: d for d in new}
+        plain = led._rule_signature()
+        led.share_recent()
+        assert fit.older_weight < 1.0
+        assert led._rule_signature() != plain
+        back = TwinLedger.from_dict(led.to_dict(), UTC)
+        assert back.fit.older_weight == fit.older_weight
+        # Days from before a checkpoint belong to the other house.
+        led.era_start = "2027-01-01"
+        led.share_recent()
+        assert fit.older_weight == 1.0
 
 
 class TestAuxRule:

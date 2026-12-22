@@ -72,6 +72,10 @@ GRADE_GOOD_ERROR = 0.20
 GRADE_FAIR_GAIN = 0.25
 GRADE_FAIR_ERROR = 0.35
 AUX_GAIN_MIN_H = 2.0
+# Strip hours swing by half from one day to the next even in a twin that has the
+# winter right, so they are judged over this many days with strips, real or simulated.
+AUX_GAIN_MIN_DAYS = 10
+AUX_DAY_MIN_H = 0.05  # less than this is not a day with strips
 TRUSTED_GRADES = ("good", "fair")
 
 GAIN_CLAMP = (0.67, 1.5)
@@ -509,15 +513,25 @@ def heating_season(recs: list[dict]) -> bool:
 
 
 def grade(
-    n: int, ea: float, g: float | None, w: float | None, comp: float | None = None, aux: float | None = None
+    n: int,
+    ea: float,
+    g: float | None,
+    w: float | None,
+    comp: float | None = None,
+    aux: float | None = None,
+    aux_open: bool = False,
 ) -> str:
-    """Section 5.1 grade, with the compressor and aux gain conditions."""
+    """Section 5.1 grade, with the compressor and aux gain conditions.
+
+    ``aux_open``: strips ran, but on too few days to judge. The rest can still
+    earn a fair, but not a good.
+    """
     if n < GRADE_MIN_DAYS:
         return "warming_up"
     if ea < GRADE_IDLE_KWH or g is None or w is None:
         return "idle"
     gains = [x for x in (g, comp, aux) if x is not None]
-    if all(abs(x - 1) <= GRADE_GOOD_GAIN for x in gains) and w <= GRADE_GOOD_ERROR:
+    if not aux_open and all(abs(x - 1) <= GRADE_GOOD_GAIN for x in gains) and w <= GRADE_GOOD_ERROR:
         return "good"
     if all(abs(x - 1) <= GRADE_FAIR_GAIN for x in gains) and w <= GRADE_FAIR_ERROR:
         return "fair"
@@ -528,6 +542,7 @@ def accuracy(recs: list[dict]) -> dict:
     """Section 5.1 over a list of valid day records."""
     ea = er = err = 0.0
     comp_a = comp_r = aux_a = aux_r = 0.0
+    aux_days = 0
     mae_sum = 0.0
     mae_n = 0
     for rec in recs:
@@ -542,13 +557,15 @@ def accuracy(recs: list[dict]) -> dict:
         comp_r += rep["heat_h"] + rep["cool_h"]
         aux_a += act["aux_h"]
         aux_r += rep["aux_h"]
+        aux_days += max(act["aux_h"], rep["aux_h"]) >= AUX_DAY_MIN_H
         s, n = act.get("mae", [0.0, 0])
         mae_sum += s
         mae_n += n
     g = er / ea if ea > 0 else None
     w = err / ea if ea > 0 else None
     comp = comp_r / comp_a if comp_a > 0 else None
-    aux = aux_r / aux_a if aux_a >= AUX_GAIN_MIN_H else None
+    aux = aux_r / aux_a if aux_a >= AUX_GAIN_MIN_H and aux_days >= AUX_GAIN_MIN_DAYS else None
+    aux_open = aux is None and max(aux_a, aux_r) >= AUX_GAIN_MIN_H
     return {
         "days": len(recs),
         "e_actual": ea,
@@ -557,8 +574,10 @@ def accuracy(recs: list[dict]) -> dict:
         "daily_error": w,
         "comp_gain": comp,
         "aux_gain": aux,
+        "aux_days": aux_days,
+        "aux_open": aux_open,
         "indoor_mae": mae_sum / mae_n if mae_n else None,
-        "grade": grade(len(recs), ea, g, w, comp, aux),
+        "grade": grade(len(recs), ea, g, w, comp, aux, aux_open),
     }
 
 
@@ -674,6 +693,7 @@ class TwinLedger:
         self.era_start = era_start
         self.watts_frozen_before = checkpoint if freeze_watts else None
         self.fit.add_days(sorted((i for d, i in self.inputs.items() if d >= era_start), key=lambda i: i.date))
+        self.share_recent()
         for d, rec in self.records.items():
             if d < checkpoint:
                 continue
@@ -724,6 +744,7 @@ class TwinLedger:
                 (i for d, i in self.inputs.items() if d >= checkpoint and d not in self.fit.dates), key=lambda i: i.date
             )
         )
+        self.share_recent()
         kept = earlier.get("records") if isinstance(earlier.get("records"), dict) else {}
         for d in list(self.records):
             rec = self.records[d]
@@ -1001,6 +1022,7 @@ class TwinLedger:
         self.inputs[inputs.date] = inputs
         if self.in_era(inputs.date):
             self.fit.add_day(inputs, prev, next_top)
+        self.share_recent()
         if watt_sums is None:
             watt_sums = self._pending_watts.pop(inputs.date, None)
         sums = self._measured_watt_sums(inputs.date) if use_metered else dict.fromkeys(_SUM_KEYS, 0.0)
@@ -1328,6 +1350,10 @@ class TwinLedger:
             elif age > INPUTS_KEEP_DAYS:
                 self.records[d].pop("replay_hourly", None)
 
+    def share_recent(self) -> None:
+        """Give the fit the days this ledger still holds in full, of the house as it is now."""
+        self.fit.use_recent(i for d, i in self.inputs.items() if self.in_era(d))
+
     def _thermostat_for(self, inputs: DayInputs) -> dict | None:
         """The thermostat settings a day is simulated with: none for an import."""
         return None if inputs.source == "import" else (self.thermostat or None)
@@ -1343,7 +1369,11 @@ class TwinLedger:
             half = [reading.get(k) for k in ("on_f", "off_f", "sag_f", "release_f")]
             learned = "/".join("" if v is None else f"{round(v * 2) / 2:g}" for v in half)
         return (
-            f"{RULE_VERSION}|" + "|".join("" if t.get(k) is None else f"{float(t[k]):g}" for k in keys) + f"|{learned}"
+            f"{RULE_VERSION}|"
+            + "|".join("" if t.get(k) is None else f"{float(t[k]):g}" for k in keys)
+            + f"|{learned}"
+            # Whether recent days outweigh the rest, not by how much.
+            + ("|recent" if self.fit is not None and self.fit.older_weight < 1.0 else "")
         )
 
     @property
@@ -2166,6 +2196,8 @@ class TwinLedger:
             "indoor_mae": _r(acc["indoor_mae"], 2),
             "comp_gain": _r(acc["comp_gain"], 3),
             "aux_gain": _r(acc["aux_gain"], 3),
+            # Days with strips so far, while there are too few to judge them.
+            "aux_check": {"days": acc["aux_days"], "needed": AUX_GAIN_MIN_DAYS} if acc["aux_open"] else None,
             "imported": None
             if imp is None
             else {"days": imp["days"], "gain": _r(imp["gain"], 3), "daily_error": _r(imp["daily_error"], 3)},
@@ -2264,6 +2296,7 @@ class TwinLedger:
         out.prior = data.get("prior") if isinstance(data.get("prior"), dict) else {}
         if data.get("prior_fit"):
             out.prior_fit = TwinFit.from_dict(data["prior_fit"], lat=fit.lat, lon=fit.lon)
+        out.share_recent()
         return out
 
 

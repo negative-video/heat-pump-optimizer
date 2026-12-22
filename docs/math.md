@@ -207,6 +207,7 @@ where `f_h`, `f_c`, `f_a` are the fractions of the hour the compressor heated, c
 
 - Days are split into two folds by day parity. Each day is simulated by the fold that does not contain it.
 - The sums decay with a one-year half-life, so winter coefficients are still available after a summer.
+- The integration's own days from the last 60 can count for more than the rest, because an imported export reads the house with other sensors. Older days are tried at a weight of 1, 0.3, 0.1 and 0.03. Each is scored by predicting one fold's recent hours from the other fold, and the largest weight within 5% of the best is used. It needs 5 recent days in each fold. Imported days are always simulated with every day weighed by age alone.
 - A day enters the fit with at least 20 hours of rows and outdoor readings for 80% of its hours.
 - A fold is used once it has 14 valid days and at least 20 hours of runtime in the mode that carries most of the day being simulated. With two folds, that is about four weeks of days.
 
@@ -261,7 +262,8 @@ The window `W` is the last 30 valid days the twin recorded itself (imported days
 g = sum E_replay / sum E_actual                  gain (Twin bias = (g - 1) * 100%)
 w = sum |E_replay - E_actual| / sum E_actual     daily error
 g_comp = compressor hours, replay / actual
-g_aux  = strip hours, replay / actual            (needs 2 h of real strip runtime)
+g_aux  = strip hours, replay / actual            (needs 2 h of real strip runtime and 10 days
+                                                  with strips, real or replayed)
 ```
 
 | Grade | Condition |
@@ -271,6 +273,8 @@ g_aux  = strip hours, replay / actual            (needs 2 h of real strip runtim
 | `good` | every gain within ±10% of 1 and `w ≤ 0.20` |
 | `fair` | every gain within ±25% of 1 and `w ≤ 0.35` |
 | `poor` | otherwise |
+
+When strips ran 2 h or more, real or replayed, but `g_aux` is not available, the grade is `fair` at best. The 10 days come from one winter of a real house. Over the whole winter the replay's strip hours were 1.04 of the real ones, but two days with strips picked at random landed within ±25% only 58% of the time, and ten days about 90%.
 
 Savings figures are published only for `good` and `fair`.
 
