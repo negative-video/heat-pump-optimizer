@@ -1357,6 +1357,27 @@ function inputsTable(d) {
   return rows.length ? table(["Input", "Source", "Status"], rows) : empty("No source data.");
 }
 
+/** Each weather service's outdoor forecast against the outdoor sensor, on the same hours. */
+function weatherServices(d) {
+  const w = (d.inputs || {}).weather;
+  if (!w || !(w.sources || []).length) return "";
+  const using = w.sources.find((s) => s.entity_id === w.using);
+  const leads = w.sources[0].leads.map((l) => l.lead);
+  const waiting = w.sources.length > 1 && w.days < w.days_needed
+    ? ` It takes ${w.days_needed} days to compare them. So far: ${w.days}.`
+    : w.sources.length > 1 ? " A service that does clearly better takes over by itself." : "";
+  const rows = w.sources.map((s) => [
+    esc(s.name) + (s.entity_id === w.using ? '<span class="cell-sub">in use</span>' : ""),
+    tempDiff(s.mae, 1),
+    tempDiff(s.bias, 1, true),
+    ...leads.map((h) => { const l = s.leads.find((x) => x.lead === h); return l ? tempDiff(l.mae, 1) : NONE; }),
+  ]);
+  return (
+    `<p class="note">How far each outdoor forecast missed your outdoor sensor by.${using ? ` ${esc(using.name)} is in use.` : ""}${waiting}</p>` +
+    table(["Service", ["Typical miss", "num"], ["Too warm or cold", "num"], ...leads.map((h) => [`${h} h ahead`, "num"])], rows)
+  );
+}
+
 function renderToday(d, L) {
   const tl = todayChart(d, L.full);
   const basis = (d.schedule || {}).basis;
@@ -1369,7 +1390,7 @@ function renderToday(d, L) {
       meta: tl.asPlan ? "forecast if the plan were applied" : basis === "thermostat" ? "forecast uses the thermostat's schedule" : basis === "passive" ? "forecast with the system off" : "",
       help: "Indoor is the temperature the thermostat compares with its setpoint. Dashed lines are forecasts. The grey band is the comfort range and the blue band is where 9 in 10 readings landed at that lead time and hour of day.",
     })}
-    ${card("Details", details("today-planner", "What the planner weighed", plannerPreview(d)) + details("today-plan", "Plan, hour by hour", planTable(d)) + details("today-inputs", "Inputs", inputsTable(d)), { cls: "details-card" })}`;
+    ${card("Details", details("today-planner", "What the planner weighed", plannerPreview(d)) + details("today-plan", "Plan, hour by hour", planTable(d)) + details("today-inputs", "Inputs", inputsTable(d)) + (weatherServices(d) ? details("today-weather", "Weather services compared", weatherServices(d)) : ""), { cls: "details-card" })}`;
 }
 
 // ── House ────────────────────────────────────────────────────────────

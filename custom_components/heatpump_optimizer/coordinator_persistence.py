@@ -23,6 +23,7 @@ from .learning.ab_trial import ABTrial
 from .learning.aux_heat_learner import AuxHeatLearner
 from .learning.checkpoints import CheckpointLog
 from .learning.energy_baseline import EnergyBaseline
+from .learning.forecast_sources import ForecastSources
 from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
 from .learning.performance_profiler import PerformanceProfiler
@@ -91,6 +92,7 @@ class PersistenceMixin:
             "savings_tracker": self.savings_tracker.to_dict(),
             "energy_baseline": self.energy_baseline.to_dict(),
             "dashboard_archive": self.dashboard_archive.to_dict(),
+            "forecast_sources": self.forecast_sources.to_dict(),
             "twin_ledger": self.twin_ledger.to_dict(),
             "ab_trial": self.ab_trial.to_dict(),
             "ab_trial_paused": self._ab_trial_paused,
@@ -175,6 +177,11 @@ class PersistenceMixin:
                 )
             except (KeyError, ValueError, TypeError, AttributeError):
                 _LOGGER.warning("Failed to restore energy baseline — using fresh state", exc_info=True)
+        if "forecast_sources" in stored:
+            try:
+                self.forecast_sources = ForecastSources.from_dict(stored["forecast_sources"])
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning("Failed to restore the weather service scores", exc_info=True)
         if "dashboard_archive" in stored:
             try:
                 self.dashboard_archive = DashboardArchive.from_dict(stored["dashboard_archive"])

@@ -154,6 +154,7 @@ from .coordinator_helpers import HelpersMixin
 from .coordinator_persistence import PersistenceMixin
 from .coordinator_power import PowerFitMixin
 from .coordinator_twin import TwinMixin, twin_location
+from .coordinator_weather import WeatherServicesMixin
 from .dashboard_archive import DashboardArchive
 from .engine.comfort import (
     calculate_apparent_temperature,
@@ -186,6 +187,7 @@ from .learning.ab_trial import (
 )
 from .learning.aux_heat_learner import AuxHeatLearner
 from .learning.energy_baseline import EnergyBaseline
+from .learning.forecast_sources import ForecastSources
 from .learning.model_tracker import ModelTracker
 from .learning.override_tracker import OverrideTracker
 from .learning.performance_profiler import PerformanceProfiler
@@ -221,6 +223,7 @@ class HeatPumpOptimizerCoordinator(
     PersistenceMixin,
     DashboardMixin,
     TwinMixin,
+    WeatherServicesMixin,
     PowerFitMixin,
     CheckpointMixin,
     DataUpdateCoordinator,
@@ -560,6 +563,8 @@ class HeatPumpOptimizerCoordinator(
 
         # Forecast scoring, hourly log and morning recoveries for the panel
         self.dashboard_archive = DashboardArchive()
+        # Each weather service's outdoor forecast, scored against the outdoor sensor.
+        self.forecast_sources = ForecastSources()
 
         # Twin ledger: per-day twin replays and the twin statistics
         _twin_tz, _twin_lat, _twin_lon = twin_location(hass)
@@ -720,7 +725,7 @@ class HeatPumpOptimizerCoordinator(
         # Always fetch weather early — panel needs it even when paused/override
         try:
             new_forecast, forecast_source = await asyncio.wait_for(
-                async_get_forecast_multi(self.hass, self._weather_entity_ids),
+                async_get_forecast_multi(self.hass, self.forecast_sources.order(self._weather_entity_ids)),
                 timeout=FORECAST_FETCH_TIMEOUT_S,
             )
         except TimeoutError:
@@ -740,6 +745,7 @@ class HeatPumpOptimizerCoordinator(
             self._last_forecast_time = now
             self._last_forecast_source = forecast_source
             ir.async_delete_issue(self.hass, DOMAIN, "forecast_unavailable")
+        await self._score_weather_services(now, forecast_source, new_forecast)
 
         # Expire any constraints that have timed out
         self._expire_constraints()
@@ -1441,7 +1447,9 @@ class HeatPumpOptimizerCoordinator(
         _LOGGER.info("Running strategic re-optimization")
 
         if forecast is None:
-            forecast, source = await async_get_forecast_multi(self.hass, self._weather_entity_ids)
+            forecast, source = await async_get_forecast_multi(
+                self.hass, self.forecast_sources.order(self._weather_entity_ids)
+            )
             if forecast:
                 now = datetime.now(UTC)
                 self._last_good_forecast = forecast

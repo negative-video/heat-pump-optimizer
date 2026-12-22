@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Equipment",
-        "description": "Choose the thermostat and at least one weather source. The first weather entity is used and the others are fallbacks.",
+        "description": "Choose the thermostat and at least one weather source. The first weather entity is used until another has been clearly closer to your outdoor sensor. The others are fallbacks.",
         "data": {
           "climate_entity": "Thermostat",
           "weather_entities": "Weather entities",

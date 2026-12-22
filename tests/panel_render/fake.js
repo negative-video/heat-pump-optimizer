@@ -305,6 +305,15 @@ function buildBase(scenario) {
       outdoor: { value: r1(outdoorAt(now)), source: "entity", stale: false, entity_count: 1, entities: ["sensor.outdoor_temperature"] },
       power_entity: mature ? "sensor.heat_pump_power" : null,
       rate: mature ? 0.1432 : null,
+      weather: mature
+        ? {
+            using: "weather.home", days: 14, days_needed: 5, samples: 1290,
+            sources: [
+              { entity_id: "weather.home", name: "Home", mae: 2.14, bias: 0.6, leads: [{ lead: 3, mae: 1.7 }, { lead: 6, mae: 2.0 }, { lead: 12, mae: 2.3 }, { lead: 24, mae: 2.6 }] },
+              { entity_id: "weather.other", name: "Other service", mae: 3.4, bias: 2.2, leads: [{ lead: 3, mae: 2.6 }, { lead: 6, mae: 3.2 }, { lead: 12, mae: 3.7 }, { lead: 24, mae: 4.1 }] },
+            ],
+          }
+        : null,
     },
     recent: { hour: openHour, setpoints },
     unit: "F",

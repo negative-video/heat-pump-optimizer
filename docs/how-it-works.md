@@ -80,7 +80,7 @@ The `forecast_basis` attribute of the **Status** and **Next change** entities sa
 
 ### Three control layers
 
-1. The strategic planner runs every few hours (4 by default). It fetches the weather forecast, builds the setpoint schedule and decides when to re-plan.
+1. The strategic planner runs every few hours (4 by default). It fetches the weather forecast (from the service that has been closest to your outdoor sensor, see [Configuration](configuration.md#weather-services)), builds the setpoint schedule and decides when to re-plan.
 2. The tactical controller runs every 5 minutes. It compares the predicted indoor temperature with the measured one and applies damped corrections when they diverge. An error above 3°F (a window open, a party) puts it in a "disturbed" state.
 3. The watchdog is event-driven. It detects manual thermostat changes, mode changes and an unavailable thermostat. After a manual override it starts a grace period before control resumes.
 

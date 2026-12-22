@@ -494,6 +494,11 @@ class SensorHub:
 
         return None
 
+    def measured_outdoor_temp(self) -> float | None:
+        """What the outdoor sensors read right now, or None. Never a forecast or an old value."""
+        reading = self._read_multi_temp(self._outdoor_temp_entities, "Outdoor temp")
+        return reading.value if reading and not reading.stale else None
+
     # ── Outdoor humidity ─────────────────────────────────────────────
 
     def read_outdoor_humidity(

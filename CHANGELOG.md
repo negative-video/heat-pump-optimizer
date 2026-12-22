@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.3
+
+### Added
+
+- **Weather services are checked against your outdoor sensor.** Each configured service's outdoor forecast is saved once an hour and scored when its time comes, at 3, 6, 12 and 24 hours ahead. The first service in your list is used until another has been clearly closer on the same hours over at least 5 days. Then that one takes over by itself, and the rest stay as fallbacks. Needs an outdoor temperature sensor. The scores are on the Today tab, under Details. This matters because the plan can be no better than the weather it is given: on the development house one night was forecast 10°F too warm.
+
 ## 0.14.2
 
 ### Fixed

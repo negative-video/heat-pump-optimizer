@@ -446,6 +446,7 @@ class DashboardMixin:
                 "outdoor": d.get("outdoor_temp_info"),
                 "power_entity": getattr(self, "_power_entity_id", None),
                 "rate": rate,
+                "weather": self._weather_services() if hasattr(self, "_weather_services") else None,
             },
             # The Today chart's last hours: the archive's hourly rows stop at
             # the last whole hour, and keep only the heating setpoint.

@@ -10,6 +10,17 @@ Three things are set elsewhere:
 - The thermostat and weather source are changed with **Reconfigure** in the three-dot menu on the integration's page. What has been learned is kept.
 - Each thermostat gets one entry. Adding the same thermostat twice is refused. A second heat pump on its own thermostat gets its own entry.
 
+## Weather services
+
+List more than one weather source and they are compared for you. Once an hour each service's outdoor forecast is saved, and it is scored against your outdoor temperature sensor when the time comes, at 3, 6, 12 and 24 hours ahead.
+
+- The first service in the list is used to begin with.
+- Another takes over when, on the same hours over at least 5 of the last 14 days, it missed by at least 10% less and at least 0.3°F less.
+- If the service in use gives no forecast, the others are tried in the order you listed them.
+- Without an outdoor sensor nothing is compared, and the list is used in order.
+
+The scores are on the Today tab, under **Details**, **Weather services compared**.
+
 ## The options menu
 
 | Menu | What is in it |
