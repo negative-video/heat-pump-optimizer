@@ -1085,10 +1085,7 @@ class HeatPumpOptimizerCoordinator(
 
         # ── What is coming: backup heat, cooler air outside ───────
 
-        try:
-            self._update_outlooks(now, thermo_state, outdoor_temp, new_forecast or self._last_good_forecast)
-        except (ValueError, TypeError, AttributeError, KeyError, IndexError):
-            _LOGGER.debug("Outlook update failed", exc_info=True)
+        self._update_outlooks(now, thermo_state, outdoor_temp, new_forecast or self._last_good_forecast)
 
         # ── Hourly record for the whole-home meter power fit ──────
 

@@ -1061,7 +1061,7 @@ function adviceTable(d) {
     const [what] = adviceText(i, d);
     return [esc(what), hasRate(d) && num(i.saved_cost) != null ? money(i.saved_cost) : NONE, kwh(i.saved_kwh), num(i.share) == null ? NONE : `${fmt(i.share * 100, 1)}%`, num(i.aux_h) == null ? NONE : signed(i.aux_h, 2), num(i.short_h) == null ? NONE : signed(i.short_h, 1), verdict];
   };
-  const rows = [...(A.items || []).map((i) => row(i, "saves")), ...(A.small || []).map((i) => row(i, i.unchecked ? "backup heat not checked yet" : "too small to tell yet")), ...(A.costs || []).map((i) => row(i, "uses more"))];
+  const rows = [...(A.items || []).map((i) => row(i, "saves")), ...(A.small || []).map((i) => row(i, i.unchecked ? "backup heat not checked yet" : "too small to tell yet")), ...(A.costs || []).map((i) => row(i, i.real ? "uses more" : "too small to tell yet"))];
   if (!rows.length) return empty("No changes tried yet.");
   return (
     `<p class="note">One month of the recent weather. A change counts when it moves the energy by at least ${fmt((num(A.miss) || 0) * 100, 1)}%. Below that, the twin's day to day error can flip the answer.</p>` +

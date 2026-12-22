@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.2
+
+### Fixed
+
+- **Backup heat and cooler outside alerts.** With a whole-home meter, neither alert updated and both stayed off. They work now, and a fault in one no longer stops the other.
+- **Rate plan comparison.** It failed on the same homes. It works now.
+- Faults in these features are logged as warnings instead of being hidden.
+- A change that would use slightly more energy, but less than the twin can tell, reads "too small to tell yet" in the drawer.
+
 ## 0.15.1
 
 ### Fixed

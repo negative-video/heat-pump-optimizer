@@ -49,7 +49,7 @@ def hvac_hours(store: Any, fit: Any, rated_watts: float = 3500.0, strip_watts: f
     review = getattr(store, "review", None) or {}
     strip_w = strip_watts
     if fit is not None:
-        strip_w = fit.strip_watts() or strip_w
+        strip_w = fit.strip_watts or strip_w
     for ts, row in hours.items():
         heat_h, cool_h, strip_h, out_sum, out_n = row[0], row[1], row[2], row[3], row[4]
         if heat_h <= 0 and cool_h <= 0:

@@ -64,23 +64,30 @@ class AdviceMixin:
         try:
             return advice.build(twin)
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
-            _LOGGER.debug("Advice could not be built", exc_info=True)
+            _LOGGER.warning("Advice could not be built", exc_info=True)
             return None
 
     # -- backup heat ahead, cooler outside ---------------------------------
 
     def _update_outlooks(self, now: datetime, thermo_state: Any, outdoor_temp: float | None, forecast: Any) -> None:
         """Refresh both outlooks from this cycle's readings and fire their events."""
-        self._update_strip_outlook(now)
-        self._update_window_outlook(now, thermo_state, outdoor_temp, forecast)
+        # Each on its own: one that fails must not silence the other.
+        for name, update in (
+            ("Backup heat", lambda: self._update_strip_outlook(now)),
+            ("Cooler outside", lambda: self._update_window_outlook(now, thermo_state, outdoor_temp, forecast)),
+        ):
+            try:
+                update()
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+                _LOGGER.warning("%s outlook failed", name, exc_info=True)
 
     def _update_strip_outlook(self, now: datetime) -> None:
         schedule = getattr(getattr(self, "strategic", None), "schedule", None)
         simulation = getattr(schedule, "simulation", None) or []
         aux_kw = getattr(self, "_aux_heat_kw", None)
         fit = getattr(self, "power_fit", None)
-        if fit is not None and fit.strip_watts():
-            aux_kw = fit.strip_watts() / 1000.0
+        if fit is not None and fit.strip_watts:
+            aux_kw = fit.strip_watts / 1000.0
         rate = None
         try:
             rate = self.sensor_hub.read_electricity_rate()
@@ -278,7 +285,7 @@ class AdviceMixin:
         try:
             result = self.compare_rate_plan(other, days=self._rate_compare_days)
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
-            _LOGGER.debug("Rate plan comparison failed", exc_info=True)
+            _LOGGER.warning("Rate plan comparison failed", exc_info=True)
             result = None
         self._rate_compare_cache = (signature, result)
         return result

@@ -246,7 +246,7 @@ class TwinMixin:
                 try:
                     whatifs = copy.what_ifs(base_model, price=rate)
                 except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError, IndexError):
-                    _LOGGER.debug("What-if runs failed", exc_info=True)
+                    _LOGGER.warning("What-if runs failed", exc_info=True)
                     whatifs = None
                 return depth, whatifs
 

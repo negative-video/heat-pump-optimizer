@@ -337,7 +337,7 @@ class DashboardMixin:
                 "cooler_outside": self.cooler_outside_payload(),
             }
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
-            _LOGGER.debug("Advice payload failed", exc_info=True)
+            _LOGGER.warning("Advice payload failed", exc_info=True)
         try:
             payload.update(self._panel_sections())
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):

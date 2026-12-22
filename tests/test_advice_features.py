@@ -91,7 +91,7 @@ class TestRateCompare:
         assert only["scope"] == "hvac" and only["current"]["hvac_cost"] is None
 
     def test_hvac_hours_from_the_runtime_record(self):
-        fit = SimpleNamespace(watts=lambda mode, outdoor: 3000.0, strip_watts=lambda: 10000.0)
+        fit = _fit()
         store = SimpleNamespace(
             hours={
                 0: [0.5, 0.0, 0.0, 30.0, 1, 60.0, {}, 0.0, 0.0],
@@ -429,6 +429,100 @@ def _mixin():
             self.saved += 1
 
     return Stub(), RatePlanError, asyncio
+
+
+def _fit(strip_kw=10.0):
+    """The real fit, as a house with a whole-home meter has it: 3 kW at every temperature."""
+    from tests import test_coordinator_power as power
+
+    return power._fit(heat=(3000.0,) * 6, cool=(3000.0,) * 5, strip_kw=strip_kw)
+
+
+class TestWithTheRealParts:
+    """The objects the coordinator really passes, not stand-ins that could share a mistake."""
+
+    T0 = datetime(2026, 12, 20, 1, tzinfo=UTC)
+
+    def _thermostat(self, **over):
+        import re
+        from pathlib import Path
+
+        state = dict(
+            indoor_temp=64.0,
+            outdoor_temp=None,
+            humidity=40.0,
+            hvac_mode="heat_cool",
+            hvac_action="idle",
+            target_temp=None,
+            target_temp_high=75.0,
+            target_temp_low=63.0,
+            timestamp=self.T0,
+            available=True,
+        )
+        # adapters/thermostat.py needs Home Assistant to import, so its fields are read from the source.
+        source = Path(rate_compare.__file__).parent.parent / "adapters" / "thermostat.py"
+        body = source.read_text().split("class ThermostatState:")[1].split("@property")[0]
+        assert set(re.findall(r"^    (\w+): ", body, re.M)) == set(state)
+        return SimpleNamespace(**{**state, **over})
+
+    def _forecast(self, start, temps):
+        from custom_components.heatpump_optimizer.engine.data_types import ForecastPoint
+
+        return [ForecastPoint(time=start + timedelta(hours=i), outdoor_temp=float(t)) for i, t in enumerate(temps)]
+
+    def _simulation(self, aux_at):
+        from custom_components.heatpump_optimizer.engine.data_types import SimulationPoint
+
+        return [
+            SimulationPoint(
+                time=self.T0 + timedelta(minutes=5 * i),
+                indoor_temp=64.0,
+                outdoor_temp=22.0,
+                hvac_running=i in aux_at,
+                cumulative_runtime_minutes=0.0,
+                aux_running=i in aux_at,
+            )
+            for i in range(288)
+        ]
+
+    def test_both_alerts_with_a_fitted_power_draw(self):
+        stub, _, _ = _mixin()
+        stub.power_fit = _fit(strip_kw=9.0)
+        stub.strategic.schedule.simulation = self._simulation(range(100, 112))
+        stub._update_outlooks(self.T0, self._thermostat(), 40.0, self._forecast(self.T0, [40] * 24))
+        # An hour of strips at the fitted 9 kW, not the assumed 10.
+        assert stub._strip_outlook["kwh"] == 9.0
+        assert [n for n, _ in stub.events] == ["heatpump_optimizer_strip_heat_expected"]
+        assert stub._window_outlook["reason"] == "not_cooling" and stub._window_outlook["gap_f"] == 24.0
+
+    def test_cooler_outside_in_summer(self):
+        stub, _, _ = _mixin()
+        stub.power_fit = _fit()
+        warm = self._thermostat(indoor_temp=76.0, hvac_mode="cool", target_temp=75.0, target_temp_high=None)
+        stub._update_outlooks(self.T0, warm, 68.0, self._forecast(self.T0, [68, 67, 66, 66, 70, 80]))
+        assert stub._window_outlook["on"] is True
+
+    def test_one_alert_failing_leaves_the_other(self):
+        stub, _, _ = _mixin()
+        stub.strategic.schedule.simulation = [object(), object()]
+        stub._update_outlooks(self.T0, self._thermostat(), 40.0, self._forecast(self.T0, [40] * 24))
+        assert stub._window_outlook["reason"] == "not_cooling"
+
+    def test_rate_plans_with_a_meter_and_a_fitted_power_draw(self):
+        stub, _, asyncio = _mixin()
+        stub.power_fit = _fit()
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        for i in range(24 * 40, 0, -1):
+            t = now - timedelta(hours=i)
+            for m in range(0, 60, 5):
+                stub.power_hours.record_cycle(
+                    t + timedelta(minutes=m), 5.0, "heating" if m < 30 else "idle", False, 35.0
+                )
+            stub.power_hours.meter[int(t.timestamp())] = 2.5
+        out = asyncio.run(stub.async_compare_rate_plan({"base_rate": 0.10}))
+        assert out["scope"] == "home"
+        # Half of every hour at 3 kW: 1.5 of the 2.5 kWh is the heat pump.
+        assert out["other"]["hvac_cost"] == pytest.approx(out["other"]["energy_cost"] * 0.6, rel=0.01)
 
 
 class TestAdviceMixin:
