@@ -76,6 +76,24 @@ class TestReadingCommands:
         assert ("commit", HERE, "HEAD") in gate.git_actions(command, HERE)
 
 
+class TestPython:
+    """On the owner's Mac the first python3 belongs to PlatformIO and has no pytest."""
+
+    def _python(self, folder, code):
+        folder.mkdir()
+        path = folder / "python3"
+        path.write_text(f"#!/bin/sh\nexit {code}\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def test_one_without_pytest_is_passed_over(self, tmp_path):
+        without, has = self._python(tmp_path / "a", 1), self._python(tmp_path / "b", 0)
+        assert gate.test_python([without, str(tmp_path / "missing"), has]) == has
+
+    def test_none_has_it(self, tmp_path):
+        assert gate.test_python([self._python(tmp_path / "a", 1)]) is None
+
+
 class TestHook:
     def _run(self, command: str) -> subprocess.CompletedProcess:
         call = json.dumps({"tool_input": {"command": command}, "cwd": str(REPO)})

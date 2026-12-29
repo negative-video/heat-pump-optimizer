@@ -114,15 +114,31 @@ def _output(where: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True).stdout.strip()
 
 
+def test_python(candidates: list[str] | None = None) -> str | None:
+    """A python3 that has pytest. The first on PATH may be a tool's own (PlatformIO, a virtualenv) without it."""
+    if candidates is None:
+        candidates = [
+            sys.executable,
+            *(os.path.join(d, "python3") for d in os.environ.get("PATH", "").split(os.pathsep)),
+        ]
+    for python in dict.fromkeys(candidates):
+        if os.access(python, os.X_OK):
+            found = subprocess.run([python, "-c", "import pytest"], capture_output=True, cwd="/")
+            if found.returncode == 0:
+                return python
+    return None
+
+
 class Gate:
     def __init__(self) -> None:
         self.deadline = time.monotonic() + TIME_LIMIT_S
+        self.python = sys.executable
 
     def run(self, what: str, where: Path, *args: str) -> bool:
         print(f"Release gate: {what}...", file=sys.stderr, flush=True)
         try:
             left = max(1.0, self.deadline - time.monotonic())
-            done = subprocess.run([sys.executable, *args], cwd=where, stdout=sys.stderr, timeout=left)
+            done = subprocess.run([self.python, *args], cwd=where, stdout=sys.stderr, timeout=left)
         except subprocess.TimeoutExpired:
             print(f"Blocked: {what} ran out of time.", file=sys.stderr)
             return False
@@ -138,6 +154,10 @@ class Gate:
             return self.refuse("the tag is for another commit than the one checked out, which is the one tested here")
         if _output(root, "status", "--porcelain", "--untracked-files=no"):
             return self.refuse("there are changes that are not committed, so the tests would not be of the tagged code")
+        python = test_python()
+        if python is None:
+            return self.refuse("no python3 on this computer has pytest, so the tests cannot run")
+        self.python = python
         if not self.run("GitHub's checks on this commit", root, "tools/release_lock.py", "--repo", str(root)):
             return False
         if not self.run("structural checks", root, "tools/validate.py"):
