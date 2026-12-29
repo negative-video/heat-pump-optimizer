@@ -69,10 +69,12 @@ EXPECTED_LOG = (
 EXPECTED_AT_START = (
     r"^No forecast",
     r"^Profiler skipped .* outdoor=None",
+    r"^Thermostat unavailable",
     r"^Calendar \S+ unavailable",
     r"^Failed to fetch events from calendar",
 )
-# Fine in the first run only: the house has no past yet.
+# Fine in the first run, when the house has no past yet, and while a checkpoint
+# made today is in force: the house is then learned from today's hours only.
 EXPECTED_WITHOUT_HISTORY = (r"^History bootstrap",)
 
 # The house can stand anywhere on this line of latitude, to try another time of
@@ -711,7 +713,12 @@ def log_faults(path: Path, also_expected: tuple[str, ...] = ()) -> list[str]:
             level, logger, text = records[-1]
             records[-1] = (level, logger, f"{text}\n{line}")
     faults = []
+    checkpoint = False
     for index, (level, logger, text) in enumerate(records):
+        if text.startswith("Checkpoint "):
+            checkpoint = "relearning" in text
+        if checkpoint and any(re.search(pattern, text) for pattern in EXPECTED_WITHOUT_HISTORY):
+            continue
         if index < early and any(re.search(pattern, text) for pattern in EXPECTED_AT_START):
             continue
         ours = logger.startswith(f"custom_components.{DOMAIN}")
