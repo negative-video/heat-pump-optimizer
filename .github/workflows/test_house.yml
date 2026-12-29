@@ -37,3 +37,38 @@ jobs:
           path: |
             ${{ runner.temp }}/house/*.log
             ${{ runner.temp }}/house/console*.txt
+
+  # The alarm's own test: 0.15.1 went out with three features that never worked
+  # and a wrong "Next change". The test house has to notice all four.
+  test-house-alarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: v0.15.1
+          path: known-bad
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: tests_ha/requirements.txt
+      - name: Install Home Assistant
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -r tests_ha/requirements.txt
+      - name: Check that the known bugs are caught
+        run: >-
+          "$RUNNER_TEMP/venv/bin/python3" tests_ha/run_house.py
+          --integration known-bad/custom_components/heatpump_optimizer
+          --keep "$RUNNER_TEMP/house"
+          --expect-failures "backup heat expected,cooler outside,compare_rate_plan,next change"
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-house-alarm-logs
+          path: |
+            ${{ runner.temp }}/house/*.log
+            ${{ runner.temp }}/house/console*.txt

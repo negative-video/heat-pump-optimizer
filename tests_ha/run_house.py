@@ -219,7 +219,8 @@ def form_answers(form: dict, chosen: dict) -> dict:
             answers[field["name"]] = suggested
         elif field.get("default") is not None:
             answers[field["name"]] = field["default"]
-    return {**answers, **chosen}
+    # The browser leaves out fields that are blank.
+    return {k: v for k, v in {**answers, **chosen}.items() if v != ""}
 
 
 # ── Steps ───────────────────────────────────────────────────────────
@@ -405,6 +406,28 @@ async def _save_settings_page(hass: Hass, entry_id: str, path: str, pages: list[
         if status != 200 or form.get("errors"):
             return f"{step} was refused: {status} {form.get('errors') or form}"
     return None if form.get("type") == "create_entry" else f"not saved: {form.get('step_id')}"
+
+
+async def wait_for_devices(hass: Hass) -> None:
+    """The pretend devices are the ground everything stands on; without them nothing below means much."""
+    wanted = {
+        "climate.pretend_thermostat",
+        "weather.pretend_weather",
+        "weather.pretend_backup",
+        "calendar.pretend_work",
+        "sensor.patio_temperature",
+        "sensor.supply_duct_temperature",
+        "person.alex",
+        *ROOM_TEMPS,
+        *ROOM_HUMIDITIES,
+    }
+    for _ in range(60):
+        states = await hass.states()
+        missing = sorted(e for e in wanted if states.get(e, {}).get("state") in (None, "unknown", "unavailable"))
+        if not missing:
+            return
+        await asyncio.sleep(1)
+    raise Stop(f"pretend devices did not load: {missing}")
 
 
 async def import_meter(hass: Hass, rows: list) -> None:
@@ -609,6 +632,13 @@ async def check_warm_day(hass: Hass, report: Report) -> None:
     await hass.action("pretend_house", "set_scene", {"scene": "winter"})
 
 
+def pretend_faults(path: Path) -> list[str]:
+    """What Home Assistant said about the pretend devices, for when this test itself is broken."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    hits = [i for i, line in enumerate(lines) if "pretend" in line and re.search(r" (WARNING|ERROR|CRITICAL) ", line)]
+    return ["\n".join(lines[i : i + 14]) for i in hits if "not been tested" not in lines[i]][:3]
+
+
 RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ (?P<level>[A-Z]+) \([^)]*\) \[(?P<logger>[^\]]+)\] ")
 
 
@@ -672,6 +702,7 @@ async def run(integration: Path, config: Path, report: Report) -> None:
 
         print("Adding the integration", flush=True)
         await hass.start()
+        await wait_for_devices(hass)
         await import_meter(hass, rows)
         entry_id = await add_integration(hass, report)
         await save_settings(hass, report, entry_id)
@@ -705,6 +736,8 @@ async def run(integration: Path, config: Path, report: Report) -> None:
                 continue
             good, bad = cycles_in(log)
             report.note(f"{log.name}: {good} update cycles, {bad} failed")
+            for text in pretend_faults(log):
+                report.note(f"about the pretend devices: {text}")
             for fault in log_faults(log):
                 faults[fault] = faults.get(fault, 0) + 1
         for fault, count in faults.items():
@@ -740,7 +773,7 @@ def main() -> int:
         traceback.print_exc()
         report.check("the run finished", False, f"{type(err).__name__}: {err}")
         for console in sorted(config.glob("console*.txt")):
-            report.note(f"{console.name}: {console.read_text(errors='replace')[-1200:]}")
+            report.note(f"{console.name}: {console.read_text(errors='replace')[-600:]}")
     finally:
         if args.keep is None:
             shutil.rmtree(config, ignore_errors=True)
