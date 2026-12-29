@@ -504,6 +504,8 @@ async def wait_for_replay(hass: Hass, report: Report) -> None:
         if found:
             break
         await asyncio.sleep(2)
+        # Home Assistant drops a connection that leaves its pings unanswered, and they are only answered here.
+        await hass.ws("get_config")
     report.check("replay of recorder history", found and int(found[-1]) >= 7, f"days replayed: {found}")
 
 
