@@ -1,0 +1,59 @@
+# A made-up house for tests_ha/run_house.py. Nothing here describes a real home.
+homeassistant:
+  name: Pretend House
+  latitude: 39.96
+  longitude: -83.0
+  elevation: 240
+  unit_system: us_customary
+  time_zone: America/New_York
+  country: US
+  currency: USD
+
+http:
+  server_host: 127.0.0.1
+  server_port: 8129
+
+api:
+config:
+frontend:
+history:
+sun:
+recorder:
+  commit_interval: 1
+
+logger:
+  default: warning
+  logs:
+    custom_components.heatpump_optimizer: debug
+
+pretend_house:
+
+person:
+  - id: alex
+    name: Alex
+    device_trackers: [device_tracker.alex_phone]
+  - id: sam
+    name: Sam
+    device_trackers: [device_tracker.sam_phone]
+
+zone:
+  - name: Work
+    latitude: 40.1
+    longitude: -83.1
+    radius: 200
+
+input_boolean:
+  dryer:
+    name: Dryer
+  media_center:
+    name: Media center
+    initial: true
+  basement_fan:
+    name: Basement fan
+    initial: true
+
+input_select:
+  water_heater_mode:
+    name: Water heater mode
+    options: ["Off", "Heat Pump", "Electric"]
+    initial: Heat Pump

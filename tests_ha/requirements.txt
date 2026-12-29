@@ -1,0 +1,2 @@
+# The Home Assistant the test house runs. Keep it at the version the live house runs.
+homeassistant==2026.12.4

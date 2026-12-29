@@ -1,0 +1,9 @@
+{
+  "domain": "pretend_house",
+  "name": "Pretend House",
+  "codeowners": [],
+  "documentation": "https://github.com/negative-video/heat-pump-optimizer",
+  "iot_class": "calculated",
+  "requirements": [],
+  "version": "1.0.0"
+}

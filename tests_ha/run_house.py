@@ -1,0 +1,770 @@
+#!/usr/bin/env python3
+"""Install the integration in a real Home Assistant with a pretend house and use it.
+
+    python run_house.py --integration ../custom_components/heatpump_optimizer
+
+The unit tests replace Home Assistant with stand-ins, so they cannot see a
+feature that fails inside the real one. This starts the real program with
+made-up devices set up like a lived-in house (many room sensors, a duct probe,
+appliances, a whole-home meter, control off), then does what an owner does:
+adds the integration, opens and saves every settings page, imports a
+thermostat history, lets it run, calls its actions, restarts, and turns control
+on. It fails on a feature that never gets a real value and on any fault the
+integration logs, debug level included.
+
+``--expect-failures a,b`` turns it round, for proving the alarm works: the run
+passes only if at least those checks fail.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import sys
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import aiohttp
+
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE / "config" / "custom_components" / "pretend_house"))
+
+import model  # noqa: E402
+
+DOMAIN = "heatpump_optimizer"
+BASE = "http://127.0.0.1:8129"
+CLIENT_ID = f"{BASE}/"
+METER_ID = "sensor.pretend_home_energy"
+START_TIMEOUT_S = 420
+# Requests for a refresh closer together than ten seconds are merged by Home Assistant.
+CYCLE_GAP_S = 11
+
+ROOM_TEMPS = [f"sensor.{room}_temperature" for room in model.ROOMS]
+ROOM_HUMIDITIES = [f"sensor.{room}_humidity" for room in model.ROOMS]
+
+# Entities that may have no value in this house, each with the reason.
+NO_VALUE_EXPECTED = {
+    "meter_check_30d": "needs weeks of days with control on and off",
+    "twin_plan_effect_30d": "needs days with control on",
+    "optimizer_savings_total": "needs days with control on",
+}
+
+# Lines the integration may log here at warning level or above, each with the reason.
+EXPECTED_LOG = ((r"Demand response ignored", "the action is called once with control off, on purpose"),)
+
+
+class Stop(Exception):
+    """Nothing after this point could be checked."""
+
+
+class Report:
+    def __init__(self) -> None:
+        self.passed: list[str] = []
+        self.failed: dict[str, str] = {}
+        self.notes: list[str] = []
+
+    def check(self, name: str, ok: object, detail: object = "") -> bool:
+        if ok:
+            self.passed.append(name)
+            print(f"  ok    {name}", flush=True)
+        else:
+            text = str(detail)
+            self.failed[name] = f"{self.failed[name]}; {text}" if name in self.failed else text
+            print(f"  FAIL  {name}: {text}", flush=True)
+        return bool(ok)
+
+    def note(self, text: str) -> None:
+        self.notes.append(text)
+        print(f"        {text}", flush=True)
+
+
+class Hass:
+    """One Home Assistant process and a signed-in connection to it."""
+
+    def __init__(self, config: Path) -> None:
+        self.config = config
+        self.logs: list[Path] = []
+        self.process: asyncio.subprocess.Process | None = None
+        self.http: aiohttp.ClientSession | None = None
+        self.refresh_token: str | None = None
+        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._ws_id = 0
+        self._token = ""
+
+    async def start(self) -> None:
+        log = self.config / f"run{len(self.logs) + 1}.log"
+        self.logs.append(log)
+        console = (self.config / f"console{len(self.logs)}.txt").open("wb")
+        self.process = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "homeassistant", "--config", str(self.config), "--log-file", str(log),
+            stdout=console, stderr=asyncio.subprocess.STDOUT,
+        )  # fmt: skip
+        self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300))
+        deadline = asyncio.get_running_loop().time() + START_TIMEOUT_S
+        while True:
+            if self.process.returncode is not None:
+                raise Stop(f"Home Assistant exited with {self.process.returncode} while starting")
+            if asyncio.get_running_loop().time() > deadline:
+                raise Stop("Home Assistant did not start in time")
+            try:
+                async with self.http.get(f"{BASE}/api/onboarding") as response:
+                    if response.status == 200:
+                        break
+            except aiohttp.ClientError:
+                pass
+            await asyncio.sleep(1)
+        if self.refresh_token is None:
+            await self._create_owner()
+        await self._sign_in()
+        while (await self.ws("get_config"))["state"] != "RUNNING":
+            if asyncio.get_running_loop().time() > deadline:
+                raise Stop("Home Assistant never finished starting")
+            await asyncio.sleep(1)
+
+    async def _create_owner(self) -> None:
+        # A throwaway account on a throwaway Home Assistant; the password is never kept.
+        owner = {
+            "name": "Tester",
+            "username": "tester",
+            "password": secrets.token_urlsafe(24),
+            "client_id": CLIENT_ID,
+            "language": "en",
+        }
+        async with self.http.post(f"{BASE}/api/onboarding/users", json=owner) as response:
+            code = (await response.json())["auth_code"]
+        form = {"grant_type": "authorization_code", "code": code, "client_id": CLIENT_ID}
+        async with self.http.post(f"{BASE}/auth/token", data=form) as response:
+            self.refresh_token = (await response.json())["refresh_token"]
+
+    async def _sign_in(self) -> None:
+        form = {"grant_type": "refresh_token", "refresh_token": self.refresh_token, "client_id": CLIENT_ID}
+        async with self.http.post(f"{BASE}/auth/token", data=form) as response:
+            self._token = (await response.json())["access_token"]
+        self._ws = await self.http.ws_connect(f"{BASE}/api/websocket", max_msg_size=0)
+        await self._ws.receive_json()
+        await self._ws.send_json({"type": "auth", "access_token": self._token})
+        if (await self._ws.receive_json())["type"] != "auth_ok":
+            raise Stop("could not sign in")
+
+    async def stop(self) -> None:
+        if self.http is not None:
+            await self.http.close()
+        if self.process is not None and self.process.returncode is None:
+            self.process.send_signal(signal.SIGTERM)
+            try:
+                await asyncio.wait_for(self.process.wait(), 120)
+            except TimeoutError:
+                self.process.kill()
+                await self.process.wait()
+
+    async def ws(self, kind: str, **fields):
+        """One websocket command; raises RuntimeError with Home Assistant's message on an error."""
+        self._ws_id += 1
+        await self._ws.send_json({"id": self._ws_id, "type": kind, **fields})
+        while True:
+            message = await self._ws.receive_json(timeout=300)
+            if message.get("id") == self._ws_id and message["type"] == "result":
+                if not message["success"]:
+                    raise RuntimeError(f"{kind}: {message['error']}")
+                return message["result"]
+
+    async def rest(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        headers = {"Authorization": f"Bearer {self._token}"}
+        async with self.http.request(method, f"{BASE}{path}", json=body, headers=headers) as response:
+            text = await response.text()
+            try:
+                return response.status, json.loads(text)
+            except ValueError:
+                return response.status, {"text": text[:300]}
+
+    async def action(self, domain: str, service: str, data: dict | None = None, *, response: bool = False):
+        result = await self.ws(
+            "call_service", domain=domain, service=service, service_data=data or {}, return_response=response
+        )
+        return result.get("response")
+
+    async def states(self) -> dict[str, dict]:
+        return {s["entity_id"]: s for s in await self.ws("get_states")}
+
+    async def entities(self) -> dict[str, str]:
+        """The integration's enabled entities: key -> entity id."""
+        out = {}
+        for item in await self.ws("config/entity_registry/list"):
+            if item["platform"] == DOMAIN and not item["disabled_by"]:
+                out[item["unique_id"].split("_", 1)[1]] = item["entity_id"]
+        return out
+
+    async def cycle(self, count: int = 1) -> None:
+        """Let the integration run ``count`` update cycles without waiting five minutes for each."""
+        entity = (await self.entities())["status"]
+        for _ in range(count):
+            await self.action("homeassistant", "update_entity", {"entity_id": entity})
+            await asyncio.sleep(CYCLE_GAP_S)
+
+
+def form_answers(form: dict, chosen: dict) -> dict:
+    """What the browser sends when a page is opened, ``chosen`` is typed in, and it is saved."""
+    answers = {}
+    for field in form.get("data_schema") or []:
+        suggested = (field.get("description") or {}).get("suggested_value")
+        if suggested is not None:
+            answers[field["name"]] = suggested
+        elif field.get("default") is not None:
+            answers[field["name"]] = field["default"]
+    return {**answers, **chosen}
+
+
+# ── Steps ───────────────────────────────────────────────────────────
+
+
+async def add_integration(hass: Hass, report: Report) -> str:
+    status, form = await hass.rest("POST", "/api/config/config_entries/flow", {"handler": DOMAIN})
+    if status != 200 or form.get("type") != "form":
+        raise Stop(f"the setup page did not open: {status} {form}")
+    pages = {
+        "user": {
+            "climate_entity": "climate.pretend_thermostat",
+            "weather_entities": ["weather.pretend_weather", "weather.pretend_backup"],
+        },
+        "hvac_specs": {"home_sqft": 2000, "hvac_tonnage": "3.0", "aux_heat_type": "electric_strip", "aux_heat_kw": 9},
+        "air_sensors": {
+            "indoor_temp_entities": ROOM_TEMPS,
+            "indoor_humidity_entities": ROOM_HUMIDITIES,
+            "outdoor_temp_entities": ["sensor.patio_temperature"],
+            "outdoor_humidity_entities": ["sensor.patio_humidity"],
+        },
+        "presence_setup": {"occupancy_entities": ["person.alex", "person.sam"]},
+        "thermal_profile": {"initialization_mode": "learning"},
+        "comfort": {
+            "safety_heat_min": 55,
+            "safety_cool_max": 85,
+            "comfort_heat_min": 63,
+            "comfort_heat_max": 67,
+            "comfort_cool_min": 72,
+            "comfort_cool_max": 77,
+        },
+    }
+    for _ in range(len(pages) + 1):
+        if form.get("type") != "form":
+            break
+        step = form["step_id"]
+        answers = form_answers(form, pages.get(step, {}))
+        status, form = await hass.rest("POST", f"/api/config/config_entries/flow/{form['flow_id']}", answers)
+        if status != 200 or form.get("errors"):
+            raise Stop(f"setup page {step} was refused: {status} {form.get('errors') or form}")
+    if form.get("type") != "create_entry":
+        raise Stop(f"setup ended without an entry: {form}")
+    entry_id = form["result"]["entry_id"]
+    report.check("setup", await entry_state(hass, entry_id) == "loaded", await entry_state(hass, entry_id))
+    return entry_id
+
+
+async def entry_state(hass: Hass, entry_id: str) -> str:
+    """The entry's state once it has stopped changing."""
+    for _ in range(120):
+        entries = await hass.ws("config_entries/get", domain=DOMAIN)
+        state = next((e["state"] for e in entries if e["entry_id"] == entry_id), "missing")
+        if state not in ("setup_in_progress", "not_loaded", "unload_in_progress"):
+            return state
+        await asyncio.sleep(1)
+    return state
+
+
+def appliance(name: str, entity: str, watts: int, factor: float, active: str = "on") -> list[tuple[str, dict]]:
+    return [
+        ("appliances", {"appliance_action": "add"}),
+        ("appliance_preset", {"appliance_preset": "custom"}),
+        ("appliance_device", {"skip_device": True}),
+        (
+            "appliance_edit",
+            {
+                "name": name,
+                "state_entity": entity,
+                "active_states": active,
+                "estimated_watts": watts,
+                "thermal_factor": factor,
+            },
+        ),
+    ]
+
+
+SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
+    ("comfort", [("comfort", {})]),
+    (
+        "sleep_schedule",
+        [
+            (
+                "sleep_schedule",
+                {
+                    "sleep_schedule_enabled": True,
+                    "sleep_schedule_start": "23:00:00",
+                    "sleep_schedule_end": "06:30:00",
+                    "sleep_comfort_heat_min": 60,
+                    "sleep_comfort_heat_max": 64,
+                    "morning_recovery_mode": "warm_by",
+                },
+            )
+        ],
+    ),
+    ("presence", [("presence", {})]),
+    (
+        "energy",
+        [
+            (
+                "energy",
+                {
+                    "whole_home_energy_statistic": METER_ID,
+                    "hvac_seer": 15,
+                    "co2_entity": "sensor.grid_carbon_intensity",
+                    "electricity_rate_entity": "sensor.electricity_price",
+                    "electricity_flat_rate": 0.17,
+                },
+            )
+        ],
+    ),
+    ("rates", [("rates", {})]),
+    (
+        "equipment",
+        [
+            (
+                "equipment",
+                {
+                    "duct_temp_entity": "sensor.supply_duct_temperature",
+                    "twin_reference_heat_f": 67,
+                    "twin_reference_cool_f": 73,
+                    "thermostat_aux_max_outdoor_f": 28,
+                    "thermostat_comp_min_outdoor_f": 15,
+                    "thermostat_outdoor_night_offset_f": 0,
+                },
+            )
+        ],
+    ),
+    ("advanced/behavior", [("behavior", {"reoptimize_interval_hours": 1})]),
+    (
+        "advanced/schedule",
+        [
+            ("schedule", {"calendar_entities": ["calendar.pretend_work"], "configure_departures": True}),
+            (
+                "schedule_departures",
+                {"zone_person_alex": "zone.work", "travel_person_alex": "sensor.alex_travel_time"},
+            ),
+        ],
+    ),
+    ("advanced/indoor_sensing", [("indoor_sensing", {"indoor_sensing_mode": "simple"}), ("indoor_simple", {})]),
+    ("advanced/outdoor_sensors", [("outdoor_sensors", {"attic_temp_entity": "sensor.attic_temperature"})]),
+    ("advanced/humidity_squelch", [("humidity_squelch", {})]),
+    (
+        "advanced/appliances",
+        [
+            *appliance("Water heater", "input_select.water_heater_mode", 400, -9.0, "Heat Pump, Electric"),
+            *appliance("Dryer", "input_boolean.dryer", 5000, 0.6),
+            *appliance("Media center", "input_boolean.media_center", 250, 3.41),
+            *appliance("Basement fan", "input_boolean.basement_fan", 60, 3.41),
+            ("appliances", {"appliance_action": "done"}),
+        ],
+    ),
+    ("advanced/profile_control", [("profile_control", {})]),
+]
+
+
+async def save_settings(hass: Hass, report: Report, entry_id: str) -> None:
+    """Open every settings page, change what this house needs, and save."""
+    for path, pages in SETTINGS:
+        name = f"settings page {path.split('/')[-1]}"
+        try:
+            problem = await _save_settings_page(hass, entry_id, path, pages)
+            if problem is None and (state := await entry_state(hass, entry_id)) != "loaded":
+                problem = f"the integration is {state} after saving"
+        except (RuntimeError, KeyError, aiohttp.ClientError) as err:
+            problem = repr(err)
+        report.check(name, problem is None, problem)
+
+
+async def _save_settings_page(hass: Hass, entry_id: str, path: str, pages: list[tuple[str, dict]]) -> str | None:
+    root = "/api/config/config_entries/options/flow"
+    status, form = await hass.rest("POST", root, {"handler": entry_id})
+    if status != 200:
+        return f"Configure did not open: {status} {form}"
+    for choice in path.split("/"):
+        status, form = await hass.rest("POST", f"{root}/{form['flow_id']}", {"next_step_id": choice})
+        if status != 200:
+            return f"{choice} did not open: {status} {form}"
+    for step, chosen in pages:
+        if form.get("step_id") != step:
+            return f"expected page {step}, got {form.get('step_id') or form.get('type')}"
+        answers = form_answers(form, chosen)
+        status, form = await hass.rest("POST", f"{root}/{form['flow_id']}", answers)
+        if status != 200 or form.get("errors"):
+            return f"{step} was refused: {status} {form.get('errors') or form}"
+    return None if form.get("type") == "create_entry" else f"not saved: {form.get('step_id')}"
+
+
+async def import_meter(hass: Hass, rows: list) -> None:
+    total = 0.0
+    stats = []
+    for start, kwh in model.hourly_meter(rows):
+        total += kwh
+        stats.append({"start": start.isoformat(), "state": round(total, 3), "sum": round(total, 3)})
+    await hass.ws(
+        "recorder/import_statistics",
+        metadata={
+            "mean_type": 0,
+            "has_sum": True,
+            "name": None,
+            "source": "recorder",
+            "statistic_id": METER_ID,
+            "unit_class": "energy",
+            "unit_of_measurement": "kWh",
+        },
+        stats=stats,
+    )
+
+
+def write_thermostat_export(path: Path, rows: list) -> None:
+    """The pretend thermostat's history in Beestat's export format, whole days only."""
+    today = datetime.now(model.TZ).date()
+    room_columns = [f"{room.replace('_', ' ').title()} - Temperature" for room in model.ROOMS]
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        out = csv.writer(handle)
+        out.writerow(
+            [
+                "Timestamp", "Compressor 1", "Compressor 2", "Compressor Mode", "Auxiliary Heat 1", "Auxiliary Heat 2",
+                "Fan", "System Mode", "Indoor Temperature", "Indoor Humidity", "Outdoor Temperature",
+                "Outdoor Humidity", "Event", "Climate", "Setpoint Cool", "Setpoint Heat", *room_columns,
+            ]
+        )  # fmt: skip
+        for r in rows:
+            if r.when.date() >= today:
+                break
+            out.writerow(
+                [
+                    r.when.strftime("%Y-%m-%d %H:%M:%S"), r.comp_s, 0, "heat" if r.comp_s else "off", r.strip_s, 0,
+                    max(r.comp_s, r.strip_s), "auto", r.thermostat, 36, r.outdoor, r.outdoor_humidity, "",
+                    "Home" if r.heat_sp == model.DAY_HEAT else "Sleep", model.COOL, r.heat_sp,
+                    *[round(r.house + offset, 1) for offset in model.ROOMS.values()],
+                ]
+            )  # fmt: skip
+
+
+async def check_features(hass: Hass, report: Report) -> None:
+    """Every feature has a real answer, and the ones this house decides have the right one."""
+    entities = await hass.entities()
+    states = await hass.states()
+
+    empty = []
+    for key, entity_id in sorted(entities.items()):
+        state = states.get(entity_id, {}).get("state", "missing")
+        if state in ("unknown", "unavailable", "missing") and key not in NO_VALUE_EXPECTED:
+            empty.append(f"{key}={state}")
+    report.check("every entity has a value", not empty, ", ".join(empty))
+
+    def entity(key: str) -> dict:
+        return states.get(entities.get(key, ""), {"state": "missing", "attributes": {}})
+
+    # The outdoors is at its coldest and the compressor is locked out for part of the night.
+    strips = entity("strip_heat_expected")
+    report.check("backup heat expected", strips["state"] == "on", f"{strips['state']}, {strips['attributes']}")
+
+    cooler = entity("cooler_outside")["attributes"]
+    report.check(
+        "cooler outside",
+        cooler.get("reason") not in (None, "no_reading") and cooler.get("gap_f") is not None,
+        f"never got a reading: {cooler}",
+    )
+
+    basis = entity("status")["attributes"].get("forecast_basis")
+    report.check("forecast follows the thermostat", basis == "thermostat", f"basis is {basis}")
+    now = datetime.now(model.TZ)
+    when, target = model.next_step(now)
+    clock = when.strftime("%-I:%M %p")
+    if when.date() != now.date():
+        clock = f"{when.strftime('%a')} {clock}"
+    expected = f"Target {target:.0f}°F at {clock}"
+    shown = entity("next_action")["state"]
+    report.check("next change", shown == expected, f"shows {shown!r}, the thermostat's next change is {expected!r}")
+
+    payload = await hass.ws(f"{DOMAIN}/dashboard")
+    fit = (payload.get("power") or {}).get("fit") or {}
+    kw = fit.get("strip_kw")
+    report.check("power fit", kw and abs(kw - model.STRIP_KW) < 1.5, f"strips {kw} kW, really {model.STRIP_KW}")
+    report.note(f"power fit: strips {kw} kW, {fit.get('days')} days, r2 {fit.get('r2')}")
+    twin = payload.get("twin")
+    report.check("dashboard has the twin", twin, f"payload keys: {sorted(payload)}")
+    accuracy = entity("twin_accuracy")
+    report.note(f"twin accuracy: {accuracy['state']} {str(accuracy['attributes'])[:300]}")
+
+
+RATE_PLAN = {
+    "name": "Evening peak",
+    "base_rate": 0.12,
+    "peak_rate": 0.31,
+    "peak_start": "16:00:00",
+    "peak_end": "19:00:00",
+    "peak_days": "weekdays",
+    "days": 90,
+}
+
+
+async def check_actions(hass: Hass, report: Report) -> None:
+    """Every action is described, and works when called."""
+    described = (await hass.ws("get_services")).get(DOMAIN, {})
+    bare = sorted(name for name, info in described.items() if not info.get("description"))
+    report.check("actions are described", described and not bare, f"no description: {bare}")
+    fields = (described.get("compare_rate_plan") or {}).get("fields") or {}
+    report.check("compare_rate_plan has its form", "base_rate" in fields, f"fields: {sorted(fields)}")
+
+    called: set[str] = set()
+
+    async def call(service: str, data: dict | None = None, *, response: bool = False, ok=lambda r: True) -> None:
+        called.add(service)
+        try:
+            result = await hass.action(DOMAIN, service, data, response=response)
+            report.check(service, ok(result), f"unexpected answer: {str(result)[:300]}")
+        except RuntimeError as err:
+            report.check(service, False, err)
+
+    await call("compare_rate_plan", RATE_PLAN, response=True, ok=lambda r: isinstance(r, dict) and r.get("days"))
+    exported: dict = {}
+
+    def keep(result) -> bool:
+        exported.update(result or {})
+        return bool(result)
+
+    await call("export_model", response=True, ok=keep)
+    await call("import_model", {"model_data": exported})
+    await call("force_reoptimize")
+    await call("pause")
+    await call("resume")
+    await call("set_occupancy", {"mode": "away"})
+    await call("set_occupancy", {"mode": "auto"})
+    await call("demand_response", {"mode": "reduce", "duration_minutes": 30})
+    await call("set_constraint", {"type": "max_temp", "value": 76, "duration_minutes": 1})
+    await call("start_ab_trial", response=True, ok=lambda r: r.get("active"))
+    await call("ab_trial_result", response=True, ok=lambda r: r.get("active"))
+    await call("stop_ab_trial", response=True, ok=lambda r: not r.get("active"))
+    await call("add_checkpoint", {"kind": "envelope", "label": "Attic insulation"}, response=True, ok=bool)
+    await call("remove_checkpoint", response=True, ok=bool)
+    await call("rebootstrap")
+    await hass.cycle(2)
+    # Called later on, or earlier: import_thermostat_history, clear_rate_plan, reset_model.
+    missed = sorted(set(described) - called - {"import_thermostat_history", "clear_rate_plan", "reset_model"})
+    report.check("every action was called", not missed, f"add these to check_actions: {missed}")
+
+
+async def check_restart(hass: Hass, report: Report, entry_id: str) -> None:
+    before = await hass.ws(f"{DOMAIN}/dashboard")
+    await hass.stop()
+    await hass.start()
+    state = await entry_state(hass, entry_id)
+    if not report.check("restart", state == "loaded", state):
+        return
+    await hass.cycle(2)
+    after = await hass.ws(f"{DOMAIN}/dashboard")
+    for name, read in {
+        "restart keeps the power fit": lambda p: bool((p.get("power") or {}).get("fit")),
+        "restart keeps the metered hours": lambda p: (p.get("power") or {}).get("hours_recorded", 0) // 24,
+        "restart keeps the energy days": lambda p: len((p.get("energy") or {}).get("days") or []),
+    }.items():
+        report.check(name, read(after) >= read(before), f"{read(before)} before, {read(after)} after")
+    await check_features(hass, report)
+
+
+async def check_control(hass: Hass, report: Report) -> None:
+    """With control on the thermostat is written to; off again, it is left alone."""
+    switch = (await hass.entities())["enabled"]
+    await hass.action("homeassistant", "turn_on", {"entity_id": switch})
+    await hass.cycle(3)
+    states = await hass.states()
+    status = states[(await hass.entities())["status"]]["state"]
+    report.check("control on", states[switch]["state"] == "on", states[switch]["state"])
+    thermostat = states["climate.pretend_thermostat"]["attributes"]
+    low = thermostat.get("target_temp_low")
+    report.check("control keeps to the safety limits", low is not None and 55 <= low <= 67, f"heat setpoint {low}")
+    report.note(f"control on: status {status}, heat setpoint {low}, cool {thermostat.get('target_temp_high')}")
+    await hass.action("homeassistant", "turn_off", {"entity_id": switch})
+    await hass.cycle(1)
+    report.check("control off", (await hass.states())[switch]["state"] == "off", "still on")
+
+
+async def check_warm_day(hass: Hass, report: Report) -> None:
+    """A mild dry afternoon with the house at its cooling setpoint: windows would do it."""
+    await hass.action("pretend_house", "set_scene", {"scene": "warm"})
+    await asyncio.sleep(2)
+    entity = (await hass.entities())["cooler_outside"]
+    state: dict = {}
+    for _ in range(12):
+        await hass.cycle(1)
+        state = (await hass.states())[entity]
+        if state["state"] == "on":
+            break
+    report.check("cooler outside on a warm day", state["state"] == "on", f"{state['state']}, {state['attributes']}")
+    await hass.action("pretend_house", "set_scene", {"scene": "winter"})
+
+
+RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ (?P<level>[A-Z]+) \([^)]*\) \[(?P<logger>[^\]]+)\] ")
+
+
+def log_faults(path: Path) -> list[str]:
+    """Faults in one log: the integration's warnings, and any traceback that names it."""
+    records: list[tuple[str, str, str]] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        match = RECORD.match(line)
+        if match:
+            records.append((match["level"], match["logger"], line[match.end() :]))
+        elif records:
+            level, logger, text = records[-1]
+            records[-1] = (level, logger, f"{text}\n{line}")
+    faults = []
+    for level, logger, text in records:
+        ours = logger.startswith(f"custom_components.{DOMAIN}")
+        if not ours and DOMAIN not in text:
+            continue
+        if logger == "homeassistant.loader" and "not been tested" in text:
+            continue
+        if "Traceback (most recent call last)" not in text and level not in ("WARNING", "ERROR", "CRITICAL"):
+            continue
+        if any(re.search(pattern, text) for pattern, _ in EXPECTED_LOG):
+            continue
+        lines = text.splitlines()
+        faults.append(f"{level} {lines[0]}" + (f" ... {lines[-1].strip()}" if len(lines) > 1 else ""))
+    return faults
+
+
+def cycles_in(path: Path) -> tuple[int, int]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    done = re.findall(rf"Finished fetching {DOMAIN} data in [\d.]+ seconds \(success: (True|False)\)", text)
+    return done.count("True"), done.count("False")
+
+
+# ── The run ─────────────────────────────────────────────────────────
+
+
+async def run(integration: Path, config: Path, report: Report) -> None:
+    shutil.copytree(HERE / "config", config, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(integration, config / "custom_components" / DOMAIN, ignore=shutil.ignore_patterns("__pycache__"))
+    (config / "www").mkdir()
+    now = datetime.now(model.TZ)
+    anchor = (now - timedelta(days=model.HISTORY_DAYS)).replace(hour=0, minute=0, second=0, microsecond=0)
+    (config / "pretend_house.json").write_text(json.dumps({"anchor": anchor.isoformat()}))
+    rows = model.simulate(anchor, now)
+    export = config / "www" / "thermostat.csv"
+    write_thermostat_export(export, rows)
+
+    hass = Hass(config)
+    try:
+        print("Starting Home Assistant for the first time", flush=True)
+        await hass.start()
+        await hass.stop()
+
+        from seed_recorder import seed
+
+        recent = [r for r in rows if r.when > now - timedelta(days=9)]
+        written = seed(config / "home-assistant_v2.db", recent, model.ROOMS, model.COOL)
+        report.note(f"recorder history: {written} states over 9 days")
+
+        print("Adding the integration", flush=True)
+        await hass.start()
+        await import_meter(hass, rows)
+        entry_id = await add_integration(hass, report)
+        await save_settings(hass, report, entry_id)
+        answer = await hass.action(DOMAIN, "import_thermostat_history", {"path": str(export)}, response=True)
+        report.note(f"thermostat history: {answer}")
+        report.check("import_thermostat_history", any((answer or {}).values()), answer)
+
+        print("Running", flush=True)
+        await hass.cycle(4)
+        await check_features(hass, report)
+        print("Calling the actions", flush=True)
+        await check_actions(hass, report)
+        print("Restarting", flush=True)
+        await check_restart(hass, report, entry_id)
+        print("Turning control on and off", flush=True)
+        await check_control(hass, report)
+        print("A warm day", flush=True)
+        await check_warm_day(hass, report)
+        for service in ("clear_rate_plan", "reset_model"):
+            try:
+                await hass.action(DOMAIN, service)
+                report.check(service, True)
+            except RuntimeError as err:
+                report.check(service, False, err)
+        await hass.cycle(1)
+    finally:
+        await hass.stop()
+        faults: dict[str, int] = {}
+        for log in hass.logs:
+            if not log.exists():
+                continue
+            good, bad = cycles_in(log)
+            report.note(f"{log.name}: {good} update cycles, {bad} failed")
+            for fault in log_faults(log):
+                faults[fault] = faults.get(fault, 0) + 1
+        for fault, count in faults.items():
+            print(f"        log x{count}: {fault}", flush=True)
+        listed = " | ".join(f"x{count} {fault}" for fault, count in faults.items())
+        report.check("nothing failed quietly", not faults, listed)
+
+
+def annotate(kind: str, title: str, text: str) -> None:
+    """A message on the GitHub check itself, readable without signing in."""
+    if os.environ.get("GITHUB_ACTIONS"):
+        clean = text[:3800].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        print(f"::{kind} title={title}::{clean}", flush=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "--integration", type=Path, required=True, help="the custom_components/heatpump_optimizer folder"
+    )
+    parser.add_argument("--keep", type=Path, help="keep Home Assistant's folder (logs included) here")
+    parser.add_argument("--expect-failures", default="", help="comma-separated checks that must fail")
+    args = parser.parse_args()
+
+    config = args.keep or Path(tempfile.mkdtemp(prefix="test-house-"))
+    config.mkdir(parents=True, exist_ok=True)
+    report = Report()
+    try:
+        asyncio.run(run(args.integration.resolve(), config.resolve(), report))
+    except Exception as err:  # noqa: BLE001 - whatever stopped the run is the result
+        import traceback
+
+        traceback.print_exc()
+        report.check("the run finished", False, f"{type(err).__name__}: {err}")
+        for console in sorted(config.glob("console*.txt")):
+            report.note(f"{console.name}: {console.read_text(errors='replace')[-1200:]}")
+    finally:
+        if args.keep is None:
+            shutil.rmtree(config, ignore_errors=True)
+
+    print(f"\n{len(report.passed)} checks passed, {len(report.failed)} failed")
+    annotate(
+        "notice", "Test house", f"{len(report.passed)} passed, {len(report.failed)} failed\n" + "\n".join(report.notes)
+    )
+    failures = "\n".join(f"{name}: {why}" for name, why in report.failed.items())
+    wanted = [name.strip() for name in args.expect_failures.split(",") if name.strip()]
+    if wanted:
+        missed = [name for name in wanted if name not in report.failed]
+        annotate("notice", "What the test house caught", failures or "nothing")
+        if missed:
+            annotate("error", "The test house missed known bugs", "\n".join(missed))
+            print(f"These known bugs were not caught: {missed}")
+            return 1
+        print(f"All {len(wanted)} known bugs were caught.")
+        return 0
+    if report.failed:
+        annotate("error", "Test house", failures)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
