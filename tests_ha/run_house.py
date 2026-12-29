@@ -427,7 +427,12 @@ async def wait_for_devices(hass: Hass) -> None:
         if not missing:
             return
         await asyncio.sleep(1)
-    raise Stop(f"pretend devices did not load: {missing}")
+    config = await hass.ws("get_config")
+    loaded = "pretend_house" in config["components"]
+    raise Stop(
+        f"pretend devices did not load: {len(missing)} missing, such as {missing[0]}; pretend_house set up: {loaded}, "
+        f"recovery mode: {config.get('recovery_mode')}, components: {len(config['components'])}"
+    )
 
 
 async def import_meter(hass: Hass, rows: list) -> None:
@@ -632,14 +637,20 @@ async def check_warm_day(hass: Hass, report: Report) -> None:
     await hass.action("pretend_house", "set_scene", {"scene": "winter"})
 
 
-def pretend_faults(path: Path) -> list[str]:
-    """What Home Assistant said about the pretend devices, for when this test itself is broken."""
+def complaints(path: Path) -> list[str]:
+    """The first line of everything Home Assistant complained about, for when this test itself is broken."""
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    hits = [i for i, line in enumerate(lines) if "pretend" in line and re.search(r" (WARNING|ERROR|CRITICAL) ", line)]
-    return ["\n".join(lines[i : i + 14]) for i in hits if "not been tested" not in lines[i]][:3]
+    return [line[33:300] for line in lines if re.search(r" (WARNING|ERROR|CRITICAL) \(", line[:60])]
 
 
-RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ (?P<level>[A-Z]+) \([^)]*\) \[(?P<logger>[^\]]+)\] ")
+RECORD = re.compile(
+    r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+(?:[+-]\d\d:?\d\d)? (?P<level>[A-Z]+) \([^)]*\) \[(?P<logger>[^\]]+)\] "
+)
+
+
+def readable(path: Path) -> bool:
+    """Whether RECORD fits this version's log; if not, the scan below would find nothing and pass."""
+    return any(RECORD.match(line) for line in path.read_text(encoding="utf-8", errors="replace").splitlines())
 
 
 def log_faults(path: Path) -> list[str]:
@@ -689,6 +700,7 @@ async def run(integration: Path, config: Path, report: Report) -> None:
     write_thermostat_export(export, rows)
 
     hass = Hass(config)
+    stopped = True
     try:
         print("Starting Home Assistant for the first time", flush=True)
         await hass.start()
@@ -728,6 +740,7 @@ async def run(integration: Path, config: Path, report: Report) -> None:
             except RuntimeError as err:
                 report.check(service, False, err)
         await hass.cycle(1)
+        stopped = False
     finally:
         await hass.stop()
         faults: dict[str, int] = {}
@@ -735,9 +748,12 @@ async def run(integration: Path, config: Path, report: Report) -> None:
             if not log.exists():
                 continue
             good, bad = cycles_in(log)
+            if good or bad:
+                report.check(f"{log.name} can be read", readable(log), "the log's format has changed, see RECORD")
             report.note(f"{log.name}: {good} update cycles, {bad} failed")
-            for text in pretend_faults(log):
-                report.note(f"about the pretend devices: {text}")
+            if stopped:
+                for line in complaints(log)[:12]:
+                    report.note(line)
             for fault in log_faults(log):
                 faults[fault] = faults.get(fault, 0) + 1
         for fault, count in faults.items():
@@ -786,6 +802,8 @@ def main() -> int:
     wanted = [name.strip() for name in args.expect_failures.split(",") if name.strip()]
     if wanted:
         missed = [name for name in wanted if name not in report.failed]
+        if "the run finished" in report.failed:
+            missed.append("(the run stopped early, so nothing it says counts)")
         annotate("notice", "What the test house caught", failures or "nothing")
         if missed:
             annotate("error", "The test house missed known bugs", "\n".join(missed))
