@@ -12,6 +12,7 @@ build/
 *.db
 tools/*
 !tools/validate.py
+!tools/release_lock.py
 docs/internal/
 .claude/plans/
 .claude/settings.local.json

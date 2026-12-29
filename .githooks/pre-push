@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Git runs this before every push, whoever or whatever started it. Anything
+# that reaches homes, main (HACS follows it) or a version tag, has to have
+# passed GitHub's checks first. Turn it on once per clone:
+#   git config core.hooksPath .githooks
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+none=0000000000000000000000000000000000000000
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+    [ "$local_sha" = "$none" ] && continue # deleting something remote
+    case "$remote_ref" in
+        refs/heads/main | refs/tags/v*)
+            python3 "$root/tools/release_lock.py" --repo "$root" "$local_sha" </dev/null >&2 || {
+                echo "Push of $remote_ref refused." >&2
+                exit 1
+            }
+            ;;
+    esac
+done

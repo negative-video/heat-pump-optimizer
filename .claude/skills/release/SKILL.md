@@ -59,22 +59,45 @@ correctly to both files. If it fails, STOP.
 Show the user a summary of what will be committed and tagged. Ask for explicit
 confirmation before proceeding. Do NOT commit or push without their approval.
 
-## Step 8: Commit and Tag
+## Step 8: Commit on a Release Branch and Let GitHub Check It
+HACS offers whatever is on `main` to homes at once, so nothing goes there
+before GitHub's checks have passed on that exact commit. Ask before this push:
+"Ready to push vA.B.C to a release branch for GitHub to check. Proceed?"
 ```
+git switch -c release-A.B.C
 git add custom_components/heatpump_optimizer/const.py custom_components/heatpump_optimizer/manifest.json
 git commit -m "Bump version to A.B.C"
+git push -u origin release-A.B.C
+```
+Then wait, in the background (15 to 25 minutes):
+```
+python3 tools/release_lock.py --wait
+```
+If a check failed, STOP and report it. Fix it on the branch, push, and wait
+again. Never move on without a pass, and never work around the lock.
+
+## Step 9: Tag
+On its own, not in the same command as a commit. The hook asks the lock again
+and runs the full test suite and the history replay on this commit.
+```
 git tag vA.B.C
 ```
 
-## Step 9: Ask User to Confirm Push
-Tell the user: "Ready to push commit + tag vA.B.C to origin/main. Proceed?"
-Do NOT push without their explicit approval.
+## Step 10: Ask User to Confirm Release
+Tell the user: "GitHub's checks passed. Ready to push vA.B.C to main, where
+HACS offers it as an update. Proceed?" Do NOT push without explicit approval.
 
-## Step 10: Push
+## Step 11: Release
+`main` has to move to the commit that was checked, so fast-forward only. If
+that is refused, main has something the branch does not: rebase the branch,
+and go back to step 8.
 ```
-git push origin main --tags
+git switch main
+git merge --ff-only release-A.B.C
+git push --atomic origin main vA.B.C
 ```
 
-## Step 11: Verify
-Run `git log --oneline -3` and `git tag -l 'v*' | tail -5` to confirm.
+## Step 12: Verify
+Run `git log --oneline -3` and `git for-each-ref refs/tags --sort=-creatordate --count=5`.
+Delete the release branch here and on GitHub.
 Report: "Released vA.B.C successfully."

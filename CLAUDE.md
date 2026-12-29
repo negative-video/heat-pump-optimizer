@@ -31,8 +31,19 @@ VERSION, add a migration block.
 
 ## Release Process
 Use the `/release` command. Never manually push tags without running full validation.
-The automated hooks run `tools/validate.py` before every commit and add pytest before
-every tag — do not bypass them.
+The automated hooks run `tools/validate.py` before every commit. Before every tag they
+also run the release lock, pytest and the history replay. Do not bypass them.
+
+HACS offers `main` to homes as soon as it moves, so changes go to a branch first.
+`tools/release_lock.py` refuses a commit until every GitHub check has passed on it, and
+`.githooks/pre-push` asks it before a push to `main` or of a version tag. Turn that on
+once per clone: `git config core.hooksPath .githooks`.
+
+`tests_ha/` is the test house: GitHub runs the integration in a real Home Assistant with
+made-up devices. It has to run the Home Assistant version the live house runs
+(`tests_ha/requirements.txt`). A new feature needs a check there that fails when the
+feature never gets a real value. The repository is public: no real history, addresses,
+names or passwords in it.
 
 Tests use synthetic history. Before a release that touches learning, sensors or
 forecasting, also run the two local checks (gitignored, they need `tools/.env`):
