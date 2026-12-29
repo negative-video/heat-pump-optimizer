@@ -36,7 +36,7 @@ from .const import (
     PHASE_PRE_HEATING,
 )
 from .engine.comfort import derive_effective_comfort_band
-from .engine.data_types import ScheduleEntry
+from .engine.data_types import ScheduleEntry, hour_in_progress
 from .engine.twin import TYPICAL_SLOT_MINUTES, setpoint_row
 from .faults import clear_fault, note_fault
 from .learning.strip_signal import strip_from_thermostat
@@ -562,16 +562,16 @@ class HelpersMixin:
             return False
 
         now = self.sensor_hub._now()
-        closest = min(snapshot, key=lambda pt: abs((pt.time - now).total_seconds()))
-        if abs((closest.time - now).total_seconds()) > 3600:
+        current = hour_in_progress(snapshot, now)
+        if current is None:
             return False
 
-        deviation = abs(reading.value - closest.outdoor_temp)
+        deviation = abs(reading.value - current.outdoor_temp)
         if deviation > DEFAULT_FORECAST_DEVIATION_THRESHOLD:
             _LOGGER.debug(
                 "Outdoor sensor (%.1f°F) diverges from forecast (%.1f°F) by %.1f°F",
                 reading.value,
-                closest.outdoor_temp,
+                current.outdoor_temp,
                 deviation,
             )
             return True

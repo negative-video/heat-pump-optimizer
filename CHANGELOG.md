@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A plan with nothing for the current hour.** Some weather services (Met.no) list hours from the next one on. The plan then started an hour late: **Predicted indoor temp** was blank or stopped moving, and with control on the thermostat was left alone until the hour turned. The current hour is filled in now, from the outdoor sensor where there is one.
+- **The outdoor sensor's reading** replaced the next hour's forecast from half past each hour. It only ever replaces the current hour's now.
+- **Planning again every five minutes** from half past the hour, when the next hour was forecast to be more than 5°F warmer or colder than it is now.
+
 ## 0.15.3
 
 ### Fixed

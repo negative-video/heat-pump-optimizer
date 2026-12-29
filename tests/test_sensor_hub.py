@@ -898,6 +898,55 @@ class TestCorrectCurrentForecast:
         assert result[0].solar_irradiance_w_m2 == pytest.approx(800.0)
 
 
+class TestTheHourInProgress:
+    """A service that lists hours from the next one on left the plan with nothing for now.
+
+    Seen live Dec 29 2026: planned at 4:02 PM from a forecast starting at 5:00,
+    so there was no predicted temperature, and the patio's reading replaced
+    the 5:00 forecast instead.
+    """
+
+    NOW = datetime(2026, 12, 29, 21, 2, 46, tzinfo=timezone.utc)
+
+    def _hub(self, now=NOW, **kwargs):
+        hub = _make_hub(_make_hass({"sensor.ot": _make_state(51, unit="\u00b0F")}), **kwargs)
+        hub._now = lambda: now
+        return hub
+
+    @staticmethod
+    def _hours(first, temps, step=1):
+        return [ForecastPoint(time=first + timedelta(hours=step * i), outdoor_temp=t) for i, t in enumerate(temps)]
+
+    def test_a_missing_hour_is_filled_in_from_the_sensor(self):
+        fetched = self._hours(datetime(2026, 12, 29, 22, tzinfo=timezone.utc), [47.0, 46.0, 45.0])
+        result = self._hub(outdoor_temp_entities=["sensor.ot"]).correct_current_forecast(fetched)
+        assert [p.time.hour for p in result] == [21, 22, 23, 0]
+        assert [p.outdoor_temp for p in result] == [51.0, 47.0, 46.0, 45.0]
+        # What the service said is left as it was, for the panel and the scoring.
+        assert [p.outdoor_temp for p in fetched] == [47.0, 46.0, 45.0]
+
+    def test_without_a_sensor_the_next_hour_stands_in(self):
+        fetched = self._hours(datetime(2026, 12, 29, 22, tzinfo=timezone.utc), [47.0, 46.0])
+        result = self._hub().correct_current_forecast(fetched)
+        assert [(p.time.hour, p.outdoor_temp) for p in result] == [(21, 47.0), (22, 47.0), (23, 46.0)]
+
+    def test_late_in_the_hour_the_reading_stays_in_this_hour(self):
+        # 21:45 is nearer to 22:00 than to 21:00, but it is still the 21:00 hour.
+        now = datetime(2026, 12, 29, 21, 45, tzinfo=timezone.utc)
+        fetched = self._hours(datetime(2026, 12, 29, 21, tzinfo=timezone.utc), [48.0, 47.0])
+        result = self._hub(now, outdoor_temp_entities=["sensor.ot"]).correct_current_forecast(fetched)
+        assert [p.outdoor_temp for p in result] == [51.0, 47.0]
+
+    def test_a_forecast_that_covers_now_gains_nothing(self):
+        fetched = self._hours(datetime(2026, 12, 29, 21, tzinfo=timezone.utc), [48.0, 47.0])
+        assert len(self._hub().correct_current_forecast(fetched)) == 2
+
+    def test_only_an_hourly_forecast_is_filled_in(self):
+        for first, step in ((22, 12), (23, 1)):
+            fetched = self._hours(datetime(2026, 12, 29, first, tzinfo=timezone.utc), [47.0, 40.0], step)
+            assert len(self._hub().correct_current_forecast(fetched)) == 2
+
+
 class TestDiagnosticInfo:
     """get_outdoor_temp_info / get_indoor_temp_info."""
 

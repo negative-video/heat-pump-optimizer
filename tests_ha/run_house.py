@@ -615,7 +615,15 @@ async def check_features(hass: Hass, report: Report) -> None:
     below = entity("aux_heat_threshold")["state"]
     report.check("aux heat threshold", below == str(float(AUX_BELOW_F)), f"shows {below}, entered as {AUX_BELOW_F}")
 
+    # This house's weather service lists hours from the next one on. The plan still has to cover now.
+    # Asked for afresh: one made before the hour turned covers it by luck.
+    await hass.action(DOMAIN, "force_reoptimize")
+    await hass.cycle(1)
+    now = datetime.now(model.TZ)
     payload = await hass.ws(f"{DOMAIN}/dashboard")
+    planned = (payload.get("schedule") or {}).get("entries") or []
+    covered = any(datetime.fromisoformat(e["start"]) <= now < datetime.fromisoformat(e["end"]) for e in planned)
+    report.check("the plan covers this hour", covered, f"now is {now.isoformat()}, the plan: {planned[:2]}")
     fit = (payload.get("power") or {}).get("fit") or {}
     kw = fit.get("strip_kw")
     report.check("power fit", kw and abs(kw - model.STRIP_KW) < 1.5, f"strips {kw} kW, really {model.STRIP_KW}")

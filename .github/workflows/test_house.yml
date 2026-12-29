@@ -83,8 +83,9 @@ jobs:
             ${{ runner.temp }}/house/*.log
             ${{ runner.temp }}/house/console*.txt
 
-  # The alarm's own test: 0.15.1 went out with three features that never worked
-  # and a wrong "Next change" and "Target setpoint". The test house has to notice all five.
+  # The alarm's own test: 0.15.1 went out with three features that never worked,
+  # a wrong "Next change" and "Target setpoint", and no plan for the hour in progress
+  # with some weather services. The test house has to notice all six.
   test-house-alarm:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -108,7 +109,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python3" tests_ha/run_house.py
           --integration known-bad/custom_components/heatpump_optimizer
           --keep "$RUNNER_TEMP/house"
-          --expect-failures "backup heat expected,cooler outside,compare_rate_plan,next change,target setpoint"
+          --expect-failures "backup heat expected,cooler outside,compare_rate_plan,next change,target setpoint,the plan covers this hour"
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4

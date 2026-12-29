@@ -1,4 +1,7 @@
-"""Two weather services that agree on most things."""
+"""Two weather services that agree on most things.
+
+The first lists hours from the next one on, as Met.no does, and the second from the hour in progress.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +16,12 @@ from .model import TZ, humidity_at
 
 async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
     house = hass.data[DOMAIN]
-    async_add_entities([PretendWeather(house, "Pretend Weather", 0.0), PretendWeather(house, "Pretend Backup", 1.5)])
+    async_add_entities(
+        [
+            PretendWeather(house, "Pretend Weather", 0.0, first_hour=1),
+            PretendWeather(house, "Pretend Backup", 1.5, first_hour=0),
+        ]
+    )
 
 
 class PretendWeather(WeatherEntity):
@@ -23,9 +31,10 @@ class PretendWeather(WeatherEntity):
     _attr_condition = "partlycloudy"
     _attr_native_wind_speed = 6.0
 
-    def __init__(self, house, name: str, bias: float) -> None:
+    def __init__(self, house, name: str, bias: float, first_hour: int) -> None:
         self._house = house
         self._bias = bias
+        self._first_hour = first_hour
         self._attr_name = name
         self._attr_unique_id = name.lower().replace(" ", "_")
 
@@ -42,7 +51,8 @@ class PretendWeather(WeatherEntity):
 
     async def async_forecast_hourly(self) -> list[Forecast]:
         top = datetime.now(TZ).replace(minute=0, second=0, microsecond=0)
-        hours = [datetime.fromtimestamp((top + timedelta(hours=h)).timestamp(), TZ) for h in range(48)]
+        first = self._first_hour
+        hours = [datetime.fromtimestamp((top + timedelta(hours=h)).timestamp(), TZ) for h in range(first, first + 48)]
         return [
             Forecast(
                 datetime=when.isoformat(),

@@ -34,7 +34,7 @@ from ..const import (
     DEFAULT_HUMIDITY_SQUELCH_ON,
     DEFAULT_SENSOR_STALE_MINUTES,
 )
-from ..engine.data_types import ForecastPoint
+from ..engine.data_types import ForecastPoint, cover_current_hour, hour_in_progress
 
 if TYPE_CHECKING:
     from .area_occupancy import AreaOccupancyManager
@@ -988,43 +988,35 @@ class SensorHub:
     ) -> list[ForecastPoint]:
         """Replace current hour's forecast with ground-truth sensor readings.
 
-        Only modifies the closest forecast point to now. Returns the same list
-        (mutated). No-op if no standalone sensors are configured.
+        Adds that hour when the service left it out. Later hours are never
+        touched: a reading taken now says nothing about them.
         """
-        if not forecast:
-            return forecast
-
         now = self._now()
-        closest_idx = min(
-            range(len(forecast)),
-            key=lambda i: abs((forecast[i].time - now).total_seconds()),
-        )
-        closest = forecast[closest_idx]
-
-        # Only correct if within 1 hour of now
-        if abs((closest.time - now).total_seconds()) > 3600:
+        forecast = cover_current_hour(forecast, now)
+        current = hour_in_progress(forecast, now)
+        if current is None:
             return forecast
 
         # Outdoor temperature
         temp_reading = self._read_multi_temp(self._outdoor_temp_entities, "Outdoor temp")
         if temp_reading and not temp_reading.stale:
-            closest.outdoor_temp = temp_reading.value
+            current.outdoor_temp = temp_reading.value
 
         # Outdoor humidity
         humidity_reading = self._read_multi_humidity(self._outdoor_humidity_entities, "Outdoor humidity")
         if humidity_reading and not humidity_reading.stale:
-            closest.humidity = humidity_reading.value
+            current.humidity = humidity_reading.value
 
         # Wind speed
         if self._wind_speed_entity:
             wind = self.read_wind_speed()
             if wind and not wind.stale and wind.source.startswith("entity:"):
-                closest.wind_speed_mph = wind.value
+                current.wind_speed_mph = wind.value
 
         # Solar irradiance
         irradiance = self.read_solar_irradiance()
         if irradiance and not irradiance.stale:
-            closest.solar_irradiance_w_m2 = irradiance.value
+            current.solar_irradiance_w_m2 = irradiance.value
 
         return forecast
 

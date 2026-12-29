@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from enum import Enum
 
 
@@ -88,6 +88,32 @@ class ForecastPoint:
             return min(temp, wc)  # wind chill only makes it feel colder
 
         return temp
+
+
+HOUR = timedelta(hours=1)
+
+
+def hour_in_progress(forecast: list[ForecastPoint], now: datetime) -> ForecastPoint | None:
+    """The point for the hour ``now`` falls in.
+
+    Not the nearest one: from half past, that is the next hour's.
+    """
+    return next((pt for pt in forecast if pt.time <= now < pt.time + HOUR), None)
+
+
+def cover_current_hour(forecast: list[ForecastPoint], now: datetime) -> list[ForecastPoint]:
+    """An hourly forecast with the hour in progress in it.
+
+    Some services (Met.no) list hours from the next one on. A plan made from
+    that has no entry for now, so nothing is predicted or written until the
+    hour turns. The next hour's weather stands in for the missing one.
+    """
+    if len(forecast) < 2 or forecast[1].time - forecast[0].time > HOUR:
+        return forecast
+    first = forecast[0]
+    if not now < first.time <= now + HOUR:
+        return forecast
+    return [replace(first, time=first.time - HOUR), *forecast]
 
 
 @dataclass
