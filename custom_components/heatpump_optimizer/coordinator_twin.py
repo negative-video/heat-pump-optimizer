@@ -422,18 +422,30 @@ class TwinMixin:
     async def async_backfill_twin(self) -> None:
         """Replay recorder history into the ledger when it has under 2 days of its own."""
         async with self._twin_job():
-            await self._async_backfill_twin()
+            replayed = await self._async_backfill_twin()
+        if replayed:
+            # The replayed days hold the thermostat's schedule, which the forecast
+            # follows; the plan made before them had none.
+            await self._rebuild_forecast("the history replay")
 
-    async def _async_backfill_twin(self) -> None:
+    async def _rebuild_forecast(self, after: str) -> None:
+        """Plan again on what was just learned; the next plan can be hours away."""
+        try:
+            await self.async_force_reoptimize()
+        except Exception:  # noqa: BLE001 - what was learned is kept either way
+            _LOGGER.warning("Forecast rebuild after %s failed", after, exc_info=True)
+
+    async def _async_backfill_twin(self) -> int:
+        """Returns how many recorder days were replayed."""
         # Imported days do not count: they come without the inputs the
         # thermostat's schedule and the strip check are read from.
         own = sum(r.get("source") != "import" for r in self.twin_ledger.records.values())
         if own >= TWIN_BACKFILL_IF_FEWER_DAYS:
             await self._async_backfill_twin_watts()
-            return
+            return 0
         series = await self._async_recorder_series(days=TWIN_BACKFILL_DAYS)
         if series is None:
-            return
+            return 0
         self._twin_set_location()
         snapshot = self.twin_ledger.to_dict()
         live_ledger = self.twin_ledger
@@ -460,6 +472,7 @@ class TwinMixin:
         # The same days give the power fit a head start.
         if hasattr(self, "_seed_power_hours_from_twin"):
             self._seed_power_hours_from_twin()
+        return replayed
 
     async def async_resimulate_twin_reference(self) -> None:
         """Section 4.4: rerun stored days' reference arm after the reference changes.
@@ -618,8 +631,5 @@ class TwinMixin:
         self._twin_summary_cache = None
         # What the import taught about the thermostat (how early it starts, where it
         # cuts in) changes the forecast, which otherwise waits hours for the next plan.
-        try:
-            await self.async_force_reoptimize()
-        except Exception:  # noqa: BLE001 - the import itself has succeeded
-            _LOGGER.warning("Forecast rebuild after import failed", exc_info=True)
+        await self._rebuild_forecast("the import")
         return counts

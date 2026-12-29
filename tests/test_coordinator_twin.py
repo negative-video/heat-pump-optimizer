@@ -274,6 +274,12 @@ class TestReplayAndImportTogether:
         monkeypatch.setattr(coordinator_twin, "replay_twin_history", lambda ledger, series: [(d, None) for d in days])
         stub.hass.async_add_executor_job = _exec
         stub._async_recorder_series = _series
+        self.planned_with = []
+
+        async def _replan():
+            self.planned_with.append(len(stub.twin_ledger.inputs))
+
+        stub.async_force_reoptimize = _replan
         path = str(TestImportAndMerge()._export(tmp_path, rooms=True))
         start = {"replay": stub.async_backfill_twin, "import": lambda: stub.async_import_thermostat_history(path)}
 
@@ -291,6 +297,12 @@ class TestReplayAndImportTogether:
         assert set(self.RECORDER) <= set(ledger.inputs)
         # And the house is fitted on both.
         assert {"2025-01-05", *self.RECORDER} <= set(ledger.fit.dates)
+
+    @pytest.mark.parametrize("jobs", [("replay",), ("replay", "import"), ("import", "replay")])
+    def test_the_last_plan_knows_the_thermostats_schedule(self, monkeypatch, tmp_path, jobs):
+        """Without a new plan, Next change read "No upcoming actions" until the next one was due."""
+        self._run(monkeypatch, tmp_path, *jobs)
+        assert self.planned_with[-1] >= len(self.RECORDER)
 
     def test_a_house_with_days_of_its_own_is_not_replayed_again(self, monkeypatch):
         stub = _Stub(10.0)
