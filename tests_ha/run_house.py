@@ -60,6 +60,9 @@ NO_VALUE_EXPECTED = {
 # Lines the integration may log here at warning level or above, each with the reason.
 EXPECTED_LOG = ((r"Demand response ignored", "the action is called once with control off, on purpose"),)
 
+# Fine in the first minute, while Home Assistant is still loading the weather; a fault after that.
+EXPECTED_AT_START = (r"^No forecast", r"^Profiler skipped .* outdoor=None")
+
 
 class Stop(Exception):
     """Nothing after this point could be checked."""
@@ -329,7 +332,7 @@ SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
                     "hvac_seer": 15,
                     "co2_entity": "sensor.grid_carbon_intensity",
                     "electricity_rate_entity": "sensor.electricity_price",
-                    "electricity_flat_rate": 0.17,
+                    "electricity_flat_rate": 0.1745,
                 },
             )
         ],
@@ -394,6 +397,7 @@ async def save_settings(hass: Hass, report: Report, entry_id: str) -> None:
 
 async def _save_settings_page(hass: Hass, entry_id: str, path: str, pages: list[tuple[str, dict]]) -> str | None:
     root = "/api/config/config_entries/options/flow"
+    refused = None
     status, form = await hass.rest("POST", root, {"handler": entry_id})
     if status != 200:
         return f"Configure did not open: {status} {form}"
@@ -405,10 +409,17 @@ async def _save_settings_page(hass: Hass, entry_id: str, path: str, pages: list[
         if form.get("step_id") != step:
             return f"expected page {step}, got {form.get('step_id') or form.get('type')}"
         answers = form_answers(form, chosen)
-        status, form = await hass.rest("POST", f"{root}/{form['flow_id']}", answers)
+        url = f"{root}/{form['flow_id']}"
+        status, form = await hass.rest("POST", url, answers)
+        if status == 400 and form.get("errors"):
+            # A fault, but an owner would blank those fields and go on, and the
+            # rest of the house needs what is on this page.
+            refused = f"{step} was refused: {str(form['errors'])[:300]}"
+            answers = {k: v for k, v in answers.items() if k not in form["errors"]}
+            status, form = await hass.rest("POST", url, answers)
         if status != 200 or form.get("errors"):
-            return f"{step} was refused: {status} {form.get('errors') or form}"
-    return None if form.get("type") == "create_entry" else f"not saved: {form.get('step_id')}"
+            return f"{step} was refused: {status} {str(form.get('errors') or form)[:300]}"
+    return refused if form.get("type") == "create_entry" else f"not saved: {form.get('step_id')}"
 
 
 async def wait_for_devices(hass: Hass) -> None:
@@ -659,15 +670,23 @@ def readable(path: Path) -> bool:
 def log_faults(path: Path) -> list[str]:
     """Faults in one log: the integration's warnings, and any traceback that names it."""
     records: list[tuple[str, str, str]] = []
+    early = 0
+    first = None
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         match = RECORD.match(line)
         if match:
+            when = datetime.fromisoformat(match["when"])
+            first = first or when
+            if when - first < timedelta(minutes=1):
+                early = len(records) + 1
             records.append((match["level"], match["logger"], line[match.end() :]))
         elif records:
             level, logger, text = records[-1]
             records[-1] = (level, logger, f"{text}\n{line}")
     faults = []
-    for level, logger, text in records:
+    for index, (level, logger, text) in enumerate(records):
+        if index < early and any(re.search(pattern, text) for pattern in EXPECTED_AT_START):
+            continue
         ours = logger.startswith(f"custom_components.{DOMAIN}")
         if not ours and DOMAIN not in text:
             continue
