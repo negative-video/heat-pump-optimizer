@@ -65,8 +65,15 @@ EXPECTED_LOG = (
     (r"^Resetting learned model", "reset_model is called, on purpose"),
 )
 
-# Fine in the first minute, while Home Assistant is still loading the weather; a fault after that.
-EXPECTED_AT_START = (r"^No forecast", r"^Profiler skipped .* outdoor=None")
+# Fine in the first minute, while Home Assistant is still loading the other devices; a fault after that.
+EXPECTED_AT_START = (
+    r"^No forecast",
+    r"^Profiler skipped .* outdoor=None",
+    r"^Calendar \S+ unavailable",
+    r"^Failed to fetch events from calendar",
+)
+# Fine in the first run only: the house has no past yet.
+EXPECTED_WITHOUT_HISTORY = (r"^History bootstrap",)
 
 
 class Stop(Exception):
@@ -683,7 +690,7 @@ def readable(path: Path) -> bool:
     return any(RECORD.match(line) for line in path.read_text(encoding="utf-8", errors="replace").splitlines())
 
 
-def log_faults(path: Path) -> list[str]:
+def log_faults(path: Path, also_expected: tuple[str, ...] = ()) -> list[str]:
     """Faults in one log: the integration's warnings, and any traceback that names it."""
     records: list[tuple[str, str, str]] = []
     early = 0
@@ -710,7 +717,7 @@ def log_faults(path: Path) -> list[str]:
             continue
         if "Traceback (most recent call last)" not in text and level not in ("WARNING", "ERROR", "CRITICAL"):
             continue
-        if any(re.search(pattern, text) for pattern, _ in EXPECTED_LOG):
+        if any(re.search(pattern, text) for pattern in (*(p for p, _ in EXPECTED_LOG), *also_expected)):
             continue
         lines = text.splitlines()
         faults.append(f"{level} {lines[0]}" + (f" ... {lines[-1].strip()}" if len(lines) > 1 else ""))
@@ -764,6 +771,8 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         await wait_for_devices(hass)
         await import_meter(hass, rows)
         await wait_for_replay(hass, report)
+        # The first run gave up on learning the house from an empty history.
+        await hass.action(DOMAIN, "rebootstrap")
         answer = await hass.action(DOMAIN, "import_thermostat_history", {"path": str(export)}, response=True)
         report.note(f"thermostat history: {answer}")
         report.check("import_thermostat_history", any((answer or {}).values()), answer)
@@ -800,7 +809,7 @@ async def run(integration: Path, config: Path, report: Report) -> None:
             if stopped:
                 for line in complaints(log)[:12]:
                     report.note(line)
-            for fault in log_faults(log):
+            for fault in log_faults(log, EXPECTED_WITHOUT_HISTORY if log == hass.logs[0] else ()):
                 faults[fault] = faults.get(fault, 0) + 1
         for fault, count in faults.items():
             print(f"        log x{count}: {fault}", flush=True)
