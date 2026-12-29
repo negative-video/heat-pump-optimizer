@@ -32,6 +32,7 @@ REQUIRED = (
     "test-house (Asia/Tokyo)",
     "test-house (Europe/Berlin)",
     "test-house-alarm",
+    "test-house-upgrade",
     "validate-custom",
     "validate-hacs",
     "validate-hassfest",

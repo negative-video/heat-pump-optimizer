@@ -128,6 +128,14 @@ class TestADayWithItsOwnTimes:
         history = [_day(d.date, WEEKDAY) if d.date == "2026-12-18" else d for d in self._weeks()]
         assert self._friday_evening(history) == [("22:00", 59.0)]
 
+    def test_two_fridays_away_are_not_a_habit(self):
+        """Two alike by chance do not make a new step: only a usual one may move."""
+        away = [*FRIDAY[:2], [600, "heat", 58.0, None], [1020, "heat", 64.0, None], FRIDAY[2]]
+        history = [_day(d.date, away) if d.date in ("2026-12-18", "2026-12-25") else d for d in self._weeks()]
+        friday = typical_schedule(history, "2027-01-01", UTC)["own"][4]
+        assert {slot[1] for slot in friday} == {59.0, 64.0}
+        assert friday[86] == ["heat", 59.0, None]  # 21:30, still early
+
     def test_a_changed_setting_is_followed_after_two_weeks(self):
         history = [_day(d.date, WEEKDAY) if d.date in ("2026-12-04", "2026-12-11") else d for d in self._weeks()]
         assert self._friday_evening(history) == [("21:30", 59.0)]

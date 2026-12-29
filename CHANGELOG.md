@@ -8,7 +8,7 @@
 - **Energy, price and carbon settings.** Without a power sensor chosen, the page filled in the integration's own power sensor and then refused to save it. Its own sensors are never suggested now, on any page.
 - **Humidity and thermostat profile settings.** Both pages refused to save unless a sensor or profile entity was chosen. They can be left blank now, and a chosen profile entity can be cleared.
 - **Target setpoint with control off.** It showed the plan's setpoint. It now shows the one the thermostat holds, and the phase on **Status** no longer names the plan's steps.
-- **A day with its own schedule.** A thermostat that sets back earlier on Fridays was expected to do so at the usual weekday time. When the last two of a weekday agree, the forecast and **Next change** follow that day's own times.
+- **A day with its own schedule.** A thermostat that sets back earlier on Fridays was expected to do so at the usual weekday time. When the last two of a weekday took a step up to an hour earlier or later than usual, the forecast and **Next change** expect it at that time.
 - **Aux heat threshold.** It shows the thermostat's own setting where you entered one, as the dashboard does, not the learned figure.
 - **Thermostat history imported right after setup.** The days in Home Assistant's own history were skipped, and what the import had taught about the house could be lost. Both are kept now, in either order.
 - **Leftover entities.** Turning off room-aware sensing or the calendar removes the entities they made.

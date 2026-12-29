@@ -413,9 +413,10 @@ class TwinMixin:
     # -- recorder backfill -------------------------------------------------
 
     def _twin_job(self) -> asyncio.Lock:
-        """Held by the replay and the import, which each work on a copy of the ledger.
+        """Held by every job that changes the ledger after waiting on work done off the event loop.
 
-        Run together, the last to finish put back a ledger without the other's days.
+        Each works on a copy and puts its results back. Run together, the last
+        to finish undid the other: an import lost the replayed days.
         """
         return self.__dict__.setdefault("_twin_job_lock", asyncio.Lock())
 
@@ -483,6 +484,10 @@ class TwinMixin:
         been pruned (and imported days, which never keep inputs) are flagged
         stale_reference so the savings window skips them.
         """
+        async with self._twin_job():
+            await self._async_resimulate_twin_reference()
+
+    async def _async_resimulate_twin_reference(self) -> None:
         ledger = self.twin_ledger
         ledger.thermostat = self._twin_thermostat()
         ref = [*self._twin_reference()]
@@ -613,7 +618,7 @@ class TwinMixin:
         # The imported days may have readied the fit for stored days that
         # were closed without a twin run.
         try:
-            await self.async_resimulate_twin_reference()
+            await self._async_resimulate_twin_reference()
         except Exception:  # noqa: BLE001 - the import itself has succeeded
             _LOGGER.warning("Twin catch-up after import failed", exc_info=True)
         try:

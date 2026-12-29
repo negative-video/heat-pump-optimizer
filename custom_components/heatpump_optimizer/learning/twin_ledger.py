@@ -18,6 +18,7 @@ band exists for that reason.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -160,6 +161,8 @@ def _arm_label(key: str, cooling: bool, ref_heat: float, ref_cool: float, short:
 
 
 SCHEMA_VERSION = 2
+
+_LOGGER = logging.getLogger(__name__)
 # Bumped when the simulated thermostat's strip or early start logic changes, so stored days run again.
 RULE_VERSION = 4
 
@@ -2430,6 +2433,11 @@ class TwinLedger:
             # mixed it with imported Ecobee readings that cannot be separated
             # again. Start over on H + b; the recorder backfill refills the
             # last ten days and an export can be imported again.
+            _LOGGER.warning(
+                "Twin history dropped: it is in format %s and this version reads %d",
+                data.get("version"),
+                SCHEMA_VERSION,
+            )
             data = {}
         fit = TwinFit.from_dict(data.get("fit") or {}, lat=lat, lon=lon)
         out = cls(tz, fit.lat, fit.lon)

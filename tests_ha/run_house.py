@@ -12,6 +12,10 @@ thermostat history, lets it run, calls its actions, restarts, and turns control
 on. It fails on a feature that never gets a real value and on any fault the
 integration logs, debug level included.
 
+``--upgrade-from FOLDER`` starts with another version of the integration there,
+gives it a past and lets it learn, then puts this version in its place, as HACS
+does, and checks that nothing learned is lost.
+
 ``--expect-failures a,b`` turns it round, for proving the alarm works: the run
 passes only if at least those checks fail.
 """
@@ -670,9 +674,11 @@ async def check_actions(hass: Hass, report: Report) -> None:
     report.check("every action was called", not missed, f"add these to check_actions: {missed}")
 
 
-async def check_restart(hass: Hass, report: Report, entry_id: str) -> None:
+async def check_restart(hass: Hass, report: Report, entry_id: str, while_stopped=None) -> None:
     before = await hass.ws(f"{DOMAIN}/dashboard")
     await hass.stop()
+    if while_stopped is not None:
+        while_stopped()
     await hass.start()
     state = await entry_state(hass, entry_id)
     if not report.check("restart", state == "loaded", state):
@@ -683,6 +689,8 @@ async def check_restart(hass: Hass, report: Report, entry_id: str) -> None:
         "restart keeps the power fit": lambda p: bool((p.get("power") or {}).get("fit")),
         "restart keeps the metered hours": lambda p: (p.get("power") or {}).get("hours_recorded", 0) // 24,
         "restart keeps the energy days": lambda p: len((p.get("energy") or {}).get("days") or []),
+        "restart keeps the twin's days": lambda p: len((p.get("twin") or {}).get("daily") or []),
+        "restart keeps what the twin learned": lambda p: round(sum((p.get("twin") or {})["model"]["days"])),
     }.items():
         report.check(name, read(after) >= read(before), f"{read(before)} before, {read(after)} after")
     await check_features(hass, report)
@@ -784,9 +792,24 @@ def cycles_in(path: Path) -> tuple[int, int]:
 # ── The run ─────────────────────────────────────────────────────────
 
 
-async def run(integration: Path, config: Path, report: Report) -> None:
+def install(integration: Path, config: Path) -> None:
+    """Put a version of the integration in place of whatever is there."""
+    place = config / "custom_components" / DOMAIN
+    shutil.rmtree(place, ignore_errors=True)
+    shutil.copytree(integration, place, ignore=shutil.ignore_patterns("__pycache__"))
+
+
+async def check_version(hass: Hass, integration: Path) -> str:
+    wanted = json.loads((integration / "manifest.json").read_text())["version"]
+    loaded = await hass.ws("manifest/get", integration=DOMAIN)
+    if loaded.get("version") != wanted:
+        raise Stop(f"Home Assistant loaded version {loaded.get('version')}, this is a test of {wanted}")
+    return wanted
+
+
+async def run(integration: Path, config: Path, report: Report, older: Path | None = None) -> None:
     shutil.copytree(HERE / "config", config, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copytree(integration, config / "custom_components" / DOMAIN, ignore=shutil.ignore_patterns("__pycache__"))
+    install(older or integration, config)
     (config / "www").mkdir()
     settings = config / "configuration.yaml"
     text = settings.read_text()
@@ -802,15 +825,14 @@ async def run(integration: Path, config: Path, report: Report) -> None:
 
     hass = Hass(config)
     stopped = True
+    judged = 0  # logs before this one are the older version's
+    whole, report = report, Report() if older else report
     try:
         print("Adding the integration", flush=True)
         await hass.start()
         await wait_for_devices(hass)
-        wanted = json.loads((integration / "manifest.json").read_text())["version"]
-        loaded = await hass.ws("manifest/get", integration=DOMAIN)
-        if loaded.get("version") != wanted:
-            raise Stop(f"Home Assistant loaded version {loaded.get('version')}, this is a test of {wanted}")
-        report.note(f"testing version {wanted}, {now:%A %-I:%M %p} at the house")
+        version = await check_version(hass, older or integration)
+        report.note(f"testing version {version}, {now:%A %-I:%M %p} at the house")
         entry_id = await add_integration(hass, report)
         await save_settings(hass, report, entry_id)
         await check_feature_off(hass, report, entry_id)
@@ -827,6 +849,8 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         await hass.start()
         await wait_for_devices(hass)
         await import_meter(hass, rows)
+        if older:
+            await wait_for_replay(hass, report)
         # At once, as an eager owner would: the replay of the recorder may still be running.
         answer = await hass.action(DOMAIN, "import_thermostat_history", {"path": str(export)}, response=True)
         report.note(f"thermostat history: {answer}")
@@ -837,6 +861,18 @@ async def run(integration: Path, config: Path, report: Report) -> None:
 
         print("Running", flush=True)
         await hass.cycle(4)
+        if older:
+            print("Updating the integration", flush=True)
+            whole.notes, report = report.notes, whole
+            judged = len(hass.logs)
+            await check_restart(hass, report, entry_id, lambda: install(integration, config))
+            report.note(
+                f"updated to {await check_version(hass, integration)} (a version not yet released keeps its number)"
+            )
+            loaded = (config / "custom_components" / DOMAIN / "manifest.json").read_text()
+            report.check("the update is in place", loaded == (integration / "manifest.json").read_text())
+            stopped = False
+            return
         await check_features(hass, report)
         print("Calling the actions", flush=True)
         await check_actions(hass, report)
@@ -856,8 +892,9 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         stopped = False
     finally:
         await hass.stop()
+        report = whole
         faults: dict[str, int] = {}
-        for log in hass.logs:
+        for log in hass.logs[judged:]:
             if not log.exists():
                 continue
             good, bad = cycles_in(log)
@@ -887,6 +924,7 @@ def main() -> int:
     parser.add_argument(
         "--integration", type=Path, required=True, help="the custom_components/heatpump_optimizer folder"
     )
+    parser.add_argument("--upgrade-from", type=Path, help="start with the version in this folder, then update")
     parser.add_argument("--keep", type=Path, help="keep Home Assistant's folder (logs included) here")
     parser.add_argument("--expect-failures", default="", help="comma-separated checks that must fail")
     args = parser.parse_args()
@@ -894,8 +932,9 @@ def main() -> int:
     config = args.keep or Path(tempfile.mkdtemp(prefix="test-house-"))
     config.mkdir(parents=True, exist_ok=True)
     report = Report()
+    older = args.upgrade_from.resolve() if args.upgrade_from else None
     try:
-        asyncio.run(run(args.integration.resolve(), config.resolve(), report))
+        asyncio.run(run(args.integration.resolve(), config.resolve(), report, older))
     except Exception as err:  # noqa: BLE001 - whatever stopped the run is the result
         import traceback
 

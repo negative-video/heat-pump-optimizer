@@ -40,6 +40,8 @@ MIN_DAYS = 2
 # Weekdays (or weekend days) needed before they get a schedule of their own;
 # with fewer, every recent day is pooled.
 MIN_DAYS_PER_KIND = 2
+# How far a day of the week may move a usual step: an hour, in quarter-hour slots.
+OWN_SHIFT_SLOTS = 4
 # A typical setpoint moving by less than this is the same scheduled period.
 SAME_PERIOD_F = 0.5
 
@@ -79,16 +81,22 @@ def _group_slots(typical: dict, weekday_number: int) -> list[list]:
 
 
 def _own_slots(days: list[DayInputs], usual: list[list], tz: tzinfo) -> list[list]:
-    """``usual``, changed where the last two of this day of the week (newest first) agree.
+    """``usual`` with its steps moved to where the last two of this day of the week (newest first) had them.
 
-    Two that agree are a habit; one is a hand on the dial. A typical day made
-    from this weekday alone did worse than the group on 20 months of a real
-    thermostat, because it takes a month to follow a changed setting.
+    Only a usual step at another time, up to ``OWN_SHIFT_SLOTS`` away. Checked
+    on 20 months of a real thermostat (tools/backtest.py): a typical day made
+    from this weekday alone did worse than the group, being slow to follow a
+    changed setting, and trusting any two alike took a coincidence for a
+    habit.
     """
     if len(days) < 2:
         return usual
     last, before = (typical_slots([d], tz) for d in days[:2])
-    return [a if a == b else c for a, b, c in zip(last, before, usual, strict=True)]
+    out = []
+    for i, slot in enumerate(usual):
+        nearby = usual[max(0, i - OWN_SHIFT_SLOTS) : i + OWN_SHIFT_SLOTS + 1]
+        out.append(last[i] if last[i] == before[i] and last[i] in nearby else slot)
+    return out
 
 
 def _relevant(mode: str, heat_sp: float | None, cool_sp: float | None) -> tuple[float | None, float | None]:

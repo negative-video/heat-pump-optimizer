@@ -22,12 +22,14 @@ Run `python3 -m pytest tests/ -x -q --tb=short`. If any test fails, STOP and
 report the failure with details. Do not proceed.
 
 ## Step 2b: Real-History and Live-Forecast Checks
-These are local tools (gitignored, they need `tools/.env`). Where they exist,
-run both and STOP on a failure:
+These need private files that only the owner's computer has. Where they can run,
+run all three and STOP on a failure:
 - `python3 tools/replay_check.py` pulls the last ten days of the house's
   recorder history and runs the integration's real history replay on it. It
   fails when the model that comes out is not physical. v0.6.0 passed every
   test and failed this.
+- `python3 tools/backtest.py` fails when this version predicts the owner's
+  thermostat history worse than the released one.
 - `python3 tools/forecast_sanity.py` checks the model the live install has
   now, and its published forecast.
 

@@ -22,7 +22,24 @@ VERSION, add a migration block.
 ## Testing
 - Run `python3 -m pytest tests/ -x -q` before committing
 - Run `python3 tools/validate.py` for structural checks (versions, translations, imports)
-- About 1,600 tests run in ~20 seconds — always run the full suite, never skip failures
+- About 2,200 tests run in ~2 minutes — always run the full suite, never skip failures
+
+## Lessons, and what holds them
+A mistake found once gets a check that fails on the old code, in the same change as its
+fix: a test, a guard in `tests/test_guards.py`, or a check in `tests_ha/`. Run it on the
+old code and see it fail. A note is only for what a check cannot hold.
+
+- **Better is measured, not argued.** A change to what is learned or predicted has to
+  beat the released version on real history: `python3 tools/backtest.py`. Look at the
+  days it got worse, not only the average. The tag hook runs it.
+- **Every home updates from an older version.** `test-house-upgrade` updates a lived-in
+  house and compares what was learned before and after.
+- **With control off, the plan is not what happens.** Anything published about now or
+  next asks who is in charge first (`_target_setpoint`, `_describe_next_action`,
+  `_published_phase`).
+- **A job that changes the twin ledger holds `_twin_job()`** for the whole of it.
+- **Nothing fails or drops stored data quietly.** Use `note_fault` from `faults.py`.
+- **Fixed means seen working.** Say what ran where. Passing tests is not the live house.
 
 ## Import Rules
 - `coordinator.py` imports all 44+ modules — it is the import bottleneck
@@ -32,7 +49,7 @@ VERSION, add a migration block.
 ## Release Process
 Use the `/release` command. Never manually push tags without running full validation.
 The automated hooks run `tools/validate.py` before every commit. Before every tag they
-also run the release lock, pytest and the history replay. Do not bypass them.
+also run the release lock, pytest, the history replay and the backtest. Do not bypass them.
 
 HACS offers `main` to homes as soon as it moves, so changes go to a branch first.
 `tools/release_lock.py` refuses a commit until every GitHub check has passed on it, and
@@ -46,10 +63,12 @@ feature never gets a real value. The repository is public: no real history, addr
 names or passwords in it.
 
 Tests use synthetic history. Before a release that touches learning, sensors or
-forecasting, also run the two local checks (gitignored, they need `tools/.env`):
+forecasting, also run the local checks. The first two are gitignored and need `tools/.env`:
 - `python3 tools/replay_check.py` — replays the house's real recorder history through
   this checkout and fails on an unphysical model. The tag hook runs it when it exists.
 - `python3 tools/forecast_sanity.py` — checks the live model and its published forecast.
+- `python3 tools/backtest.py` — fails when this checkout predicts the thermostat history in
+  `docs/internal/` (private, local only) worse than the released version. The tag hook runs it.
 
 ## Architecture
 - 44+ Python modules across 5 packages: `adapters/`, `controllers/`, `engine/`, `learning/`, root

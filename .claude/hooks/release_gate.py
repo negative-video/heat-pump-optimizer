@@ -2,7 +2,7 @@
 
 Called by pre-commit-gate.sh with the tool call as JSON on stdin. A commit runs
 tools/validate.py. Making a tag runs the release lock, validate.py, the test
-suite and the history replay. Everything happens in the checkout the command
+suite, the history replay and the comparison with the released version. Everything happens in the checkout the command
 works in, which can be another worktree, and a tag is refused where the checks
 could not vouch for it.
 
@@ -169,9 +169,18 @@ class Gate:
         main = Path(_output(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
         replay = main / "tools" / "replay_check.py"
         if replay.exists() and (main / "tools" / ".env").exists():
-            return self.run("replay of real history", main, str(replay), "--repo", str(root))
-        print("Release gate: no history replay on this computer, skipped.", file=sys.stderr)
-        return True
+            if not self.run("replay of real history", main, str(replay), "--repo", str(root)):
+                return False
+        else:
+            print("Release gate: no history replay on this computer, skipped.", file=sys.stderr)
+        # Physical is not the same as better: it also has to predict no worse.
+        if not any((main / "docs" / "internal").glob("Beestat*.csv")):
+            print("Release gate: no thermostat history on this computer, no comparison.", file=sys.stderr)
+            return True
+        history = str(main / "docs" / "internal")
+        return self.run(
+            "comparison with the released version", root, "tools/backtest.py", "--repo", str(root), "--history", history
+        )
 
     @staticmethod
     def refuse(why: str) -> bool:

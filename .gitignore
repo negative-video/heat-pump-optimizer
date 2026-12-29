@@ -13,6 +13,7 @@ build/
 tools/*
 !tools/validate.py
 !tools/release_lock.py
+!tools/backtest.py
 docs/internal/
 .claude/plans/
 .claude/settings.local.json
