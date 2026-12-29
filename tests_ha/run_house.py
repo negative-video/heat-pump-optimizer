@@ -33,6 +33,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -50,6 +51,7 @@ METER_ID = "sensor.pretend_home_energy"
 START_TIMEOUT_S = 420
 # Requests for a refresh closer together than ten seconds are merged by Home Assistant.
 CYCLE_GAP_S = 11
+METER_WRITTEN_S = 300
 
 ROOM_TEMPS = [f"sensor.{room}_temperature" for room in model.ROOMS]
 ROOM_HUMIDITIES = [f"sensor.{room}_humidity" for room in model.ROOMS]
@@ -505,7 +507,7 @@ async def wait_for_replay(hass: Hass, report: Report) -> None:
     report.check("replay of recorder history", found and int(found[-1]) >= 7, f"days replayed: {found}")
 
 
-async def import_meter(hass: Hass, rows: list) -> None:
+async def import_meter(hass: Hass, rows: list, report: Report) -> None:
     total = 0.0
     stats = []
     for start, kwh in model.hourly_meter(rows):
@@ -524,6 +526,22 @@ async def import_meter(hass: Hass, rows: list) -> None:
         },
         stats=stats,
     )
+    # Home Assistant answers before it has written them, and after a start it first
+    # works through the statistics it missed. A real home's meter is on record already.
+    began = time.monotonic()
+    while time.monotonic() - began < METER_WRITTEN_S:
+        read = await hass.ws(
+            "recorder/statistics_during_period",
+            start_time=stats[0]["start"],
+            statistic_ids=[METER_ID],
+            period="hour",
+            types=["change"],
+        )
+        if len(read.get(METER_ID) or []) >= len(stats) - 1:
+            report.note(f"meter history: {len(stats)} hours, written after {time.monotonic() - began:.0f} s")
+            return
+        await asyncio.sleep(1)
+    raise Stop(f"Home Assistant did not write the meter's history within {METER_WRITTEN_S} s")
 
 
 def write_thermostat_export(path: Path, rows: list) -> None:
@@ -848,7 +866,7 @@ async def run(integration: Path, config: Path, report: Report, older: Path | Non
         report.note(f"recorder history: {written} states over 9 days")
         await hass.start()
         await wait_for_devices(hass)
-        await import_meter(hass, rows)
+        await import_meter(hass, rows, report)
         if older:
             await wait_for_replay(hass, report)
         # At once, as an eager owner would: the replay of the recorder may still be running.
