@@ -52,13 +52,18 @@ ROOM_HUMIDITIES = [f"sensor.{room}_humidity" for room in model.ROOMS]
 
 # Entities that may have no value in this house, each with the reason.
 NO_VALUE_EXPECTED = {
+    "aux_heat_threshold": "learned from three spells of backup heat seen while running",
     "meter_check_30d": "needs weeks of days with control on and off",
     "twin_plan_effect_30d": "needs days with control on",
     "optimizer_savings_total": "needs days with control on",
 }
 
 # Lines the integration may log here at warning level or above, each with the reason.
-EXPECTED_LOG = ((r"Demand response ignored", "the action is called once with control off, on purpose"),)
+EXPECTED_LOG = (
+    (r"(Demand response|Pause|Resume) ignored", "called with control off, on purpose"),
+    (r"^Checkpoint \d{4}-\d\d-\d\d (\(|removed)", "a checkpoint is added and taken back, on purpose"),
+    (r"^Resetting learned model", "reset_model is called, on purpose"),
+)
 
 # Fine in the first minute, while Home Assistant is still loading the weather; a fault after that.
 EXPECTED_AT_START = (r"^No forecast", r"^Profiler skipped .* outdoor=None")
@@ -449,6 +454,17 @@ async def wait_for_devices(hass: Hass) -> None:
     )
 
 
+async def wait_for_replay(hass: Hass, report: Report) -> None:
+    """The integration reads Home Assistant's history in the background after it is added."""
+    for _ in range(90):
+        text = hass.logs[-1].read_text(encoding="utf-8", errors="replace")
+        found = re.findall(r"Twin ledger backfilled with (\d+) recorder days", text)
+        if found:
+            break
+        await asyncio.sleep(2)
+    report.check("replay of recorder history", found and int(found[-1]) >= 7, f"days replayed: {found}")
+
+
 async def import_meter(hass: Hass, rows: list) -> None:
     total = 0.0
     stats = []
@@ -658,7 +674,7 @@ def complaints(path: Path) -> list[str]:
 
 
 RECORD = re.compile(
-    r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+(?:[+-]\d\d:?\d\d)? (?P<level>[A-Z]+) \([^)]*\) \[(?P<logger>[^\]]+)\] "
+    r"^(?P<when>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d+(?:[+-]\d\d:?\d\d)? (?P<level>[A-Z]+) \([^)]*\) \[(?P<logger>[^\]]+)\] "
 )
 
 
@@ -744,6 +760,7 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         report.note(f"testing version {wanted}")
         await import_meter(hass, rows)
         entry_id = await add_integration(hass, report)
+        await wait_for_replay(hass, report)
         await save_settings(hass, report, entry_id)
         answer = await hass.action(DOMAIN, "import_thermostat_history", {"path": str(export)}, response=True)
         report.note(f"thermostat history: {answer}")

@@ -92,9 +92,10 @@ def next_step(now: datetime) -> tuple[datetime, float]:
 
 
 def outdoor_at(when: datetime, anchor: datetime) -> float:
-    """Outdoor temperature: cold spells every nine days, the coldest one now."""
+    """Outdoor temperature: a cold spell of a few days every nine, one of them now."""
     days = (when.timestamp() - anchor.timestamp()) / 86400.0
-    base = 30.0 - 14.0 * math.cos(2 * math.pi * (days - HISTORY_DAYS - 0.5) / 9.0)
+    swing = 1.6 * math.cos(2 * math.pi * (days - HISTORY_DAYS + 0.3) / 9.0)
+    base = 30.0 - 14.0 * max(-1.0, min(1.0, swing))
     hour = when.hour + when.minute / 60.0
     return round(base + 6.0 * math.cos(2 * math.pi * (hour - 15.0) / 24.0), 1)
 
