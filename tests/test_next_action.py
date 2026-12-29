@@ -50,6 +50,47 @@ class TestNextEntry:
         assert coord._get_next_entry(early).target_temp == 59
 
 
+class TestThermostatInCharge:
+    """With control off the house follows the thermostat's program, not the plan."""
+
+    def _coord(self, rows, basis="thermostat"):
+        """``rows``: (minutes after NOW, heat, cool); the plan says 59 now and 63 at 4 PM."""
+        coord = _coord([59, 59, 63, 63])
+        coord._forecast_basis = basis
+        starts = [NOW + timedelta(minutes=m) for m, _, _ in rows] + [NOW + timedelta(hours=24)]
+        coord._own_schedule_entries = [
+            ScheduleEntry(starts[i], starts[i + 1], heat, "heat", target_temp_low=heat, target_temp_high=cool)
+            for i, (_, heat, cool) in enumerate(rows)
+        ]
+        return coord
+
+    def test_the_thermostats_step_not_the_plans(self):
+        entry = self._coord([(0, 65, 76), (435, 57, 76)])._get_next_entry(NOW)
+        assert entry.target_temp == 57
+
+    def test_named_by_the_quarter_hour(self):
+        """2:32 PM plus 7 h 15 min is 9:47 PM; the program steps at 9:45."""
+        entry = self._coord([(0, 65, 76), (435, 57, 76)])._get_next_entry(NOW)
+        assert entry.start_time == datetime(2026, 12, 4, 2, 45, tzinfo=UTC)
+
+    def test_a_step_just_taken_is_not_next(self):
+        """At 9:46 PM the 9:45 step is done, though its entry starts at 9:47."""
+        coord = self._coord([(0, 65, 76), (435, 57, 76), (915, 65, 76)])
+        entry = coord._get_next_entry(NOW + timedelta(minutes=434))
+        assert entry.target_temp == 65
+
+    def test_the_cooling_setpoint_moving_alone(self):
+        entry = self._coord([(0, 65, 76), (435, 65, 80)])._get_next_entry(NOW)
+        assert (entry.target_temp, entry.mode) == (80, "cool")
+
+    def test_a_program_that_never_moves(self):
+        assert self._coord([(0, 65, 76)])._get_next_entry(NOW) is None
+
+    def test_the_plan_when_the_optimizer_is_in_control(self):
+        entry = self._coord([(0, 65, 76), (435, 57, 76)], basis="plan")._get_next_entry(NOW)
+        assert entry.target_temp == 63
+
+
 class TestDescribe:
     def _describe(self, entry, now=NOW):
         with patch.object(coordinator_helpers.dt_util, "as_local", lambda d: d.astimezone(EST)), patch.object(

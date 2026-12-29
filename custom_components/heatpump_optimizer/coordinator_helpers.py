@@ -10,7 +10,8 @@ they do not own state of their own.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import homeassistant.helpers.issue_registry as ir
@@ -36,6 +37,7 @@ from .const import (
 )
 from .engine.comfort import derive_effective_comfort_band
 from .engine.data_types import ScheduleEntry
+from .engine.twin import TYPICAL_SLOT_MINUTES
 from .learning.strip_signal import strip_from_thermostat
 
 LEARNING_PERSIST_INTERVAL_HOURS = 1
@@ -297,6 +299,13 @@ class HelpersMixin:
         return None
 
     def _get_next_entry(self, now: datetime) -> ScheduleEntry | None:
+        """The next setpoint change on the schedule the house is following.
+
+        That is the thermostat's own program whenever the forecast follows it
+        (control off, paused, overridden), and the plan otherwise.
+        """
+        if getattr(self, "_forecast_basis", "plan") == "thermostat":
+            return self._next_thermostat_change(now)
         schedule = self.strategic.schedule
         if not schedule:
             return None
@@ -307,6 +316,23 @@ class HelpersMixin:
                 continue
             if previous is None or (entry.target_temp, entry.mode) != (previous.target_temp, previous.mode):
                 return entry
+            previous = entry
+        return None
+
+    def _next_thermostat_change(self, now: datetime) -> ScheduleEntry | None:
+        """The thermostat's own next step, from the setpoints the forecast follows."""
+        previous: ScheduleEntry | None = None
+        for entry in getattr(self, "_own_schedule_entries", None) or []:
+            # The program is known by the quarter hour; the entries start up to
+            # five minutes into it, wherever the forecast's steps fell.
+            at = entry.start_time.replace(second=0, microsecond=0)
+            at -= timedelta(minutes=at.minute % TYPICAL_SLOT_MINUTES)
+            if previous is not None and at > now:
+                if (entry.target_temp, entry.mode) != (previous.target_temp, previous.mode):
+                    return replace(entry, start_time=at)
+                if entry.target_temp_high != previous.target_temp_high:
+                    # Both setpoints are held and only the cooling one moves.
+                    return replace(entry, start_time=at, target_temp=entry.target_temp_high, mode="cool")
             previous = entry
         return None
 

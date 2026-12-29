@@ -19,7 +19,7 @@ On upgrade, each entity keeps its entity ID, including where the display name ch
 | **Control** | Switch | On: the integration sets the thermostat. Off: monitor only (the integration learns, forecasts and tracks energy, and does not change the thermostat). Always present. Applies at once. |
 | **Status** | Sensor | What the integration is doing: one of [five states](#status). |
 | **Target setpoint** | Sensor | The setpoint the plan holds now. |
-| **Next change** | Sensor | The next setpoint change in words, for example "Target 68°F at 6:30 AM". |
+| **Next change** | Sensor | The next setpoint change in words, for example "Target 68°F at 6:30 AM". With control off it is the thermostat's own next change; with control on, the plan's. |
 | **Indoor temperature** | Sensor | The house on the thermostat's scale (H + b), which is the temperature the forecast and the plan use. With no room sensors, the thermostat's own reading. |
 | **Feels-like temperature** | Sensor | Indoor temperature adjusted for indoor humidity (the NWS heat index). With room-aware sensing set to weight occupied rooms, the weighting applies to this entity only. Created with an indoor humidity sensor or a thermostat that reports humidity. |
 | **HVAC energy** | Sensor | All-time HVAC energy in kWh, counted whether control is on or off. Use it in the Energy dashboard. |
