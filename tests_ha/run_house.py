@@ -740,16 +740,6 @@ async def run(integration: Path, config: Path, report: Report) -> None:
     hass = Hass(config)
     stopped = True
     try:
-        print("Starting Home Assistant for the first time", flush=True)
-        await hass.start()
-        await hass.stop()
-
-        from seed_recorder import seed
-
-        recent = [r for r in rows if r.when > now - timedelta(days=9)]
-        written = seed(config / "home-assistant_v2.db", recent, model.ROOMS, model.COOL)
-        report.note(f"recorder history: {written} states over 9 days")
-
         print("Adding the integration", flush=True)
         await hass.start()
         await wait_for_devices(hass)
@@ -758,10 +748,22 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         if loaded.get("version") != wanted:
             raise Stop(f"Home Assistant loaded version {loaded.get('version')}, this is a test of {wanted}")
         report.note(f"testing version {wanted}")
-        await import_meter(hass, rows)
         entry_id = await add_integration(hass, report)
-        await wait_for_replay(hass, report)
         await save_settings(hass, report, entry_id)
+        await hass.stop()
+
+        # History comes after the settings: the integration replays it once, and
+        # sees backup heat in it only when it knows the duct sensor.
+        print("Giving the house a past", flush=True)
+        from seed_recorder import seed
+
+        recent = [r for r in rows if r.when > now - timedelta(days=9)]
+        written = seed(config / "home-assistant_v2.db", recent, model.ROOMS, model.COOL)
+        report.note(f"recorder history: {written} states over 9 days")
+        await hass.start()
+        await wait_for_devices(hass)
+        await import_meter(hass, rows)
+        await wait_for_replay(hass, report)
         answer = await hass.action(DOMAIN, "import_thermostat_history", {"path": str(export)}, response=True)
         report.note(f"thermostat history: {answer}")
         report.check("import_thermostat_history", any((answer or {}).values()), answer)

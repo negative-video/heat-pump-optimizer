@@ -1,4 +1,4 @@
-"""Write twelve days of the pretend house into a stopped Home Assistant's recorder.
+"""Write days of the pretend house into a stopped Home Assistant's recorder.
 
 Uses the installed Home Assistant's own table definitions, so the rows are the
 ones that version reads.
