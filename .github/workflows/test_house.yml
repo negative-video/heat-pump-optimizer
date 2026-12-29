@@ -15,6 +15,14 @@ jobs:
   test-house:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same house at three times of day: night setback, morning and
+        # evening behave differently, whatever hour the change is pushed.
+        time-zone: ["America/New_York", "Europe/Berlin", "Asia/Tokyo"]
+    env:
+      PRETEND_HOUSE_TIME_ZONE: ${{ matrix.time-zone }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,7 +41,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-house-logs
+          name: test-house-logs-${{ strategy.job-index }}
           path: |
             ${{ runner.temp }}/house/*.log
             ${{ runner.temp }}/house/console*.txt

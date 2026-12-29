@@ -122,8 +122,8 @@ class TestLock:
         assert pending
 
     def test_one_failed(self):
-        problems, pending = lock.verdict(_runs(test_house={"conclusion": "failure"}))
-        assert problems == {"test-house": "ended in failure"}
+        problems, pending = lock.verdict(_runs(validate_hacs={"conclusion": "failure"}))
+        assert problems == {"validate-hacs": "ended in failure"}
         assert not pending  # waiting would not help
 
     @pytest.mark.parametrize("conclusion", ["skipped", "cancelled", "neutral", "timed_out", None])
@@ -136,7 +136,7 @@ class TestLock:
         assert pending
 
     def test_one_missing(self):
-        assert lock.verdict(_runs(test_house=None))[0] == {"test-house": "has not run on this commit"}
+        assert lock.verdict(_runs(validate_hacs=None))[0] == {"validate-hacs": "has not run on this commit"}
 
     def test_a_rerun_counts_by_its_latest(self):
         earlier = {"started_at": "2026-12-29T09:00:00Z", "conclusion": "failure"}
@@ -163,7 +163,7 @@ class TestLock:
             text = workflow.read_text()
             section = text.split("\njobs:\n", 1)[1]
             for match in re.finditer(r"(?m)^  ([\w-]+):\n((?:    .*\n|\n)*)", section):
-                versions = re.search(r"python-version: \[(.*)\]", match[2])
+                versions = re.search(r"(?:python-version|time-zone): \[(.*)\]", match[2])
                 if versions:
                     jobs |= {f"{match[1]} ({v})" for v in re.findall(r'"([^"]+)"', versions[1])}
                 else:

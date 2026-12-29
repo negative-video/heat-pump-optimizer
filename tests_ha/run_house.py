@@ -75,6 +75,10 @@ EXPECTED_AT_START = (
 # Fine in the first run only: the house has no past yet.
 EXPECTED_WITHOUT_HISTORY = (r"^History bootstrap",)
 
+# The house can stand anywhere on this line of latitude, to try another time of
+# day: PRETEND_HOUSE_TIME_ZONE picks the place.
+LONGITUDES = {"America/New_York": -83.0, "Europe/Berlin": 13.0, "Asia/Tokyo": 139.0}
+
 
 class Stop(Exception):
     """Nothing after this point could be checked."""
@@ -737,6 +741,11 @@ async def run(integration: Path, config: Path, report: Report) -> None:
     shutil.copytree(HERE / "config", config, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(integration, config / "custom_components" / DOMAIN, ignore=shutil.ignore_patterns("__pycache__"))
     (config / "www").mkdir()
+    settings = config / "configuration.yaml"
+    text = settings.read_text()
+    zone = str(model.TZ)
+    text = text.replace("time_zone: America/New_York", f"time_zone: {zone}")
+    settings.write_text(text.replace("longitude: -83.0", f"longitude: {LONGITUDES[zone]}"))
     now = datetime.now(model.TZ)
     anchor = (now - timedelta(days=model.HISTORY_DAYS)).replace(hour=0, minute=0, second=0, microsecond=0)
     (config / "pretend_house.json").write_text(json.dumps({"anchor": anchor.isoformat()}))
@@ -754,7 +763,7 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         loaded = await hass.ws("manifest/get", integration=DOMAIN)
         if loaded.get("version") != wanted:
             raise Stop(f"Home Assistant loaded version {loaded.get('version')}, this is a test of {wanted}")
-        report.note(f"testing version {wanted}")
+        report.note(f"testing version {wanted}, {now:%A %-I:%M %p} at the house")
         entry_id = await add_integration(hass, report)
         await save_settings(hass, report, entry_id)
         await hass.stop()

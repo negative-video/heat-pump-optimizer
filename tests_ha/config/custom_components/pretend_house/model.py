@@ -8,11 +8,13 @@ anchor day, so any moment of the past weeks can be asked for again.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-TZ = ZoneInfo("America/New_York")
+# run_house.py sets this, to try the house at another time of day.
+TZ = ZoneInfo(os.environ.get("PRETEND_HOUSE_TIME_ZONE", "America/New_York"))
 STEP_MIN = 5
 HISTORY_DAYS = 45
 
