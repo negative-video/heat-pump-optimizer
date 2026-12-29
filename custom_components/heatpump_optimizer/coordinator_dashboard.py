@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from .const import DEFAULT_SENSOR_STALE_MINUTES
 from .dashboard_archive import DashboardArchive, spread_at
 from .engine.indoor_signal import IndoorSignal
+from .faults import clear_fault, note_fault
 from .learning.strip_signal import replay_duct_strips
 
 _LOGGER = logging.getLogger(__name__)
@@ -324,8 +325,9 @@ class DashboardMixin:
                 self.savings_tracker.measured_savings_window(days=30),
                 self.ab_trial.result(),
             )
+            clear_fault(self, "meter_check")
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
-            _LOGGER.debug("Meter check failed", exc_info=True)
+            note_fault(_LOGGER, self, "meter_check", "Meter check failed")
             payload["meter_check"] = None
         # What to change, what is coming and which rate plan (coordinator_advice.py).
         try:
@@ -535,7 +537,7 @@ class DashboardMixin:
                 False,  # no_attributes
             )
         except Exception:  # noqa: BLE001 - recorder API differs across versions
-            _LOGGER.debug("Recorder history query failed", exc_info=True)
+            _LOGGER.warning("Recorder history query failed", exc_info=True)
             return None
 
         def _stamp(state: Any) -> datetime | None:

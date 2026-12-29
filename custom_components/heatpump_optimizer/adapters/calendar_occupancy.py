@@ -15,6 +15,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from ..engine.data_types import OccupancyForecastPoint
+from ..faults import clear_fault, note_fault
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -131,14 +132,11 @@ class CalendarOccupancyAdapter:
                 blocking=True,
                 return_response=True,
             )
+            clear_fault(self, calendar_entity_id)
             if result and calendar_entity_id in result:
                 return result[calendar_entity_id].get("events", [])
         except Exception:
-            _LOGGER.debug(
-                "Failed to fetch events from %s",
-                calendar_entity_id,
-                exc_info=True,
-            )
+            note_fault(_LOGGER, self, calendar_entity_id, "Failed to fetch events from %s", calendar_entity_id)
         return None
 
     def _build_timeline(

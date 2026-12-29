@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import UTC, datetime, tzinfo
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -20,8 +21,12 @@ from homeassistant.util.unit_conversion import SpeedConverter, TemperatureConver
 
 from ..engine.data_types import ForecastPoint
 from ..engine.rates import RatePlan, hourly_rates, price_forecast
+from ..faults import clear_fault, note_fault
 
 _LOGGER = logging.getLogger(__name__)
+
+# Which price and carbon entities could not be read last time.
+_UNREADABLE = SimpleNamespace()
 
 
 async def async_get_forecast(
@@ -233,8 +238,10 @@ async def enrich_forecast_with_grid_data(
         if co2_state and co2_state.state not in ("unknown", "unavailable"):
             try:
                 co2_current = float(co2_state.state)
+                clear_fault(_UNREADABLE, co2_entity_id)
             except (ValueError, TypeError):
-                _LOGGER.debug("Could not parse CO2 intensity from %s", co2_entity_id)
+                message = "Carbon intensity ignored: %s reads %r, not a number"
+                note_fault(_LOGGER, _UNREADABLE, co2_entity_id, message, co2_entity_id, co2_state.state, exc_info=False)
 
             # Check for forecast attribute (some integrations expose hourly forecasts)
             co2_forecast = co2_state.attributes.get("forecast")
@@ -261,8 +268,12 @@ async def enrich_forecast_with_grid_data(
         if rate_state and rate_state.state not in ("unknown", "unavailable"):
             try:
                 rate_current = float(rate_state.state)
+                clear_fault(_UNREADABLE, rate_entity_id)
             except (ValueError, TypeError):
-                _LOGGER.debug("Could not parse electricity rate from %s", rate_entity_id)
+                message = "Electricity price ignored: %s reads %r, not a number"
+                note_fault(
+                    _LOGGER, _UNREADABLE, rate_entity_id, message, rate_entity_id, rate_state.state, exc_info=False
+                )
 
     now = datetime.now(UTC)
     tz = _local_zone(hass)
@@ -273,8 +284,10 @@ async def enrich_forecast_with_grid_data(
         if isinstance(attributes, dict):
             try:
                 rate_series = price_forecast(attributes, tz, now=now, state=rate_current)
+                clear_fault(_UNREADABLE, f"{rate_entity_id} forecast")
             except (TypeError, ValueError, AttributeError, OverflowError):
-                _LOGGER.debug("Could not read a price forecast from %s", rate_entity_id, exc_info=True)
+                message = "Could not read a price forecast from %s"
+                note_fault(_LOGGER, _UNREADABLE, f"{rate_entity_id} forecast", message, rate_entity_id)
 
     plan = rate_plan
     if plan is None and flat_rate:

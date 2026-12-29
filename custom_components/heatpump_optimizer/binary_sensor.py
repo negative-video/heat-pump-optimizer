@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
@@ -15,6 +17,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import HeatPumpOptimizerCoordinator
 from .sensor_base import device_info
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -55,7 +59,7 @@ def _remove_obsolete_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
             if entity_id:
                 registry.async_remove(entity_id)
     except Exception:  # noqa: BLE001 - cleanup must never block setup
-        pass
+        _LOGGER.warning("Obsolete entity cleanup skipped", exc_info=True)
 
 
 class _OptimizerBinarySensor(CoordinatorEntity, BinarySensorEntity):

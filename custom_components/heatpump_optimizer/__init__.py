@@ -309,19 +309,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         try:
             await coordinator.async_backfill_dashboard_archive()
         except Exception:  # noqa: BLE001 - the panel's history is never worth failing startup
-            _LOGGER.debug("Dashboard backfill failed", exc_info=True)
+            _LOGGER.warning("Dashboard backfill failed", exc_info=True)
         try:
             await coordinator.async_backfill_twin()
         except Exception:  # noqa: BLE001 - the twin's history is never worth failing startup
-            _LOGGER.debug("Twin backfill failed", exc_info=True)
+            _LOGGER.warning("Twin backfill failed", exc_info=True)
         try:
             await coordinator.async_resimulate_twin_reference()
         except Exception:  # noqa: BLE001 - never worth failing startup
-            _LOGGER.debug("Twin reference re-simulation failed", exc_info=True)
+            _LOGGER.warning("Twin reference re-simulation failed", exc_info=True)
         try:
             await coordinator.async_refresh_twin_depth()
         except Exception:  # noqa: BLE001 - never worth failing startup
-            _LOGGER.debug("Setback depth runs failed", exc_info=True)
+            _LOGGER.warning("Setback depth runs failed", exc_info=True)
         await coordinator.async_request_refresh()
 
     async_at_started(hass, _on_ha_started)

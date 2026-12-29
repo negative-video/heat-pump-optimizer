@@ -91,6 +91,47 @@ class TestThermostatInCharge:
         assert entry.target_temp == 63
 
 
+class TestTargetSetpoint:
+    """Dec 29: control off, the plan at 64 from 2 PM and the thermostat still holding 63."""
+
+    def _target(self, basis="thermostat", hvac_mode="heat_cool", plan_mode="heat", **setpoints):
+        coord = _coord([64, 64])
+        coord.strategic.mode = plan_mode
+        coord._forecast_basis = basis
+        fields = {"target_temp": None, "target_temp_low": None, "target_temp_high": None, **setpoints}
+        thermostat = SimpleNamespace(hvac_mode=hvac_mode, **fields)
+        return coord._target_setpoint(thermostat, coord._get_current_entry(NOW))
+
+    def test_the_thermostats_own_with_control_off(self):
+        assert self._target(target_temp_low=63, target_temp_high=75) == 63
+
+    def test_the_plans_with_control_on(self):
+        assert self._target(basis="plan", target_temp_low=63, target_temp_high=75) == 64
+
+    def test_the_cooling_side_in_the_cooling_season(self):
+        assert self._target(plan_mode="cool", target_temp_low=63, target_temp_high=75) == 75
+
+    def test_a_single_setpoint(self):
+        assert self._target(hvac_mode="heat", target_temp=66) == 66
+        assert self._target(hvac_mode="cool", target_temp=76, plan_mode="cool") == 76
+
+    def test_nothing_held(self):
+        assert self._target(hvac_mode="off") is None
+        coord = _coord([64])
+        coord._forecast_basis = "thermostat"
+        assert coord._target_setpoint(None, None) is None
+
+    def test_the_plans_phase_is_not_the_houses(self):
+        coord = _coord([64])
+        coord._phase = "pre-heating"
+        coord._forecast_basis = "thermostat"
+        assert coord._published_phase() == "maintaining"
+        coord._forecast_basis = "plan"
+        assert coord._published_phase() == "pre-heating"
+        coord._phase, coord._forecast_basis = "safe_mode", "thermostat"
+        assert coord._published_phase() == "safe_mode"
+
+
 class TestDescribe:
     def _describe(self, entry, now=NOW):
         with patch.object(coordinator_helpers.dt_util, "as_local", lambda d: d.astimezone(EST)), patch.object(

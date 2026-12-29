@@ -190,7 +190,7 @@ class DataBuilderMixin:
 
         return {
             # Core state
-            "phase": self._phase,
+            "phase": self._published_phase(),
             "status": self.status,
             "active": self._active and not self._paused and not self.watchdog.is_override_active,
             "monitor_only": self._monitor_only,
@@ -208,7 +208,7 @@ class DataBuilderMixin:
             "aux_signal_source": self._aux_signal_source,
             "duct_compressor_level_f": self._duct_compressor_level(),
             # Schedule
-            "target_setpoint": current_entry.target_temp if current_entry else None,
+            "target_setpoint": self._target_setpoint(thermo_state, current_entry),
             "next_action": self._describe_next_action(next_entry),
             "schedule_entries": len(schedule.entries) if schedule else 0,
             "savings_pct": schedule.savings_pct if schedule else None,
@@ -357,6 +357,15 @@ class DataBuilderMixin:
             # Aux heat learner
             "aux_heat_threshold_f": (self.aux_heat_learner.threshold_f if self.aux_heat_learner.is_learned else None),
             "aux_heat_threshold_learned": self.aux_heat_learner.is_learned,
+            # The figure in use: the thermostat's own setting where it is entered.
+            "aux_threshold_shown": self._aux_threshold_shown(
+                {
+                    "aux_heat_threshold_f": self.aux_heat_learner.threshold_f
+                    if self.aux_heat_learner.is_learned
+                    else None,
+                    "aux_heat_threshold_learned": self.aux_heat_learner.is_learned,
+                }
+            ),
             "aux_heat_event_count": self.aux_heat_learner.event_count,
             "aux_heat_learned_hp_watts": (
                 round(self.aux_heat_learner.learned_hp_watts) if self.aux_heat_learner.hp_watts_learned else None

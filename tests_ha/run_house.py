@@ -50,9 +50,11 @@ CYCLE_GAP_S = 11
 ROOM_TEMPS = [f"sensor.{room}_temperature" for room in model.ROOMS]
 ROOM_HUMIDITIES = [f"sensor.{room}_humidity" for room in model.ROOMS]
 
+# The thermostat's own strip heat setting, as entered on the equipment page.
+AUX_BELOW_F = 28
+
 # Entities that may have no value in this house, each with the reason.
 NO_VALUE_EXPECTED = {
-    "aux_heat_threshold": "learned from three spells of backup heat seen while running",
     "meter_check_30d": "needs weeks of days with control on and off",
     "twin_plan_effect_30d": "needs days with control on",
     "optimizer_savings_total": "needs days with control on",
@@ -365,7 +367,7 @@ SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
                     "duct_temp_entity": "sensor.supply_duct_temperature",
                     "twin_reference_heat_f": 67,
                     "twin_reference_cool_f": 73,
-                    "thermostat_aux_max_outdoor_f": 28,
+                    "thermostat_aux_max_outdoor_f": AUX_BELOW_F,
                     "thermostat_comp_min_outdoor_f": 15,
                     "thermostat_outdoor_night_offset_f": 0,
                 },
@@ -438,6 +440,27 @@ async def _save_settings_page(hass: Hass, entry_id: str, path: str, pages: list[
         if status != 200 or form.get("errors"):
             return f"{step} was refused: {status} {str(form.get('errors') or form)[:300]}"
     return refused if form.get("type") == "create_entry" else f"not saved: {form.get('step_id')}"
+
+
+async def check_feature_off(hass: Hass, report: Report, entry_id: str) -> None:
+    """A feature tried and turned off again leaves no dead entity behind."""
+    path = "advanced/indoor_sensing"
+    rooms = [
+        ("indoor_sensing", {"indoor_sensing_mode": "room_aware"}),
+        ("indoor_rooms", {}),
+        ("indoor_rooms_no_areas", {}),
+    ]
+    simple = [("indoor_sensing", {"indoor_sensing_mode": "simple"}), ("indoor_simple", {})]
+    problem = await _save_settings_page(hass, entry_id, path, rooms)
+    await entry_state(hass, entry_id)
+    if problem is None and "occupied_rooms" not in await hass.entities():
+        problem = "room-aware sensing made no Occupied rooms entity"
+    if problem is None:
+        problem = await _save_settings_page(hass, entry_id, path, simple)
+        await entry_state(hass, entry_id)
+    if problem is None and "occupied_rooms" in await hass.entities():
+        problem = "Occupied rooms is still there with room-aware sensing off"
+    report.check("a feature turned off leaves nothing behind", problem is None, problem)
 
 
 async def wait_for_devices(hass: Hass) -> None:
@@ -562,6 +585,12 @@ async def check_features(hass: Hass, report: Report) -> None:
     shown = entity("next_action")["state"]
     report.check("next change", shown == expected, f"shows {shown!r}, the thermostat's next change is {expected!r}")
 
+    held = states["climate.pretend_thermostat"]["attributes"]["target_temp_low"]
+    target_now = entity("target_setpoint")["state"]
+    report.check("target setpoint", target_now == str(held), f"shows {target_now}, the thermostat holds {held}")
+    below = entity("aux_heat_threshold")["state"]
+    report.check("aux heat threshold", below == str(float(AUX_BELOW_F)), f"shows {below}, entered as {AUX_BELOW_F}")
+
     payload = await hass.ws(f"{DOMAIN}/dashboard")
     fit = (payload.get("power") or {}).get("fit") or {}
     kw = fit.get("strip_kw")
@@ -569,6 +598,17 @@ async def check_features(hass: Hass, report: Report) -> None:
     report.note(f"power fit: strips {kw} kW, {fit.get('days')} days, r2 {fit.get('r2')}")
     twin = payload.get("twin")
     report.check("dashboard has the twin", twin, f"payload keys: {sorted(payload)}")
+    sources = [d.get("source") for d in (twin or {}).get("daily") or []]
+    imported = sources.count("import")
+    own = len(sources) - imported
+    fitted = ((twin or {}).get("model") or {}).get("days")
+    fitted = sum(fitted) if isinstance(fitted, list) else fitted or 0
+    report.check(
+        "twin has the import and the recorder",
+        imported >= 25 and own >= 7 and fitted >= 20,
+        f"{imported} imported days, {own} of its own, fitted on {fitted}",
+    )
+    report.note(f"twin: {imported} imported days, {own} of its own, fitted on {fitted}")
     accuracy = entity("twin_accuracy")
     report.note(f"twin accuracy: {accuracy['state']} {str(accuracy['attributes'])[:300]}")
 
@@ -773,6 +813,7 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         report.note(f"testing version {wanted}, {now:%A %-I:%M %p} at the house")
         entry_id = await add_integration(hass, report)
         await save_settings(hass, report, entry_id)
+        await check_feature_off(hass, report, entry_id)
         await hass.stop()
 
         # History comes after the settings: the integration replays it once, and
@@ -786,12 +827,13 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         await hass.start()
         await wait_for_devices(hass)
         await import_meter(hass, rows)
-        await wait_for_replay(hass, report)
-        # The first run gave up on learning the house from an empty history.
-        await hass.action(DOMAIN, "rebootstrap")
+        # At once, as an eager owner would: the replay of the recorder may still be running.
         answer = await hass.action(DOMAIN, "import_thermostat_history", {"path": str(export)}, response=True)
         report.note(f"thermostat history: {answer}")
         report.check("import_thermostat_history", any((answer or {}).values()), answer)
+        await wait_for_replay(hass, report)
+        # The first run gave up on learning the house from an empty history.
+        await hass.action(DOMAIN, "rebootstrap")
 
         print("Running", flush=True)
         await hass.cycle(4)

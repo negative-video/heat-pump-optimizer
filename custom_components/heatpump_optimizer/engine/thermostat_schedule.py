@@ -9,7 +9,8 @@ degrees cold a day ahead, worse than assuming no change.
 
 The thermostat's program is read from what it actually did: the setpoints
 the twin ledger keeps for each day, reduced to a typical weekday and a
-typical weekend day in 15-minute slots. The setpoint in force right now is
+typical weekend day in 15-minute slots, with a day of the week that keeps
+its own times (an early Friday setback) followed on that day. The setpoint in force right now is
 held until that typical day next changes, the way a thermostat holds a
 manual change until its next scheduled period. Before there are two days to
 read a schedule from, the setpoint in force is simply held.
@@ -20,7 +21,7 @@ No Home Assistant imports: pure arithmetic over the twin's records.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 
 from .data_types import ScheduleEntry
 from .twin import (
@@ -49,17 +50,45 @@ def typical_schedule(days: Iterable[DayInputs], today: str, tz: tzinfo) -> dict 
     Looser than the twin's own typical schedule, which waits for five
     weekdays and two weekend days before it will grade an arm: a forecast
     is better off with two days of the real schedule than with none.
+
+    ``own`` holds the days of the week (0 is Monday) that depart from their
+    group, such as a Friday with an earlier setback.
     """
     pool = typical_pool(days, today)
     if len(pool) < MIN_DAYS:
         return None
     weekday = [d for d in pool if not _is_weekend(d.date)]
     weekend = [d for d in pool if _is_weekend(d.date)]
-    return {
+    typical = {
         "weekday": typical_slots(weekday if len(weekday) >= MIN_DAYS_PER_KIND else pool, tz),
         "weekend": typical_slots(weekend if len(weekend) >= MIN_DAYS_PER_KIND else pool, tz),
         "days": len(pool),
     }
+    own = {}
+    for weekday_number in range(7):
+        usual = _group_slots(typical, weekday_number)
+        slots = _own_slots([d for d in pool if date.fromisoformat(d.date).weekday() == weekday_number], usual, tz)
+        if slots != usual:
+            own[weekday_number] = slots
+    typical["own"] = own
+    return typical
+
+
+def _group_slots(typical: dict, weekday_number: int) -> list[list]:
+    return typical["weekend" if weekday_number >= 5 else "weekday"]
+
+
+def _own_slots(days: list[DayInputs], usual: list[list], tz: tzinfo) -> list[list]:
+    """``usual``, changed where the last two of this day of the week (newest first) agree.
+
+    Two that agree are a habit; one is a hand on the dial. A typical day made
+    from this weekday alone did worse than the group on 20 months of a real
+    thermostat, because it takes a month to follow a changed setting.
+    """
+    if len(days) < 2:
+        return usual
+    last, before = (typical_slots([d], tz) for d in days[:2])
+    return [a if a == b else c for a, b, c in zip(last, before, usual, strict=True)]
 
 
 def _relevant(mode: str, heat_sp: float | None, cool_sp: float | None) -> tuple[float | None, float | None]:
@@ -103,7 +132,7 @@ def expected_rows(
     first: tuple[float | None, float | None] | None = None
     for minute in range(0, max(int(minutes), STEP_MINUTES), STEP_MINUTES):
         local = (start + timedelta(minutes=minute)).astimezone(tz)
-        slots = typical["weekend" if local.weekday() >= 5 else "weekday"]
+        slots = typical.get("own", {}).get(local.weekday()) or _group_slots(typical, local.weekday())
         slot = slots[(local.hour * 60 + local.minute) // TYPICAL_SLOT_MINUTES]
         usual = _relevant(mode, slot[1], slot[2])
         if first is None:

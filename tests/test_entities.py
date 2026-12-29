@@ -8,10 +8,12 @@ import os
 import re
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from conftest import CC, load_module
+
+from custom_components.heatpump_optimizer.coordinator_dashboard import DashboardMixin
 
 sys.modules.setdefault("custom_components.heatpump_optimizer.coordinator", MagicMock())
 sensor_mod = load_module("custom_components.heatpump_optimizer.sensor", os.path.join(CC, "sensor.py"))
@@ -133,6 +135,54 @@ class TestWhatIsCreated:
     def test_obsolete_keys_cover_what_was_removed(self):
         for key in ("current_phase", "model_confidence", "weighted_indoor_temp", "measured_savings_30d", "savings_kwh_today"):
             assert key in sensor_mod.OBSOLETE_SENSOR_KEYS
+
+
+    def _removed(self, **config):
+        """Keys taken out of the registry at setup, on a registry that holds every key."""
+        registry = MagicMock()
+        registry.async_get_entity_id.side_effect = lambda domain, platform, unique_id: unique_id
+        module = SimpleNamespace(async_get=lambda hass: registry)
+        helpers = sys.modules["homeassistant.helpers"]
+        with patch.dict(sys.modules, {"homeassistant.helpers.entity_registry": module}), patch.object(
+            helpers, "entity_registry", module, create=True
+        ):
+            _setup(_coordinator(**config))
+        return {c.args[0].split("_", 1)[1] for c in registry.async_remove.call_args_list}
+
+    def test_a_feature_turned_off_takes_its_entities_along(self):
+        gone = {"occupied_rooms", "occupancy_forecast", "preconditioning_status"}
+        assert gone <= self._removed()
+        assert not gone & self._removed(area=1, calendar=1)
+
+    def test_nothing_still_provided_is_removed(self):
+        everything = {"rooms": ["a"], "humidity": ["h"], "rate_entity": "r", "power": "p", "aux": "unknown"}
+        for config in (everything, {**everything, "calendar": 1, "area": 1, "appliances": [1]}):
+            _, added = _setup(_coordinator(**config))
+            kept = {e._attr_unique_id.split("_", 1)[1] for e in added}
+            assert not kept & self._removed(**config)
+
+
+class TestBackupHeatThreshold:
+    def _sensor(self, options, learned=30.6):
+        class House(DashboardMixin):
+            def _twin_thermostat(self):
+                return options
+
+        c = _coordinator()
+        shown = House()._aux_threshold_shown({"aux_heat_threshold_f": learned, "aux_heat_threshold_learned": True})
+        c.data = {"aux_heat_threshold_f": learned, "aux_heat_threshold_learned": True, "aux_threshold_shown": shown}
+        return sensor_mod.AuxHeatThresholdSensor(c, _entry())
+
+    def test_the_entered_setting_comes_first(self):
+        sensor = self._sensor({"aux_max_outdoor_f": 28.0})
+        assert sensor.native_value == 28.0
+        assert sensor.extra_state_attributes["source"] == "thermostat"
+        assert sensor.extra_state_attributes["learned_f"] == 30.6
+
+    def test_learned_when_none_is_entered(self):
+        sensor = self._sensor({})
+        assert sensor.native_value == 30.6
+        assert sensor.extra_state_attributes["source"] == "learned"
 
 
 class TestStatusAndProgress:

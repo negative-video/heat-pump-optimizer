@@ -187,6 +187,7 @@ from .engine.performance_model import PerformanceModel
 from .engine.precondition_planner import PreconditionPlanner
 from .engine.rates import plan_from_fields, rates_vary
 from .engine.thermal_simulator import ThermalSimulator
+from .faults import clear_fault, note_fault
 from .learning.ab_trial import (
     DEFAULT_PERIOD_DAYS as AB_TRIAL_DEFAULT_PERIOD_DAYS,
 )
@@ -1717,8 +1718,9 @@ class HeatPumpOptimizerCoordinator(
                     thermo_state.indoor_temp,
                     self.optimizer_is_controlling,
                 )
+                clear_fault(self, "record_plan")
             except (ValueError, TypeError, AttributeError):
-                _LOGGER.debug("Dashboard archive could not record the plan", exc_info=True)
+                note_fault(_LOGGER, self, "record_plan", "Dashboard archive could not record the plan")
             _LOGGER.info(
                 "Optimization [%s]: baseline=%.1f min, optimized=%.1f min, savings=%.1f%%",
                 self.strategic.mode,
@@ -2072,7 +2074,7 @@ class HeatPumpOptimizerCoordinator(
                 er.async_get(self.hass), self.climate_entity_id, self.sensor_hub._indoor_temp_entities
             )
         except Exception:  # noqa: BLE001 - never worth failing setup over
-            _LOGGER.debug("Could not check indoor sensors against the thermostat's device", exc_info=True)
+            _LOGGER.warning("Could not check indoor sensors against the thermostat's device", exc_info=True)
             return
         self.sensor_hub.set_thermostat_temp_entities(own)
         if own:

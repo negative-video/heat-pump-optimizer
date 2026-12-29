@@ -103,7 +103,7 @@ class PowerFitMixin:
         try:
             return self.merge_power_history(inputs.values(), trusted=False, strip_known=not has_strips or watched)
         except Exception:  # noqa: BLE001 - history is a head start, never a reason to fail
-            _LOGGER.debug("Could not seed the power record from the twin", exc_info=True)
+            _LOGGER.warning("Could not seed the power record from the twin", exc_info=True)
             return 0
 
     def merge_power_history(self, days: Any, *, trusted: bool, strip_known: bool = True) -> int:

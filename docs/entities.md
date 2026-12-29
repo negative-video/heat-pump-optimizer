@@ -18,7 +18,7 @@ On upgrade, each entity keeps its entity ID, including where the display name ch
 |--------|------|---------------|
 | **Control** | Switch | On: the integration sets the thermostat. Off: monitor only (the integration learns, forecasts and tracks energy, and does not change the thermostat). Always present. Applies at once. |
 | **Status** | Sensor | What the integration is doing: one of [five states](#status). |
-| **Target setpoint** | Sensor | The setpoint the plan holds now. |
+| **Target setpoint** | Sensor | The setpoint the house is held to now. With control off it is the thermostat's own; with control on, the plan's. |
 | **Next change** | Sensor | The next setpoint change in words, for example "Target 68°F at 6:30 AM". With control off it is the thermostat's own next change; with control on, the plan's. |
 | **Indoor temperature** | Sensor | The house on the thermostat's scale (H + b), which is the temperature the forecast and the plan use. With no room sensors, the thermostat's own reading. |
 | **Feels-like temperature** | Sensor | Indoor temperature adjusted for indoor humidity (the NWS heat index). With room-aware sensing set to weight occupied rooms, the weighting applies to this entity only. Created with an indoor humidity sensor or a thermostat that reports humidity. |
@@ -105,7 +105,7 @@ Each figure is in kWh, with money and grams of CO₂ as attributes. Every hour's
 | **HVAC energy today** | HVAC energy since local midnight, as a live figure | kWh |
 | **Profiler status** | What happened to the last learning observation (`recorded`, `skipped_off` and so on). Attributes: `confidence`, `observations`, per-mode detail, overrides in the last 30 days. Disabled by default. | |
 | **Sensor stale** | Binary sensor. On when the thermostat has reported the same temperature for 24 hours | |
-| **Aux heat threshold** | Learned outdoor temperature (wind-chill adjusted) below which strip heat tends to come on. Attributes: `is_learned`, `event_count`, `learned_hp_watts` | temperature |
+| **Aux heat threshold** | Outdoor temperature below which strip heat is expected: the thermostat's own setting where you entered it, otherwise the learned one (wind-chill adjusted). Attributes: `source` (`thermostat` or `learned`), `learned_f`, `is_learned`, `event_count`, `learned_hp_watts` | temperature |
 | **Strip heat energy today** | Strip heat energy since midnight: power above the learned heat pump draw while the strips run | kWh |
 
 **Aux heat threshold** and **Strip heat energy today** are created with the auxiliary heat type set to electric strip or left at unknown.

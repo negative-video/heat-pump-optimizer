@@ -97,6 +97,42 @@ class TestTypicalSchedule:
         assert typical_schedule(days, "2026-11-17", UTC) is None
 
 
+# Fridays set back half an hour early, as on the owner's thermostat.
+FRIDAY = [[0, "heat", 59.0, None], [390, "heat", 64.0, None], [1290, "heat", 59.0, None]]
+
+
+class TestADayWithItsOwnTimes:
+    def _weeks(self, days: int = 26) -> list[DayInputs]:
+        """From Monday Nov 30 to Christmas Day."""
+        out = _history("2026-11-30", days)
+        return [_day(d.date, FRIDAY) if date.fromisoformat(d.date).weekday() == 4 else d for d in out]
+
+    def _friday_evening(self, history: list[DayInputs]) -> list[tuple[str, float]]:
+        """The steps expected from noon on Friday, January 1."""
+        start = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
+        entries = expected_entries(history, start, start + timedelta(hours=12), UTC, ("heat", 64.0, None))
+        return [(e.start_time.strftime("%H:%M"), e.target_temp) for e in entries[1:]]
+
+    def test_an_early_friday_is_expected_on_friday(self):
+        assert self._friday_evening(self._weeks()) == [("21:30", 59.0)]
+
+    def test_other_days_keep_the_usual_time(self):
+        typical = typical_schedule(self._weeks(), "2026-12-26", UTC)
+        assert set(typical["own"]) == {4}
+        # Thursday evening into Friday: 22:00, though the next day is a Friday.
+        rows = expected_rows(typical, datetime(2026, 12, 24, 12, 0, tzinfo=UTC), 36 * 60, UTC, ("heat", 64.0, None))
+        steps = [(r[0] // 60 + 12, r[0] % 60, r[2]) for r in rows[1:]]
+        assert steps == [(22, 0, 59.0), (30, 30, 64.0), (45, 30, 59.0)]
+
+    def test_one_odd_friday_is_not_a_habit(self):
+        history = [_day(d.date, WEEKDAY) if d.date == "2026-12-18" else d for d in self._weeks()]
+        assert self._friday_evening(history) == [("22:00", 59.0)]
+
+    def test_a_changed_setting_is_followed_after_two_weeks(self):
+        history = [_day(d.date, WEEKDAY) if d.date in ("2026-12-04", "2026-12-11") else d for d in self._weeks()]
+        assert self._friday_evening(history) == [("21:30", 59.0)]
+
+
 class TestExpectedRows:
     def _typical(self):
         return typical_schedule(_history(), "2026-11-26", UTC)

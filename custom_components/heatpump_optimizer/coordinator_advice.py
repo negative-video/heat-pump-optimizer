@@ -245,7 +245,7 @@ class AdviceMixin:
         try:
             await persist()
         except Exception:  # noqa: BLE001 - the comparison itself is already made
-            _LOGGER.debug("Could not store the rate plan to compare", exc_info=True)
+            _LOGGER.warning("Could not store the rate plan to compare", exc_info=True)
 
     def rate_compare_state(self) -> dict | None:
         """What is stored: the plan to compare with, not the result."""

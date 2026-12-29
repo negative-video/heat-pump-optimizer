@@ -1094,7 +1094,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                         selector.NumberSelectorConfig(
                             min=0.0,
                             max=2.0,
-                            step=0.01,
+                            step="any",  # rates run to four decimals; a number here cannot be finer than 0.001
                             unit_of_measurement="$/kWh",
                             mode=selector.NumberSelectorMode.BOX,
                         ),
@@ -1129,7 +1129,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
             selector.NumberSelectorConfig(
                 min=0.0,
                 max=5.0,
-                step=0.001,
+                step="any",  # rates run to four decimals; a number here cannot be finer than 0.001
                 unit_of_measurement=f"{currency if isinstance(currency, str) and currency else '$'}/kWh",
                 mode=selector.NumberSelectorMode.BOX,
             )

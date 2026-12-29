@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from custom_components.heatpump_optimizer import coordinator_twin
 from custom_components.heatpump_optimizer.coordinator_twin import TwinMixin, replay_twin_history, twin_location
 from custom_components.heatpump_optimizer.dashboard_archive import DashboardArchive
 from custom_components.heatpump_optimizer.engine.twin import DayInputs
@@ -238,6 +239,67 @@ def test_twin_location_tolerates_mocks():
     assert twin_location(MagicMock()) == ("UTC", None, None)
     hass = SimpleNamespace(config=SimpleNamespace(time_zone="America/New_York", latitude=40, longitude=-80.5))
     assert twin_location(hass) == ("America/New_York", 40.0, -80.5)
+
+
+class TestReplayAndImportTogether:
+    """A thermostat history imported before the startup replay has run, or while it runs."""
+
+    RECORDER = ["2026-02-01", "2026-02-02", "2026-02-03"]
+
+    def _run(self, monkeypatch, tmp_path, *jobs):
+        """Run the jobs at the same time, each executor job taking a while."""
+        stub = _Stub(10.0)
+        stub.twin_ledger = TwinLedger("UTC", 40.0, -80.0)
+
+        async def _exec(fn, *args):
+            result = fn(*args)
+            await asyncio.sleep(0.01)
+            return result
+
+        async def _series(days):
+            return {}
+
+        days = [
+            DayInputs.from_dict(
+                {
+                    "date": d,
+                    "hours": 24,
+                    "covered_min": 1440,
+                    "start_utc": f"{d}T00:00:00+00:00",
+                    "setpoints": [[0, "heat", 63.0, None]],
+                }
+            )
+            for d in self.RECORDER
+        ]
+        monkeypatch.setattr(coordinator_twin, "replay_twin_history", lambda ledger, series: [(d, None) for d in days])
+        stub.hass.async_add_executor_job = _exec
+        stub._async_recorder_series = _series
+        path = str(TestImportAndMerge()._export(tmp_path, rooms=True))
+        start = {"replay": stub.async_backfill_twin, "import": lambda: stub.async_import_thermostat_history(path)}
+
+        async def _all():
+            await asyncio.gather(*(start[job]() for job in jobs))
+
+        asyncio.run(_all())
+        return stub.twin_ledger
+
+    @pytest.mark.parametrize("jobs", [("replay", "import"), ("import", "replay")])
+    def test_both_are_kept_in_either_order(self, monkeypatch, tmp_path, jobs):
+        ledger = self._run(monkeypatch, tmp_path, *jobs)
+        assert set(ledger.records) == {"2025-01-05", "2025-01-06", *self.RECORDER}
+        # The thermostat's schedule is read from the inputs only recorder days keep.
+        assert set(self.RECORDER) <= set(ledger.inputs)
+        # And the house is fitted on both.
+        assert {"2025-01-05", *self.RECORDER} <= set(ledger.fit.dates)
+
+    def test_a_house_with_days_of_its_own_is_not_replayed_again(self, monkeypatch):
+        stub = _Stub(10.0)
+
+        async def _series(days):
+            raise AssertionError("read the recorder")
+
+        stub._async_recorder_series = _series
+        asyncio.run(stub.async_backfill_twin())
 
 
 class TestSetbackDepthJob:

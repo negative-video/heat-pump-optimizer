@@ -9,6 +9,7 @@ lifetime savings ledger.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,7 @@ from .const import (
 from .engine.thermal_simulator import ThermalSimulator
 from .engine.thermostat_schedule import expected_entries
 from .engine.twin import parse_beestat_csv, plan_row, setpoint_row
+from .faults import clear_fault, note_fault
 from .learning.twin_ledger import TRUSTED_GRADES, TwinLedger, replay_twin_history
 
 _LOGGER = logging.getLogger(__name__)
@@ -253,7 +255,7 @@ class TwinMixin:
             self._twin_depth, self._twin_whatifs = await self.hass.async_add_executor_job(_run)
             self._twin_summary_cache = None
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError, IndexError):
-            _LOGGER.debug("Setback depth runs failed", exc_info=True)
+            _LOGGER.warning("Setback depth runs failed", exc_info=True)
         finally:
             self._twin_depth_running = False
 
@@ -359,8 +361,9 @@ class TwinMixin:
         try:
             p = self._twin_payload_now()
         except (ValueError, TypeError, AttributeError, KeyError, ZeroDivisionError):
-            _LOGGER.debug("Twin summary failed", exc_info=True)
+            note_fault(_LOGGER, self, "twin_summary", "Twin summary failed")
             return {}
+        clear_fault(self, "twin_summary")
         trusted = p["grade"] in TRUSTED_GRADES
         ref = p["reference"]
         effect = p.get("effect") or {}
@@ -409,9 +412,23 @@ class TwinMixin:
 
     # -- recorder backfill -------------------------------------------------
 
+    def _twin_job(self) -> asyncio.Lock:
+        """Held by the replay and the import, which each work on a copy of the ledger.
+
+        Run together, the last to finish put back a ledger without the other's days.
+        """
+        return self.__dict__.setdefault("_twin_job_lock", asyncio.Lock())
+
     async def async_backfill_twin(self) -> None:
-        """Replay recorder history into the ledger when it has under 2 days."""
-        if len(self.twin_ledger.records) >= TWIN_BACKFILL_IF_FEWER_DAYS:
+        """Replay recorder history into the ledger when it has under 2 days of its own."""
+        async with self._twin_job():
+            await self._async_backfill_twin()
+
+    async def _async_backfill_twin(self) -> None:
+        # Imported days do not count: they come without the inputs the
+        # thermostat's schedule and the strip check are read from.
+        own = sum(r.get("source") != "import" for r in self.twin_ledger.records.values())
+        if own >= TWIN_BACKFILL_IF_FEWER_DAYS:
             await self._async_backfill_twin_watts()
             return
         series = await self._async_recorder_series(days=TWIN_BACKFILL_DAYS)
@@ -425,7 +442,8 @@ class TwinMixin:
         kwargs = self._twin_close_kwargs()
 
         def _run() -> TwinLedger:
-            tmp = TwinLedger.from_dict({"fit": snapshot.get("fit")}, tz)
+            # With the version: without it the fit is taken for one of an old format and dropped.
+            tmp = TwinLedger.from_dict({"version": snapshot["version"], "fit": snapshot["fit"]}, tz)
             tmp.adopt_era(live_ledger)
             finished = replay_twin_history(tmp, series)
             tmp.fit.add_days([d for d, _ in finished])
@@ -434,11 +452,11 @@ class TwinMixin:
             return tmp
 
         tmp = await self.hass.async_add_executor_job(_run)
-        before = len(self.twin_ledger.records)
+        replayed = len(tmp.records)
         self._merge_twin_ledger(tmp, take_open=True)
         # The replay read the power sensor, so these days are already metered
         self.twin_ledger.metered_backfilled = series.get("power") is not None
-        _LOGGER.info("Twin ledger backfilled with %d recorder days", len(self.twin_ledger.records) - before)
+        _LOGGER.info("Twin ledger backfilled with %d recorder days", replayed)
         # The same days give the power fit a head start.
         if hasattr(self, "_seed_power_hours_from_twin"):
             self._seed_power_hours_from_twin()
@@ -556,6 +574,10 @@ class TwinMixin:
 
     async def async_import_thermostat_history(self, path: str) -> dict[str, int]:
         """Parse a Beestat export and merge it. Returns counts."""
+        async with self._twin_job():
+            return await self._async_import_thermostat_history(path)
+
+    async def _async_import_thermostat_history(self, path: str) -> dict[str, int]:
         self._twin_set_location()
         self.twin_ledger.thermostat = self._twin_thermostat()
         tz = self.twin_ledger.tz
@@ -580,18 +602,18 @@ class TwinMixin:
         try:
             await self.async_resimulate_twin_reference()
         except Exception:  # noqa: BLE001 - the import itself has succeeded
-            _LOGGER.debug("Twin catch-up after import failed", exc_info=True)
+            _LOGGER.warning("Twin catch-up after import failed", exc_info=True)
         try:
             counts["archive_days"] = self.dashboard_archive.merge_days(days)
         except (AttributeError, TypeError, ValueError):
-            _LOGGER.debug("Dashboard archive merge failed", exc_info=True)
+            _LOGGER.warning("Dashboard archive merge failed", exc_info=True)
             counts["archive_days"] = 0
         # Every day of the export, whatever temperature signal it carries: the
         # power fit only needs runtime, and the thermostat's own strip minutes.
         try:
             counts["power_hours"] = self.merge_power_history(days, trusted=True)
         except (AttributeError, TypeError, ValueError):
-            _LOGGER.debug("Power history merge failed", exc_info=True)
+            _LOGGER.warning("Power history merge failed", exc_info=True)
             counts["power_hours"] = 0
         self._twin_summary_cache = None
         # What the import taught about the thermostat (how early it starts, where it
@@ -599,5 +621,5 @@ class TwinMixin:
         try:
             await self.async_force_reoptimize()
         except Exception:  # noqa: BLE001 - the import itself has succeeded
-            _LOGGER.debug("Forecast rebuild after import failed", exc_info=True)
+            _LOGGER.warning("Forecast rebuild after import failed", exc_info=True)
         return counts

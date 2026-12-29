@@ -103,7 +103,14 @@ async def async_setup_entry(
             AuxHeatKwhTodaySensor(coordinator, entry),
             StripEnergySensor(coordinator, entry),
         ]
-    _remove_obsolete_entities(hass, entry)
+    # Entities of a feature that has been turned off, which would stay behind
+    # as permanently unavailable. Only where the options alone decide.
+    turned_off = []
+    if getattr(coordinator, "area_manager", None) is None:
+        turned_off.append("occupied_rooms")
+    if getattr(coordinator, "calendar_occupancy", None) is None:
+        turned_off += ["occupancy_forecast", "preconditioning_status"]
+    _remove_obsolete_entities(hass, entry, turned_off)
     async_add_entities(entities)
 
 
@@ -179,22 +186,22 @@ def _round_or_none(value: Any, digits: int) -> float | None:
         return None
 
 
-def _remove_obsolete_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Drop registry entries for sensors this version no longer provides."""
+def _remove_obsolete_entities(hass: HomeAssistant, entry: ConfigEntry, turned_off: list[str]) -> None:
+    """Drop registry entries for sensors this version or this configuration no longer provides."""
     try:
         from homeassistant.helpers import entity_registry as er
 
         registry = er.async_get(hass)
-        for key in OBSOLETE_SENSOR_KEYS:
+        for key in (*OBSOLETE_SENSOR_KEYS, *turned_off):
             entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{key}")
             if entity_id:
                 registry.async_remove(entity_id)
     except Exception:  # noqa: BLE001 - cleanup must never block setup
-        _LOGGER.debug("Obsolete entity cleanup skipped", exc_info=True)
+        _LOGGER.warning("Obsolete entity cleanup skipped", exc_info=True)
 
 
 class TargetSetpointSensor(OptimizerBaseSensor):
-    """The setpoint the plan holds now."""
+    """The setpoint the house is held to now: the thermostat's own with control off, else the plan's."""
 
     def __init__(self, coordinator, entry):
         super().__init__(coordinator, entry, "target_setpoint", "Target Setpoint")
@@ -1081,7 +1088,7 @@ class ActiveAppliancesSensor(OptimizerBaseSensor):
 
 
 class AuxHeatThresholdSensor(OptimizerBaseSensor):
-    """Learned effective outdoor temp below which aux/emergency heat is likely to activate."""
+    """Outdoor temperature below which backup heat is expected: the entered setting, else the learned one."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -1097,13 +1104,15 @@ class AuxHeatThresholdSensor(OptimizerBaseSensor):
     def native_value(self) -> float | None:
         if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("aux_heat_threshold_f")
+        return (self.coordinator.data.get("aux_threshold_shown") or {}).get("aux_threshold")
 
     @property
     def extra_state_attributes(self) -> dict:
         if self.coordinator.data is None:
             return {}
         return {
+            "source": (self.coordinator.data.get("aux_threshold_shown") or {}).get("aux_threshold_source"),
+            "learned_f": self.coordinator.data.get("aux_heat_threshold_f"),
             "is_learned": self.coordinator.data.get("aux_heat_threshold_learned", False),
             "event_count": self.coordinator.data.get("aux_heat_event_count", 0),
             "learned_hp_watts": self.coordinator.data.get("aux_heat_learned_hp_watts"),

@@ -72,7 +72,7 @@ class CheckpointMixin:
                 if chart.get(mode)
             }
         except Exception:  # noqa: BLE001 - a fact that cannot be read is left out
-            _LOGGER.debug("House facts: thermal model unreadable", exc_info=True)
+            _LOGGER.warning("House facts: thermal model unreadable", exc_info=True)
         learner = getattr(self, "aux_heat_learner", None)
         if learner is not None and learner.is_learned:
             facts["aux_threshold"] = round(learner.threshold_f, 1)
@@ -84,7 +84,7 @@ class CheckpointMixin:
                 if fit.cooling_days >= MIN_BASELINE_DAYS:
                     facts["kwh_per_cdd"] = round(fit.kwh_per_cdd, 3)
         except Exception:  # noqa: BLE001
-            _LOGGER.debug("House facts: energy baseline unreadable", exc_info=True)
+            _LOGGER.warning("House facts: energy baseline unreadable", exc_info=True)
         power = getattr(self, "power_fit", None)
         if power is not None:
             facts["power"] = {
@@ -278,7 +278,7 @@ class CheckpointMixin:
         try:
             self._reprice_stored_days()
         except Exception:  # noqa: BLE001
-            _LOGGER.debug("Re-pricing after removing a checkpoint failed", exc_info=True)
+            _LOGGER.warning("Re-pricing after removing a checkpoint failed", exc_info=True)
         _LOGGER.warning("Checkpoint %s removed; the model from before it is back", cp.id)
         await self._persist_state()
         await self._async_save_power_fit()

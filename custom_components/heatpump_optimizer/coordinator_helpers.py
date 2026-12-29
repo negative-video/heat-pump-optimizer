@@ -37,12 +37,16 @@ from .const import (
 )
 from .engine.comfort import derive_effective_comfort_band
 from .engine.data_types import ScheduleEntry
-from .engine.twin import TYPICAL_SLOT_MINUTES
+from .engine.twin import TYPICAL_SLOT_MINUTES, setpoint_row
+from .faults import clear_fault, note_fault
 from .learning.strip_signal import strip_from_thermostat
 
 LEARNING_PERSIST_INTERVAL_HOURS = 1
 
 _LOGGER = logging.getLogger(__name__)
+
+# Phases that say what the plan is doing.
+_PLAN_PHASES = (PHASE_PRE_COOLING, PHASE_PRE_HEATING, PHASE_COASTING)
 
 
 class HelpersMixin:
@@ -319,6 +323,33 @@ class HelpersMixin:
             previous = entry
         return None
 
+    def _target_setpoint(self, thermo_state: Any, current_entry: ScheduleEntry | None) -> float | None:
+        """The setpoint the house is held to now (°F).
+
+        The thermostat's own while the forecast follows it, and the plan's
+        otherwise. A thermostat holding both setpoints reports the one for
+        the season.
+        """
+        if getattr(self, "_forecast_basis", "plan") != "thermostat":
+            return current_entry.target_temp if current_entry else None
+        if thermo_state is None:
+            return None
+        _, heat, cool = setpoint_row(
+            thermo_state.hvac_mode,
+            thermo_state.target_temp,
+            thermo_state.target_temp_low,
+            thermo_state.target_temp_high,
+        )
+        if heat is None or (cool is not None and self.strategic.mode == "cool"):
+            return cool
+        return heat
+
+    def _published_phase(self) -> str:
+        """The phase, without the plan's steps while the thermostat runs its own program."""
+        if getattr(self, "_forecast_basis", "plan") == "thermostat" and self._phase in _PLAN_PHASES:
+            return PHASE_MAINTAINING
+        return self._phase
+
     def _next_thermostat_change(self, now: datetime) -> ScheduleEntry | None:
         """The thermostat's own next step, from the setpoints the forecast follows."""
         previous: ScheduleEntry | None = None
@@ -575,6 +606,8 @@ class HelpersMixin:
             deviations = []
             for i in range(min(len(current), len(opt_snapshot), 6)):
                 deviations.append(abs(current[i].outdoor_temp - opt_snapshot[i].outdoor_temp))
+            clear_fault(self, "forecast_deviation")
             return max(deviations) if deviations else None
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the next plan is due within hours anyway
+            note_fault(_LOGGER, self, "forecast_deviation", "Could not compare the forecast with the one planned on")
             return None
