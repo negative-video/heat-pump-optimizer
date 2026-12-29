@@ -106,6 +106,9 @@ class Hass:
         self.process = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "homeassistant", "--config", str(self.config), "--log-file", str(log),
             stdout=console, stderr=asyncio.subprocess.STDOUT,
+            # Python looks in the working directory first; started from the repository,
+            # Home Assistant would load the integration there instead of the one under test.
+            cwd=self.config,
         )  # fmt: skip
         self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300))
         deadline = asyncio.get_running_loop().time() + START_TIMEOUT_S
@@ -715,6 +718,11 @@ async def run(integration: Path, config: Path, report: Report) -> None:
         print("Adding the integration", flush=True)
         await hass.start()
         await wait_for_devices(hass)
+        wanted = json.loads((integration / "manifest.json").read_text())["version"]
+        loaded = await hass.ws("manifest/get", integration=DOMAIN)
+        if loaded.get("version") != wanted:
+            raise Stop(f"Home Assistant loaded version {loaded.get('version')}, this is a test of {wanted}")
+        report.note(f"testing version {wanted}")
         await import_meter(hass, rows)
         entry_id = await add_integration(hass, report)
         await save_settings(hass, report, entry_id)
