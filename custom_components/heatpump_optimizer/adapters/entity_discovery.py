@@ -61,6 +61,10 @@ class EntityDiscovery:
                 outdoor_ids.add(area.id)
         return outdoor_ids
 
+    def _entries(self, entity_reg) -> list:
+        """Every registered entity but this integration's own, which it must never be offered back."""
+        return [e for e in entity_reg.entities.values() if getattr(e, "platform", None) != "heatpump_optimizer"]
+
     def _entity_name(self, entry) -> str:
         """Get a human-readable name for an entity registry entry."""
         return entry.name or entry.original_name or entry.entity_id
@@ -78,7 +82,7 @@ class EntityDiscovery:
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "climate" or entry.disabled:
                 continue
             name = self._entity_name(entry)
@@ -108,7 +112,7 @@ class EntityDiscovery:
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "weather" or entry.disabled:
                 continue
             name = self._entity_name(entry)
@@ -138,7 +142,7 @@ class EntityDiscovery:
         outdoor_area_ids = self._get_outdoor_area_ids(area_reg, entity_reg)
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "sensor" or entry.disabled:
                 continue
             if entry.original_device_class != "temperature":
@@ -188,7 +192,7 @@ class EntityDiscovery:
         outdoor_area_ids = self._get_outdoor_area_ids(area_reg, entity_reg)
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "sensor" or entry.disabled:
                 continue
             if entry.original_device_class != "humidity":
@@ -235,7 +239,7 @@ class EntityDiscovery:
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.disabled:
                 continue
             name = self._entity_name(entry)
@@ -276,7 +280,7 @@ class EntityDiscovery:
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "sensor" or entry.disabled:
                 continue
             if entry.original_device_class != "power":
@@ -327,16 +331,13 @@ class EntityDiscovery:
         """
         _, entity_reg = self._get_registries()
         own_device = next(
-            (e.device_id for e in entity_reg.entities.values() if e.entity_id == climate_entity_id),
+            (e.device_id for e in self._entries(entity_reg) if e.entity_id == climate_entity_id),
             None,
         )
-        own_ids = set(self._get_own_ids(entity_reg))
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain not in ("binary_sensor", "input_boolean") or entry.disabled:
-                continue
-            if entry.entity_id in own_ids:
                 continue
             name = self._entity_name(entry)
             haystack = f"{name} {entry.entity_id}".lower().replace("_", " ")
@@ -360,18 +361,12 @@ class EntityDiscovery:
         results.sort(key=lambda s: {"high": 0, "medium": 1, "low": 2}[s.confidence])
         return results
 
-    def _get_own_ids(self, entity_reg) -> list[str]:
-        """This integration's own entities, which must never be suggested back to it."""
-        return [
-            e.entity_id for e in entity_reg.entities.values() if getattr(e, "platform", None) == "heatpump_optimizer"
-        ]
-
     def discover_solar_sensors(self) -> list[EntitySuggestion]:
         """Find solar production power sensors."""
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "sensor" or entry.disabled:
                 continue
             if entry.original_device_class != "power":
@@ -404,7 +399,7 @@ class EntityDiscovery:
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "calendar" or entry.disabled:
                 continue
             name = self._entity_name(entry)
@@ -424,7 +419,7 @@ class EntityDiscovery:
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "sensor" or entry.disabled:
                 continue
             if entry.original_device_class != "wind_speed":
@@ -446,7 +441,7 @@ class EntityDiscovery:
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "sensor" or entry.disabled:
                 continue
             if entry.original_device_class != "irradiance":
@@ -468,7 +463,7 @@ class EntityDiscovery:
         _, entity_reg = self._get_registries()
         results: list[EntitySuggestion] = []
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.domain != "sensor" or entry.disabled:
                 continue
             name = self._entity_name(entry)
@@ -503,7 +498,7 @@ class EntityDiscovery:
 
         _rate_keywords = ("electricity", "rate", "tariff", "price", "kwh", "cost", "energy")
 
-        for entry in entity_reg.entities.values():
+        for entry in self._entries(entity_reg):
             if entry.disabled:
                 continue
 

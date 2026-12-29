@@ -438,3 +438,22 @@ class TestStripHeatDiscovery:
         state.attributes = {"hvac_action": "heating"}
         assert discovery.thermostat_reports_strip_heat("climate.ecobee") is None
         assert discovery.thermostat_reports_strip_heat(None) is None
+
+
+class TestOwnEntities:
+    """The energy page offered the integration's own power sensor, then refused to save it."""
+
+    @pytest.mark.parametrize(
+        ("method", "entity_id", "device_class"),
+        [
+            ("discover_power_sensors", "sensor.heat_pump_optimizer_hvac_power", "power"),
+            ("discover_temp_sensors", "sensor.heat_pump_optimizer_indoor_temperature", "temperature"),
+            ("discover_electricity_rate_sensors", "sensor.heat_pump_optimizer_energy_cost", "monetary"),
+            ("discover_strip_heat_sensors", "binary_sensor.heat_pump_optimizer_aux_heat_running", None),
+        ],
+    )
+    def test_never_offered_back(self, method, entity_id, device_class):
+        own = _make_entity(entity_id, device_class=device_class, platform="heatpump_optimizer")
+        other = _make_entity(entity_id.replace("optimizer", "maker"), device_class=device_class)
+        found = [s.entity_id for s in getattr(_make_discovery([own, other]), method)()]
+        assert found == [other.entity_id]

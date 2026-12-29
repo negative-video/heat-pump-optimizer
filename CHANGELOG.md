@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Next change with control off.** It named the plan's next step, which the thermostat was never going to take. It now shows the thermostat's own next change.
+- **Energy, price and carbon settings.** Without a power sensor chosen, the page filled in the integration's own power sensor and then refused to save it. Its own sensors are never suggested now, on any page.
+- **Humidity and thermostat profile settings.** Both pages refused to save unless a sensor or profile entity was chosen. They can be left blank now, and a chosen profile entity can be cleared.
+
 ## 0.15.2
 
 ### Fixed

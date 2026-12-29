@@ -1522,7 +1522,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
         """Thermostat comfort profile control (home/away/sleep presets)."""
         if user_input is not None:
             user_input = self._strip_empty_strings(user_input)
-            self._options.update(user_input)
+            self._update_options(user_input, (CONF_PROFILE_ENTITY,))
             return self.async_create_entry(title="", data=self._options)
 
         return self.async_show_form(
@@ -1559,7 +1559,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                     ),
                     vol.Optional(
                         CONF_PROFILE_ENTITY,
-                        default=self._options.get(CONF_PROFILE_ENTITY, ""),
+                        description={"suggested_value": self._options.get(CONF_PROFILE_ENTITY)},
                     ): selector.EntitySelector(
                         selector.EntitySelectorConfig(
                             domain=["select"],
@@ -2305,13 +2305,13 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
             except (ValueError, TypeError):
                 pass
 
-        current_temp = existing_pairs[0]["temp_entity"] if existing_pairs else ""
-        current_hum = existing_pairs[0]["humidity_entity"] if existing_pairs else ""
+        current_temp = existing_pairs[0]["temp_entity"] if existing_pairs else None
+        current_hum = existing_pairs[0]["humidity_entity"] if existing_pairs else None
 
         schema: dict = {
             vol.Optional(
                 "squelch_temp_entity",
-                default=current_temp,
+                description={"suggested_value": current_temp},
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(
                     domain="sensor",
@@ -2320,7 +2320,7 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
             ),
             vol.Optional(
                 "squelch_humidity_entity",
-                default=current_hum,
+                description={"suggested_value": current_hum},
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(
                     domain="sensor",
