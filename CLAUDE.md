@@ -32,6 +32,8 @@ old code and see it fail. A note is only for what a check cannot hold.
 - **Better is measured, not argued.** A change to what is learned or predicted has to
   beat the released version on real history: `python3 tools/backtest.py`. Look at the
   days it got worse, not only the average. The tag hook runs it.
+- **A forecast miss has a cause.** Read `docs/dev/house-physics.md` before changing the
+  house model or the simulated thermostat: what was measured, and how to measure it.
 - **Every home updates from an older version.** `test-house-upgrade` updates a lived-in
   house and compares what was learned before and after.
 - **With control off, the plan is not what happens.** Anything published about now or
@@ -67,8 +69,11 @@ forecasting, also run the local checks. The first two are gitignored and need `t
 - `python3 tools/replay_check.py` — replays the house's real recorder history through
   this checkout and fails on an unphysical model. The tag hook runs it when it exists.
 - `python3 tools/forecast_sanity.py` — checks the live model and its published forecast.
-- `python3 tools/backtest.py` — fails when this checkout predicts the thermostat history in
-  `docs/internal/` (private, local only) worse than the released version. The tag hook runs it.
+- `python3 tools/backtest.py` — fails when this checkout predicts the history in
+  `docs/internal/` (private, local only) worse than the released version: the thermostat's
+  schedule, the twin, and the forecast the panel shows, through the real coordinator
+  (`tools/forecast_backtest.py`). The tag hook runs it. A new learner the forecast uses has
+  to be fed in `House.cycle` there, or its effect is not scored.
 
 ## Architecture
 - 44+ Python modules across 5 packages: `adapters/`, `controllers/`, `engine/`, `learning/`, root

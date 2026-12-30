@@ -29,7 +29,8 @@ run all three and STOP on a failure:
   fails when the model that comes out is not physical. v0.6.0 passed every
   test and failed this.
 - `python3 tools/backtest.py` fails when this version predicts the owner's
-  thermostat history worse than the released one.
+  history worse than the released one, the published forecast included. It
+  takes about three minutes.
 - `python3 tools/forecast_sanity.py` checks the model the live install has
   now, and its published forecast.
 

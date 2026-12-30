@@ -5,14 +5,16 @@ Passing tests say the code does what was meant. They do not say that what was
 meant is better: giving every day of the week its own schedule was the obvious
 fix for an early Friday, passed its tests, and predicted 20 months of a real
 thermostat worse than what it replaced. This runs both versions over that
-history and fails when the checkout is worse.
+history and fails when the checkout is worse. It scores the thermostat's
+schedule, the twin, and the forecast the panel shows (forecast_backtest.py).
 
 Usage:
     python3 tools/backtest.py                    # this checkout against origin/main
     python3 tools/backtest.py --repo PATH --against REF
 
-The history is Beestat exports in docs/internal/, which are private and stay on
-the owner's computer. Exit status: 0 no worse, 1 worse, 2 no history here.
+The history is Beestat exports in docs/internal/, and rooms.db there with what
+Home Assistant kept of the room sensors. Both are private and stay on the
+owner's computer. Exit status: 0 no worse, 1 worse, 2 no history here.
 """
 
 from __future__ import annotations
@@ -25,6 +27,9 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import forecast_backtest  # noqa: E402
+
 HISTORY = "Beestat*.csv"
 # Worse by less than this share is not told apart from chance.
 SLACK = 0.03
@@ -35,6 +40,7 @@ SCORES = {
     "twin_daily_error": "heat pump energy a day, share off",
     "twin_gain": "heat pump energy in all, share off",
     "twin_indoor": "indoor temperature, F off",
+    **forecast_backtest.SCORES,
 }
 
 
@@ -44,7 +50,7 @@ def score(repo: Path, files: list[str]) -> dict[str, float]:
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
-    import conftest  # noqa: F401  (stands in for Home Assistant)
+    forecast_backtest.load_integration(repo)  # stands in for Home Assistant
 
     from custom_components.heatpump_optimizer.engine import twin
     from custom_components.heatpump_optimizer.engine.thermostat_schedule import expected_entries
@@ -90,9 +96,16 @@ def worse(released: dict[str, float], checkout: dict[str, float]) -> list[str]:
     """The scores on which the checkout does worse than the released version."""
     found = []
     for name, label in SCORES.items():
-        was, now = released[name], checkout[name]
-        # A total that is right to within the slack is right.
-        if now > was * (1 + SLACK) and not (name == "twin_gain" and now <= SLACK):
+        was, now = released.get(name), checkout.get(name)
+        if was is None:
+            continue  # nothing in this history to score it on
+        if now is None:
+            found.append(f"{label}: no longer scored, released version {was:.3g}")
+            continue
+        slack = forecast_backtest.LOOSE.get(name, SLACK)
+        # What is right to within this is right, however little it was before.
+        enough = {"twin_gain": SLACK, **forecast_backtest.ENOUGH}.get(name, 0.0)
+        if now > was * (1 + slack) and now > enough:
             found.append(f"{label}: {now:.3g}, released version {was:.3g}")
     return found
 
@@ -109,25 +122,39 @@ def main() -> int:
         print("no thermostat history on this computer, nothing to compare")
         return 2
     if args.score:
-        print(json.dumps(score(args.repo.resolve(), files)))
+        repo = args.repo.resolve()
+        print(json.dumps(score(repo, files) | forecast_backtest.score(repo, files, args.history.resolve())))
         return 0
 
-    def run(repo: Path) -> dict[str, float]:
+    def start(repo: Path) -> subprocess.Popen:
         command = [sys.executable, __file__, "--score", "--repo", str(repo), "--history", str(args.history)]
-        done = subprocess.run(command, capture_output=True, text=True)
-        if done.returncode:
-            raise SystemExit(f"could not score {repo}:\n{done.stderr[-1500:]}")
-        return json.loads(done.stdout.splitlines()[-1])
+        return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def result(name: str, running: subprocess.Popen) -> dict[str, float]:
+        out, err = running.communicate()
+        if running.returncode:
+            raise SystemExit(f"could not score {name}:\n{err[-1500:]}")
+        return json.loads(out.splitlines()[-1])
 
     with tempfile.TemporaryDirectory() as folder:
         archive = subprocess.run(
             ["git", "-C", str(args.repo), "archive", args.against], capture_output=True, check=True
         ).stdout
         subprocess.run(["tar", "-x", "-C", folder], input=archive, check=True)
-        released = run(Path(folder))
-    checkout = run(args.repo.resolve())
+        # Side by side: each takes minutes.
+        ours, theirs = start(args.repo.resolve()), start(Path(folder))
+        try:
+            released = result(args.against, theirs)
+            checkout = result(str(args.repo), ours)
+        finally:
+            ours.kill()
+            theirs.kill()
     for name, label in SCORES.items():
-        print(f"  {label}: {checkout[name]:.3g} (released {released[name]:.3g})")
+        if name in checkout and name in released:
+            print(f"  {label}: {checkout[name]:.3g} (released {released[name]:.3g})")
+    for name, label in forecast_backtest.REFERENCE.items():
+        if name in checkout:
+            print(f"  for comparison, {label}: {checkout[name]:.3g}")
     problems = worse(released, checkout)
     if problems:
         print("FAIL: worse than the released version on real history")
