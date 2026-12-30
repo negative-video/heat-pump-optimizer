@@ -958,7 +958,6 @@ async def run(integration: Path, config: Path, report: Report, older: Path | Non
             # What the panel then asks of the owner: the same history, imported again. It has to bring
             # what the older version did not keep. 0.17.0 kept a house's old strip starts through this.
             again = await hass.action(DOMAIN, "import_thermostat_history", {"path": str(export)}, response=True)
-            await wait_for_replay(hass, report)
             await hass.cycle(1)
             learned = ((await hass.ws(f"{DOMAIN}/dashboard")).get("twin") or {}).get("model") or {}
             starts, counted = learned.get("strip_starts") or (0, 0)
