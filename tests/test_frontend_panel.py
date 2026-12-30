@@ -339,3 +339,15 @@ def test_new_copy_has_no_em_dash():
     block = src[start : src.index("function renderHome(")]
     body = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("//"))
     assert "\u2014" not in body
+
+
+def test_an_updated_home_is_told_to_import_its_history_again():
+    """What an older version learned holds no stored heat. Nothing else would tell the owner."""
+    old, new = (
+        _node_eval(
+            f"U = context({_hass('°F')}); renderHouse({{model: {{}}, twin: {{model: {{before_stored_heat: {flag}}}}}}}, {{full: 800}})"
+        )
+        for flag in ("true", "false")
+    )
+    assert "Import your thermostat history again" in old
+    assert "Import your thermostat history again" not in new

@@ -303,6 +303,7 @@ class TwinMixin:
             initial_hvac_on=running is not None,
             initial_mode=running,
             initial_run_minutes=ledger.heat_run_minutes if running == "heat" else None,
+            initial_air=ledger.air.units,
         )
 
     # -- sensors -----------------------------------------------------------
@@ -582,6 +583,7 @@ class TwinMixin:
             tmp._open = live._open
             tmp._last_sample = live._last_sample
             tmp._heat_run_min = live._heat_run_min
+            tmp.air, tmp._blowing = live.air, live._blowing
         tmp.metered_backfilled = tmp.metered_backfilled or live.metered_backfilled
         tmp.prune()
         tmp.share_recent()

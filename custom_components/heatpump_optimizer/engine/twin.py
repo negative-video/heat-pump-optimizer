@@ -31,6 +31,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 from .data_types import ForecastPoint, ScheduleEntry
+from .moving_air import AirTracker, MovingAir, blown
 from .performance_model import PerformanceModel
 from .thermal_simulator import ThermalSimulator
 
@@ -171,6 +172,11 @@ class DayInputs:
     # The thermostat's heating runs as ``HeatRunTracker`` saw them: lists of
     # rows under "starts", "stops" and "strips".
     heat_runs: dict[str, list[list]] = field(default_factory=dict)
+    # How far blown air had moved the reading at each top of the hour and at
+    # the day's end (``MovingAir.top``). Empty where it was not kept.
+    air_top: list[list[float] | None] = field(default_factory=list)
+    # The heat the house held as the day began (``twin_house.stored_at_start``), carried from day to day.
+    stored_start: float | None = None
 
     @property
     def start(self) -> datetime:
@@ -215,6 +221,8 @@ class DayInputs:
             price=list(data["price"]) if "price" in data else list(empty_f),
             metered_wh=list(data["metered_wh"]) if "metered_wh" in data else list(empty_f),
             humidity=list(data["humidity"]) if data.get("humidity") else [],
+            stored_start=data.get("stored_start"),
+            air_top=[None if v is None else list(v) for v in data.get("air_top") or []],
             heat_runs={k: [list(r) for r in v] for k, v in (data.get("heat_runs") or {}).items()},
         )
 
@@ -283,6 +291,7 @@ class DayResult:
     end_temp: float
     cool_min_hourly: list[float] = field(default_factory=list)
     aux_min_hourly: list[float] = field(default_factory=list)
+    end_stored: float | None = None  # what the walls and floors hold at the end (engine/twin_house.py)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -973,6 +982,7 @@ def run_scenario(
     sun: list[tuple] | None = None,
     preheat: bool = False,
     early_pace: float | None = None,
+    stored: float | None = None,
 ) -> DayResult | None:
     """Simulate one arm's schedule over one day.
 
@@ -983,7 +993,9 @@ def run_scenario(
 
     ``sun`` is the day's sun series (``twin_house.sun_series``), shared by
     every arm. A model with ``with_sun`` gets its own copy reading from it,
-    so arms never share mutable state.
+    so arms never share mutable state. ``stored`` is the stored heat it
+    starts with: the arm's own from the day before, or the real house's
+    (``twin_house.stored_at_start``).
 
     Returns None when the day cannot be simulated (fewer than 20 hourly
     outdoor readings).
@@ -992,7 +1004,7 @@ def run_scenario(
         return None
     start = inputs.start
     if hasattr(model, "with_sun"):
-        model = model.with_sun(sun, start)
+        model = model.with_sun(sun, start, stored)
     forecast = build_forecast(inputs)
     entries = schedule_entries(schedule, start, inputs.minutes)
     # The physics runs on H; the simulated thermostat compares H + b(t), the
@@ -1034,6 +1046,7 @@ def run_scenario(
         end_temp=end_temp,
         cool_min_hourly=cool,
         aux_min_hourly=aux,
+        end_stored=None if simulator.end_stored is None else round(simulator.end_stored, 3),
     )
 
 
@@ -1051,6 +1064,7 @@ def run_continuous(
     *,
     model_for: Callable[[DayInputs], object] | None = None,
     sun_for: Callable[[DayInputs, DayInputs | None], list[tuple] | None] | None = None,
+    stored_for: Callable[[DayInputs, DayInputs | None], float | None] | None = None,
     preheat: bool = False,
     **schedule_kwargs,
 ) -> list[dict]:
@@ -1065,7 +1079,8 @@ def run_continuous(
 
     ``model_for(day)``, when given, picks each day's model (the twin house
     model of the other fold); a None from it leaves the day unsimulated.
-    ``sun_for(day, prev_day)`` builds the day's sun series.
+    ``sun_for(day, prev_day)`` builds the day's sun series and
+    ``stored_for(day, prev_day)`` the stored heat of a day that starts afresh.
 
     Returns one dict per input day: ``{"date", "simulated", "warmup",
     "results": {arm: DayResult}}``.
@@ -1073,7 +1088,7 @@ def run_continuous(
     wanted = list(arms)
     out: list[dict] = []
     prev_day: DayInputs | None = None
-    prev_end: dict[str, float] = {}
+    prev_end: dict[str, tuple[float, float | None]] = {}
     for d in sorted(days, key=lambda x: x.date):
         record: dict = {"date": d.date, "simulated": False, "warmup": False, "results": {}}
         out.append(record)
@@ -1085,19 +1100,18 @@ def run_continuous(
         record["warmup"] = not continuing
         sun = sun_for(d, prev_day) if sun_for is not None else None
         schedules = arm_schedules(d, **schedule_kwargs)
-        ends: dict[str, float] = {}
+        ends: dict[str, tuple[float, float | None]] = {}
+        real = (d.indoor_start, stored_for(d, prev_day) if stored_for is not None else None)
         for arm in wanted:
             sched = schedules.get(arm)
             if sched is None:
                 continue
-            start_temp = prev_end.get(arm, prev_end.get("replay")) if continuing else None
-            if start_temp is None:
-                start_temp = d.indoor_start
-            res = run_scenario(day_model, d, sched, start_temp, sun, preheat=preheat and arm != "plan")
+            start_temp, stored = prev_end.get(arm, prev_end["replay"]) if continuing else real
+            res = run_scenario(day_model, d, sched, start_temp, sun, preheat=preheat and arm != "plan", stored=stored)
             if res is None:
                 continue
             record["results"][arm] = res
-            ends[arm] = res.end_temp
+            ends[arm] = (res.end_temp, res.end_stored)
         record["simulated"] = "replay" in record["results"]
         prev_day, prev_end = d, ends if record["simulated"] else {}
     return out
@@ -1354,7 +1368,7 @@ def _num(value: str | None) -> float | None:
 
 HEAT_RUN_IDLE_MIN = 10.0  # a start counts after the compressor has been off this long
 HEAT_RUN_WATCH_MIN = 25.0  # how long after a start the reading is followed (strips come at 30)
-HEAT_RUN_MIN_WATCH = 15.0  # a shorter look says nothing about the sag
+HEAT_RUN_MIN_WATCH = 15.0  # a shorter look says nothing about how far the reading falls
 STEP_LEAD_MIN_F = 1.5  # a setpoint rise this large is a step the thermostat may start early for
 
 
@@ -1529,6 +1543,9 @@ class _DayBuilder:
         self.heat_run_min = 0.0
         self.last_utc: datetime | None = None
         self.runs = HeatRunTracker()
+        self.air = AirTracker()
+        self.moved = MovingAir()  # carried across midnight like ``heat_run_min``
+        self.air_top: list[list[float] | None] = [None] * n
 
     @staticmethod
     def _note(acc: dict, h: int, minute: float, value: float) -> None:
@@ -1588,6 +1605,10 @@ class _DayBuilder:
                 self._run[3] += 1
         else:
             self._close_run()
+        if self.air_top[h] is None and minute - h * 60 < STEP_MINUTES:
+            self.air_top[h] = self.moved.top()
+        self.moved.step(STEP_MINUTES, blown(_beestat_action(row), aux > 0))
+        self.air.note(STEP_MINUTES, action=_beestat_action(row), aux=aux > 0, reading=step.house, outdoor=outdoor)
         heating = comp_mode == "heat" and comp > 0
         self.heat_run_min = self.heat_run_min + STEP_MINUTES if heating else 0.0
 
@@ -1655,7 +1676,8 @@ class _DayBuilder:
                 if any(self.hum_n)
                 else []
             ),
-            heat_runs=self.runs.finish(),
+            heat_runs=self.runs.finish() | self.air.finish(),
+            air_top=[*self.air_top, self.moved.top()],
         )
 
 
@@ -1749,6 +1771,7 @@ def parse_beestat_csv(lines: Iterable[str], tz: tzinfo | str) -> list[DayInputs]
             if prev_builder is not None:
                 builder.heat_run_min = prev_builder.heat_run_min
                 builder.last_utc = prev_builder.last_utc
+                builder.moved = MovingAir(prev_builder.moved.units)
         rooms = {
             name[: -len(_SENSOR_SUFFIX)]: value
             for name in sensor_columns

@@ -1812,6 +1812,10 @@ function renderHouse(d, L) {
   const checked = l1
     ? `Indoor forecasts miss by about ±${tempDiff(l1.mae, 1)} an hour ahead${lLast && lLast !== l1 ? ` and ±${tempDiff(lLast.mae, 1)} at ${lLast.lead} hours` : ""}, over ${plural(Math.round(ver.span_days || 0), "day", "days")}.`
     : "No forecast scores yet.";
+  // Days an earlier version summed do not say how much heat the house holds.
+  const again = ((d.twin || {}).model || {}).before_stored_heat
+    ? " The model was learned before it could tell how much heat your house holds. Import your thermostat history again to add that."
+    : "";
   return `${tiles([
     tile("Time constant", fmt(M.time_constant_h, 0), { unit: "h", sub: "drift toward outdoors" }),
     M.aux_threshold_learned ? tile("Backup heat below", fmt(tA(M.aux_threshold), 0), { unit: unitName(), sub: M.aux_threshold_source === "thermostat" ? "thermostat setting" : "learned" }) : "",
@@ -1824,7 +1828,7 @@ function renderHouse(d, L) {
     })}
   </div>
   ${card("Changed the house?", details("house-add-checkpoint", "Record new windows, insulation or equipment", checkpointForm()), { cls: "details-card" })}
-  ${howWeKnow(esc(checked), [
+  ${howWeKnow(esc(checked + again), [
     checkpointProof(d),
     ["house-lead", "Forecast error by how far ahead", `<p class="note">Indoor forecast error by lead time, against assuming no change.${ver.samples ? ` ${fmt(ver.samples, 0)} samples.` : ""}</p>` + leadChart(ver, L.full, 220)],
     ["house-bias-hour", "Bias by hour of day", `<p class="note">Actual minus forecast, one hour ahead. Below the line, the house was colder than forecast.</p>` + biasChart(ver.by_hour || [], "bias-hour", L.full, (r) => String(r.hour).padStart(2, "0"), 3)],

@@ -170,14 +170,14 @@ class TestFrostInTheSimulator:
 
 
 class TestThermostatReading:
-    """The thermostat's own start band and the sag in its reading during a run."""
+    """The thermostat's own start band, and what moving air does to its reading during a run."""
 
     RULE = {"runtime_min": 30.0, "lockout_f": 32.0, "start_gap_f": 1.5}
     # Compressor holds the house level, strips add 3 F/hr, idle loses 1 F/hr.
     LEVEL = [1.0, 0.0, 0, 0, 3.0, 0.0, -1.0, 0, 0, 0, 0, 0]
 
     def test_starts_at_its_own_gap_and_stops_at_the_setpoint(self):
-        model = _model(self.LEVEL, reading={"on_f": 1.0, "off_f": 0.0, "sag_f": 0.0})
+        model = _model(self.LEVEL, reading={"on_f": 1.0, "off_f": 0.0})
         pts = _run(model, start=67.5, outdoor=45.0)
         first = next(p for p in pts if p.hvac_running)
         assert 68.0 - first.indoor_temp >= 1.0
@@ -185,22 +185,23 @@ class TestThermostatReading:
         assert plain[0].hvac_running is False and plain[1].hvac_running  # the symmetric half degree
 
     def test_stops_at_the_setpoint_not_above_it(self):
-        model = _model(reading={"on_f": 1.0, "off_f": 0.0, "sag_f": 0.0})
+        model = _model(reading={"on_f": 1.0, "off_f": 0.0})
         pts = _run(model, start=66.0, outdoor=45.0, hours=9)
         assert max(p.indoor_temp for p in pts) <= 68.05
 
-    def test_a_house_one_degree_short_gets_strips_once_the_reading_sags(self):
-        """Level with the compressor and a degree short: the sag is what makes it 1.5."""
-        sagging = _model(self.LEVEL, aux_rule=self.RULE, reading={"on_f": 1.0, "off_f": 0.0, "sag_f": 0.6})
-        level = _model(self.LEVEL, aux_rule=self.RULE, reading={"on_f": 1.0, "off_f": 0.0, "sag_f": 0.0})
+    def test_a_house_one_degree_short_gets_strips_once_the_reading_dips(self):
+        """Level with the compressor and a degree short: the dip is what makes it 1.5."""
+        dip = {"heat": {"f": [-0.6, 0.0]}}
+        sagging = _model(self.LEVEL, aux_rule=self.RULE, reading={"on_f": 1.0, "off_f": 0.0}, air=dip)
+        level = _model(self.LEVEL, aux_rule=self.RULE, reading={"on_f": 1.0, "off_f": 0.0})
         assert any(p.aux_running for p in _run(sagging, start=66.9))
         assert not any(p.aux_running for p in _run(level, start=66.9))
 
-    def test_the_sag_is_not_in_the_reported_temperature(self):
-        model = _model(self.LEVEL, reading={"on_f": 1.0, "off_f": 0.0, "sag_f": 0.6})
-        pts = _run(model, start=66.9, outdoor=45.0)
-        running = [p for p in pts if p.hvac_running][:6]
-        assert all(abs(p.indoor_temp - 66.9) < 0.01 for p in running)
+    def test_the_forecast_shows_the_dip_and_the_house_does_not(self):
+        model = _model(self.LEVEL, reading={"on_f": 1.0, "off_f": 0.0}, air={"heat": {"f": [-0.6, 0.0]}})
+        running = [p for p in _run(model, start=66.9, outdoor=45.0) if p.hvac_running][:9]
+        assert running[0].indoor_temp == 66.9 and running[-1].indoor_temp < 66.4
+        assert all(abs(p.house_temp - 66.9) < 0.01 for p in running)
 
     def test_no_reading_learned_changes_nothing(self):
         a = _run(_model(aux_rule=self.RULE), start=64.0)
@@ -280,7 +281,8 @@ class TestRunTracker:
                 f'"{ts}",{300 if on else 0},0,{"heat" if on else "off"},0,0,0,0,off,heat,{temp},50,30,70,,Home,74,60'
             )
         d = parse_beestat_csv(io.StringIO("\n".join(lines)), UTC)[0]
-        assert d.heat_runs == {"starts": [[1.4, 0.0, 30.0]], "stops": [[1.4, 0.0]]}
+        assert {k: d.heat_runs[k] for k in ("starts", "stops")} == {"starts": [[1.4, 0.0, 30.0]], "stops": [[1.4, 0.0]]}
+        assert d.heat_runs["air_heat"] == [[0.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0]]  # flat at 58.6 from the first sample
         assert DayInputs.from_dict(d.to_dict()).heat_runs == d.heat_runs
 
     def test_live_days_carry_their_runs(self):
@@ -311,14 +313,11 @@ class TestLearnedReading:
     def test_start_and_fall_from_the_usual_run(self):
         rows = [[0.9, 0.2, 40.0]] * 10 + [[1.0, 0.6, 30.0]] * 11 + [[1.1, 1.4, 20.0]] * 10 + [[5.0, 3.0, 20.0]] * 30
         got = learn_reading({"starts": rows})
-        assert got == {"on_f": 1.0, "off_f": 0.0, "sag_f": 0.6, "runs": 31}
-
-    def test_no_sag_without_enough_looks(self):
-        assert learn_reading({"starts": [[1.0, None, 30.0]] * 25})["sag_f"] == 0.0
+        assert got == {"on_f": 1.0, "off_f": 0.0, "runs": 31}
 
     def test_kept_in_range(self):
         got = learn_reading({"starts": [[2.9, 2.5, 30.0]] * 25})
-        assert got["on_f"] == 2.0 and got["sag_f"] == 1.5
+        assert got["on_f"] == 2.0
 
     def test_stop_point_from_the_last_sample_of_its_runs(self):
         """0.4 short and gaining 0.3 a sample: it stopped about 0.2 short."""
@@ -348,7 +347,7 @@ class TestLearnedReading:
         day = _frost_day("2026-01-10", 85.0, 0.2)
         day.heat_runs = {"starts": STARTS}
         assert fit.note_runs(day) is True and fit.note_runs(day) is False
-        assert fit.reading() == {"on_f": 1.0, "off_f": 0.0, "sag_f": 0.6, "runs": 25}
+        assert fit.reading() == {"on_f": 1.0, "off_f": 0.0, "runs": 25}
         back = TwinFit.from_dict(fit.to_dict())
         assert back.reading() == fit.reading() and back.note_runs(day) is False
 

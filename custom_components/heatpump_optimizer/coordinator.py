@@ -187,6 +187,7 @@ from .engine.performance_model import PerformanceModel
 from .engine.precondition_planner import PreconditionPlanner
 from .engine.rates import plan_from_fields, rates_vary
 from .engine.thermal_simulator import ThermalSimulator
+from .engine.twin_house import HouseModel
 from .faults import clear_fault, note_fault
 from .learning.ab_trial import (
     DEFAULT_PERIOD_DAYS as AB_TRIAL_DEFAULT_PERIOD_DAYS,
@@ -275,6 +276,7 @@ class HeatPumpOptimizerCoordinator(
         self._monitor_only = monitor_only
         # What the published indoor forecast simulates: the optimizer's
         # "plan", the "thermostat"'s own schedule, or "passive" drift.
+        self._forecast_model = "tables"  # or "house", once the twin has days enough
         self._forecast_basis = "plan"
         self.climate_entity_id = climate_entity_id
         self.weather_entity_id = weather_entity_id
@@ -1620,9 +1622,12 @@ class HeatPumpOptimizerCoordinator(
         # A drift line fitted on a few hours can land anywhere (31 F was seen
         # three hours into learning, which planned cooling on a freezing
         # morning), so it is only adopted once the fit has enough data.
+        # The house model, where there is one, knows it from the same fit as the rest.
         profiler_data = self.profiler.to_profile_data()
         profiler_bp = profiler_data.get("balance_point", {}).get("resist")
-        if profiler_bp is not None and self.profiler.has_sufficient_data("resist"):
+        if isinstance(active_model, HouseModel):
+            self.strategic.resist_balance_point = active_model.resist_balance_point
+        elif profiler_bp is not None and self.profiler.has_sufficient_data("resist"):
             self.strategic.resist_balance_point = profiler_bp
         elif not self.profiler.has_sufficient_data("resist"):
             self.strategic.resist_balance_point = self.model.resist_balance_point or 50.0
@@ -1680,6 +1685,7 @@ class HeatPumpOptimizerCoordinator(
         # Forecasting the plan instead ran 2.4 F cold a day ahead on a house
         # whose thermostat recovers hours before the plan would.
         self._forecast_basis = "plan"
+        self._forecast_model = "house" if isinstance(active_model, HouseModel) else "tables"
         own_sim = None
         if schedule and schedule.simulation and not self._optimizer_would_control:
             try:
@@ -2480,9 +2486,12 @@ class HeatPumpOptimizerCoordinator(
         shipped nine EKF states, which were not separately identifiable and so
         were not meaningful to move between installs.
         """
+        fit = self.twin_ledger.fit
         return {
             "confidence": round(self.profiler.confidence() * 100, 1),
             "observations": self.profiler.total_observations,
+            # The model in use once there is one. It is made from this home's own days, so it is not imported.
+            "house_model": fit.summary() if fit is not None else None,
             "parameters": self._thermal_profile().as_dict(),
             "profiler": self.profiler.to_dict(),
         }
@@ -2628,10 +2637,12 @@ class HeatPumpOptimizerCoordinator(
         )
 
     def _get_active_model(self):
-        """Get the performance model for optimization.
+        """The one model of this house, for the forecast and the plan.
 
-        Profiler first, conservative static defaults second. There is no
-        third option any more.
+        The fit the twin's savings are made with (``TwinFit``), from the
+        moment there are days enough to make it. Before that, and for what
+        those days do not tell, the profiler's tables, and conservative
+        static defaults before there are any.
 
         The EKF used to sit between them, which meant the least trustworthy
         model took over at exactly the moment data was scarcest. It was
@@ -2643,4 +2654,5 @@ class HeatPumpOptimizerCoordinator(
         """
         profiler_model = self.profiler.to_performance_model()
         model = profiler_model if profiler_model is not None else self.model
-        return self._apply_strip_rule(self._apply_power_fit(model))
+        model = self._apply_strip_rule(self._apply_power_fit(model))
+        return self.twin_ledger.live_model(model) or model

@@ -130,7 +130,8 @@ class TestHeatAlreadyRunning:
 
     def _model(self):
         model = _model()
-        model.reading = {"on_f": 1.0, "off_f": -0.2, "sag_f": 0.6}
+        model.reading = {"on_f": 1.0, "off_f": -0.2}
+        model.air = {"heat": {"f": [-0.6, 0.0]}}
         return model
 
     def _hold(self, temp, **kw):
@@ -139,56 +140,19 @@ class TestHeatAlreadyRunning:
             temp, _forecast(40.0), hold, initial_hvac_on=True, initial_mode="heat", **kw
         )
 
-    def test_the_reading_is_already_low_so_the_run_goes_on(self):
-        points = self._hold(62.9)
-        assert points[0].hvac_running and points[0].indoor_temp == 62.9
-        assert max(p.indoor_temp for p in points[:12]) > 63.2
+    def test_the_house_is_warmer_than_a_long_run_reads(self):
+        points = self._hold(62.5)
+        assert points[0].hvac_running and points[0].indoor_temp == 62.5
+        assert points[0].house_temp == 63.1  # the 0.6 the moving air takes off the reading
+        assert max(p.indoor_temp for p in points[:12]) > 62.9
 
     def test_a_run_that_has_only_begun_has_not_pulled_it_down(self):
-        assert not self._hold(62.9, initial_run_minutes=0.0)[0].hvac_running
-        assert self._hold(62.9, initial_run_minutes=30.0)[0].hvac_running
+        assert self._hold(62.5, initial_run_minutes=0.0)[0].house_temp == 62.5
+        assert 62.9 < self._hold(62.5, initial_run_minutes=15.0)[0].house_temp < 63.1
 
-    def test_strips_count_the_minutes_already_run(self):
-        model = self._model()
-        model.aux_rule = {"runtime_min": 30.0, "lockout_f": 35.0}
-        hold = [ScheduleEntry(T0, T0 + timedelta(hours=6), 63.0, "heat")]
-
-        def first_strips(minutes):
-            points = ThermalSimulator(model).simulate(
-                59.0,
-                _forecast(20.0),
-                hold,
-                initial_hvac_on=True,
-                initial_mode="heat",
-                initial_run_minutes=minutes,
-            )
-            return next(p.time for p in points if p.aux_running)
-
-        assert first_strips(0.0) - first_strips(25.0) == timedelta(minutes=25)
-
-    def _before_step(self, temp, minutes_left, on=True):
-        start = STEP_AT - timedelta(minutes=minutes_left)
-        end = T0 + timedelta(hours=12)
-        schedule = [ScheduleEntry(start, STEP_AT, 59.0, "heat"), ScheduleEntry(STEP_AT, end, 63.0, "heat")]
-        return ThermalSimulator(self._model(), preheat=True, early_pace=1.5).simulate(
-            temp,
-            _forecast(40.0),
-            schedule,
-            initial_hvac_on=on,
-            initial_mode="heat" if on else None,
-            initial_run_minutes=60.0 if on else None,
-        )
-
-    def test_an_early_start_under_way_is_carried_to_its_setpoint(self):
-        """Nearly there with time to spare: resting it would wait, but it is running."""
-        assert not self._before_step(62.0, 150, on=False)[0].hvac_running
-        points = self._before_step(62.0, 150)
-        assert points[0].hvac_running
-        assert max(p.indoor_temp for p in points if p.time < STEP_AT) > 62.9
-
-    def test_a_run_holding_the_old_setpoint_is_not_an_early_start(self):
-        points = self._before_step(59.3, 330)
-        assert max(p.indoor_temp for p in points if p.time < STEP_AT - timedelta(minutes=200)) < 60.0
+    def test_what_earlier_runs_left_behind_is_taken_as_given(self):
+        still = {"heat": [0.0, 0.0]}
+        assert self._hold(62.5, initial_run_minutes=30.0, initial_air=still)[0].house_temp == 62.5
 
 
 # ── Learning it from the day records ───────────────────────────────

@@ -27,6 +27,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..dashboard_archive import fit_runtime_to_weather
+from ..engine.moving_air import AirTracker, MovingAir, blown
 from ..engine.twin import (
     DEFAULT_REFERENCE_COOL_F,
     DEFAULT_REFERENCE_HEAT_F,
@@ -58,7 +59,7 @@ from ..engine.twin import (
     typical_slots,
     weighted_mean,
 )
-from ..engine.twin_house import TwinFit
+from ..engine.twin_house import HouseModel, TwinFit, carry_stored, follow, hour_value, stored_at_start
 
 # ── Tunables (section 5) ─────────────────────────────────────────────
 
@@ -163,8 +164,8 @@ def _arm_label(key: str, cooling: bool, ref_heat: float, ref_cool: float, short:
 SCHEMA_VERSION = 2
 
 _LOGGER = logging.getLogger(__name__)
-# Bumped when the simulated thermostat's strip or early start logic changes, so stored days run again.
-RULE_VERSION = 4
+# Bumped when the house model or the simulated thermostat's strip or early start logic changes, so stored days run again.
+RULE_VERSION = 5
 
 
 def _r(value: float | None, digits: int = 2) -> float | None:
@@ -204,6 +205,8 @@ class _LiveDay:
         self.sun_up: list[bool | None] = [None] * n
         self.sun_dist = [99.0] * n
         self.top: list[float | None] = [None] * n
+        self.air_top: list[list[float] | None] = [None] * n
+        self.air_end: list[float] | None = None
         self.heat = [0.0] * n
         self.cool = [0.0] * n
         self.aux = [0.0] * n
@@ -219,6 +222,7 @@ class _LiveDay:
         self.aux_runs: list[list] = []
         self.run: list | None = None  # [start, end, out_sum, out_n, comp_before, gap]
         self.runs = HeatRunTracker()
+        self.air = AirTracker()
 
     def add(
         self,
@@ -243,6 +247,7 @@ class _LiveDay:
         plan: tuple | None,
         heat_run_min: float,
         humidity: float | None = None,
+        air_top: list[float] | None = None,
     ) -> None:
         minute = (now - self.start).total_seconds() / 60.0
         h = int(minute // 60)
@@ -258,6 +263,7 @@ class _LiveDay:
             self.in_n[h] += 1
             if self.top[h] is None and minute - h * 60 < STEP_MINUTES:
                 self.top[h] = indoor
+                self.air_top[h] = air_top
         if offset is not None:
             self.off_sum[h] += offset
             self.off_n[h] += 1
@@ -291,6 +297,7 @@ class _LiveDay:
             setpoint=heat_sp if mode in ("heat", "heat_cool") else None,
             outdoor=outdoor,
         )
+        self.air.note(dt, action=action, aux=aux_active, reading=indoor, outdoor=outdoor)
         if heating:
             self.heat[h] += dt
         elif action == "cooling":
@@ -367,8 +374,11 @@ class _LiveDay:
             covered_min=round(self.covered, 1),
             metered_kwh=round(self.metered_wh / 1000.0, 3) if self.metered_any else None,
             source="live",
-            heat_runs=self.runs.finish() if hours is None else self.runs.snapshot(),
+            heat_runs=(
+                self.runs.finish() | self.air.finish() if hours is None else self.runs.snapshot() | self.air.snapshot()
+            ),
             indoor_top=self.top[:n],
+            air_top=[*self.air_top[:n], self.air_end],
             offset=[round(self.off_sum[h] / self.off_n[h], 2) if self.off_n[h] else None for h in range(n)],
             co2=[round(self.co2_sum[h] / self.co2_n[h], 1) if self.co2_n[h] else None for h in range(n)],
             price=[round(self.price_sum[h] / self.price_n[h], 5) if self.price_n[h] else None for h in range(n)],
@@ -381,9 +391,10 @@ class _LiveDay:
         )
 
     def to_dict(self) -> dict:
-        d = {k: v for k, v in self.__dict__.items() if k not in ("start", "runs")}
+        d = {k: v for k, v in self.__dict__.items() if k not in ("start", "runs", "air")}
         d["start"] = self.start.isoformat()
         d["runs"] = self.runs.to_dict()
+        d["air"] = self.air.to_dict()
         return d
 
     @classmethod
@@ -394,6 +405,9 @@ class _LiveDay:
                 continue
             if k == "runs":
                 out.runs = HeatRunTracker.from_dict(v)
+                continue
+            if k == "air":
+                out.air = AirTracker.from_dict(v)
                 continue
             if hasattr(out, k):
                 setattr(out, k, v)
@@ -614,6 +628,8 @@ class TwinLedger:
         self._open: _LiveDay | None = None
         self._last_sample: datetime | None = None
         self._heat_run_min = 0.0
+        self.air = MovingAir()  # how far blown air has the sensors reading from the house
+        self._blowing: str | None = None
         self._today_cache: tuple[str, dict] | None = None
         self._preheat_cache: tuple[tuple[int, str], bool] | None = None
         self._early_cache: tuple[tuple[int, str], list[tuple[str, float]]] | None = None
@@ -784,16 +800,17 @@ class TwinLedger:
         if model is None:
             return None
         prev_date = (date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat()
-        start = ((self.records.get(prev_date) or {}).get(BEFORE_KEY) or {}).get("end")
+        start, stored = _start_of((self.records.get(prev_date) or {}).get(BEFORE_KEY), inputs, prev)
         sched = arm_schedules(inputs, tz=self.tz, step=self.degree_step)["replay"]
         res = run_scenario(
             model,
             inputs,
             sched,
-            inputs.indoor_start if start is None else start,
+            start,
             self.prior_fit.sun_for(inputs, prev),
             preheat=self.preheat,
             early_pace=self.early_pace_on(inputs.date),
+            stored=stored,
         )
         return None if res is None else _arm_summary(res, inputs, self._prior_watts() or watts)
 
@@ -938,6 +955,13 @@ class TwinLedger:
             now = now.replace(tzinfo=UTC)
         local_day = now.astimezone(self.tz).date()
         finished: DayInputs | None = None
+        # What ran since the last sample is what that sample said was running.
+        if self._last_sample is not None:
+            since = (now - self._last_sample).total_seconds() / 60.0
+            self.air.step(max(since, 0.0), self._blowing)
+        self._blowing = blown(hvac_action, bool(aux_active))
+        if self._open is not None:
+            self._open.air_end = self.air.top()
         if self._open is not None and self._open.date != local_day.isoformat():
             finished = self._open.finish()
             self._pending_watts[finished.date] = dict(self._open.watt)
@@ -982,6 +1006,7 @@ class TwinLedger:
             plan=plan,
             heat_run_min=self._heat_run_min,
             humidity=outdoor_humidity,
+            air_top=self.air.top(),
         )
         self._heat_run_min = self._heat_run_min + dt if hvac_action == "heating" else 0.0
         if finished is None:
@@ -1030,6 +1055,7 @@ class TwinLedger:
         """
         prev = self.inputs.get((date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat())
         self.inputs[inputs.date] = inputs
+        carry_stored([prev, inputs] if prev is not None else [inputs])
         if self.in_era(inputs.date):
             self.fit.add_day(inputs, prev, next_top)
         self.share_recent()
@@ -1132,7 +1158,7 @@ class TwinLedger:
             return rec
         prev_date = (date.fromisoformat(inputs.date) - timedelta(days=1)).isoformat()
         prev_rec = self.records.get(prev_date)
-        prev_ends = {a: r["end"] for a, r in prev_rec["arms"].items()} if prev_rec and prev_rec.get("simulated") else {}
+        prev_ends = prev_rec["arms"] if prev_rec and prev_rec.get("simulated") else {}
         continuing = "replay" in prev_ends
         rec["warmup"] = not continuing
         preheat = self.preheat
@@ -1146,16 +1172,17 @@ class TwinLedger:
         for arm, sched in schedules.items():
             if arms is not None and arm not in arms:
                 continue
-            start = prev_ends.get(arm, prev_ends.get("replay")) if continuing else None
+            start, stored = _start_of(prev_ends.get(arm, prev_ends.get("replay")), inputs, prev)
             res = run_scenario(
                 model,
                 inputs,
                 sched,
-                inputs.indoor_start if start is None else start,
+                start,
                 sun,
                 # The plan's setpoints would be written as holds, which a thermostat does not start early for.
                 preheat=preheat and arm != "plan",
                 early_pace=pace,
+                stored=stored,
             )
             if res is None:
                 continue
@@ -1294,6 +1321,12 @@ class TwinLedger:
         house_days = [d for d in days if d.signal == "house"]
         new = sorted((d for d in house_days if d.date not in self.records), key=lambda d: d.date)
         skipped = len(house_days) - len(new)
+        if self.fit.before_stored_heat:
+            # The export holds the days an earlier version summed without stored heat.
+            self.fit.relearn(
+                [d for d in house_days if self.in_era(d.date) and d.date not in self.inputs]
+                + [i for d, i in self.inputs.items() if self.in_era(d)]
+            )
         self.fit.add_days([d for d in new if self.in_era(d.date)])
         # Frost hours come from every day of the export, the ones merged
         # before included: an older import kept no humidity.
@@ -1364,6 +1397,34 @@ class TwinLedger:
         """Give the fit the days this ledger still holds in full, of the house as it is now."""
         self.fit.use_recent(i for d, i in self.inputs.items() if self.in_era(d))
 
+    def live_model(self, base: Any) -> HouseModel | None:
+        """The house from the last cycle on, for the forecast and the plan.
+
+        ``base`` is the model of the lookup tables, for what the days do not
+        tell yet. None until the days tell enough.
+        """
+        now = self._last_sample
+        if now is None or self._open is None:
+            return None
+        # With the hours given it is a look: without them it would end the runs being followed.
+        today = self._open.finish(self._open.hours)
+        yesterday = self.inputs.get((date.fromisoformat(today.date) - timedelta(days=1)).isoformat())
+
+        def cloud_before(t: datetime) -> float | None:
+            for day in (today, yesterday):
+                if day is not None and t >= day.start:
+                    return hour_value(day, t, "cloud")
+            return None
+
+        stored = stored_at_start(today, yesterday)
+        if stored is None:
+            return None
+        into = (now - today.start).total_seconds() / 3600.0
+        hour = min(int(into), today.hours - 1)
+        stored = follow(stored, today.indoor[:hour])
+        stored = follow(stored, today.indoor[hour : hour + 1], share=min(into - hour, 1.0))
+        return self.fit.live_model(base, now, stored, cloud_before)
+
     def _thermostat_for(self, inputs: DayInputs) -> dict | None:
         """The thermostat settings a day is simulated with: none for an import."""
         return None if inputs.source == "import" else (self.thermostat or None)
@@ -1372,11 +1433,11 @@ class TwinLedger:
         """What a stored run was simulated with, so a change runs the day again."""
         t = self.thermostat or {}
         keys = ("aux_max_outdoor_f", "comp_min_outdoor_f", "outdoor_night_offset_f")
-        # The learned start band and sag, coarsely: a small drift is not worth a re-run.
+        # The learned start band, coarsely: a small drift is not worth a re-run.
         reading = self.fit.reading() if self.fit is not None else None
         learned = ""
         if reading is not None:
-            half = [reading.get(k) for k in ("on_f", "off_f", "sag_f", "release_f")]
+            half = [reading.get(k) for k in ("on_f", "off_f", "release_f")]
             learned = "/".join("" if v is None else f"{round(v * 2) / 2:g}" for v in half)
         return (
             f"{RULE_VERSION}|"
@@ -1502,13 +1563,10 @@ class TwinLedger:
             if model is None:
                 rec["stale_reference"] = True
                 continue
-            start = None
-            if prev_rec and prev_rec.get("simulated"):
-                start = (prev_rec["arms"].get("reference") or prev_rec["arms"].get("replay") or {}).get("end")
+            arms = prev_rec["arms"] if prev_rec and prev_rec.get("simulated") else {}
+            start, stored = _start_of(arms.get("reference") or arms.get("replay"), inputs, prev)
             sched = arm_schedules(inputs, ref_heat=ref_heat, ref_cool=ref_cool).get("reference")
-            res = run_scenario(
-                model, inputs, sched, inputs.indoor_start if start is None else start, self.fit.sun_for(inputs, prev)
-            )
+            res = run_scenario(model, inputs, sched, start, self.fit.sun_for(inputs, prev), stored=stored)
             if res is not None:
                 rec["arms"]["reference"] = _arm_summary(res, inputs, _watts_of(rec))
                 rec["ref"] = [ref_heat, ref_cool]
@@ -1815,7 +1873,7 @@ class TwinLedger:
         sums = {n: {"e": 0.0, "cost": 0.0, "aux_h": 0.0, "late_h": 0.0} for n in SETBACK_DEPTHS}
         priced = True
         counted = 0
-        ends: dict[int, float] = {}
+        ends: dict[int, dict] = {}
         prev_date: str | None = None
         for d in dates:
             inputs = self.inputs[d]
@@ -1825,18 +1883,21 @@ class TwinLedger:
                 continue
             linked = prev_date is not None and (date.fromisoformat(d) - date.fromisoformat(prev_date)).days == 1
             continuing = linked and len(ends) == len(SETBACK_DEPTHS)
-            sun = self.fit.sun_for(inputs, self.inputs.get(prev_date) if linked else None)
+            prev = self.inputs.get(prev_date) if linked else None
+            sun = self.fit.sun_for(inputs, prev)
             watts = _watts_of(self.records[d])
             day: dict[int, dict] = {}
             for n in SETBACK_DEPTHS:
+                start, stored = _start_of(ends.get(n) if continuing else None, inputs, prev)
                 res = run_scenario(
                     model,
                     inputs,
                     depth_schedule(inputs, program, n * step, self.tz, cooling),
-                    ends[n] if continuing else inputs.indoor_start,
+                    start,
                     sun,
                     preheat=preheat,
                     early_pace=self.early_pace_on(d),
+                    stored=stored,
                 )
                 if res is None:
                     break
@@ -1850,11 +1911,12 @@ class TwinLedger:
                     "aux_h": res.aux_h,
                     "late_h": comfort_miss_hours(res.indoor_hourly, inputs, program, self.tz, cooling),
                     "end": res.end_temp,
+                    "stored": res.end_stored,
                 }
             if len(day) < len(SETBACK_DEPTHS):
                 ends, prev_date = {}, None
                 continue
-            ends, prev_date = {n: day[n]["end"] for n in SETBACK_DEPTHS}, d
+            ends, prev_date = day, d
             if not continuing:
                 continue
             counted += 1
@@ -1951,7 +2013,7 @@ class TwinLedger:
         sums = {k: {"e": 0.0, "cost": 0.0, "aux_h": 0.0, "short_h": 0.0, "changed": 0} for k in keys}
         priced = True
         counted = 0
-        ends: dict[str, float] = {}
+        ends: dict[str, dict] = {}
         prev_date: str | None = None
         for d in dates:
             inputs = self.inputs[d]
@@ -1962,7 +2024,8 @@ class TwinLedger:
                 continue
             linked = prev_date is not None and (date.fromisoformat(d) - date.fromisoformat(prev_date)).days == 1
             continuing = linked and len(ends) == len(keys)
-            sun = self.fit.sun_for(inputs, self.inputs.get(prev_date) if linked else None)
+            prev = self.inputs.get(prev_date) if linked else None
+            sun = self.fit.sun_for(inputs, prev)
             watts = _watts_of(self.records[d])
             real = replay_schedule(inputs)
             later = later_schedule(inputs, self.tz)
@@ -1982,14 +2045,16 @@ class TwinLedger:
             day: dict[str, dict] = {}
             for key in keys:
                 run_model, schedule, early, changed = runs[key]
+                start, stored = _start_of(ends.get(key) if continuing else None, inputs, prev)
                 res = run_scenario(
                     run_model,
                     inputs,
                     schedule,
-                    ends[key] if continuing else inputs.indoor_start,
+                    start,
                     sun,
                     preheat=early,
                     early_pace=self.early_pace_on(d),
+                    stored=stored,
                 )
                 if res is None:
                     break
@@ -2003,12 +2068,13 @@ class TwinLedger:
                     "aux_h": res.aux_h,
                     "short_h": res.off_setpoint_h,
                     "end": res.end_temp,
+                    "stored": res.end_stored,
                     "changed": changed,
                 }
             if len(day) < len(keys):
                 ends, prev_date = {}, None
                 continue
-            ends, prev_date = {k: day[k]["end"] for k in keys}, d
+            ends, prev_date = day, d
             if not continuing:
                 continue
             counted += 1
@@ -2412,6 +2478,8 @@ class TwinLedger:
             "open": self._open.to_dict() if self._open is not None else None,
             "last_sample": self._last_sample.isoformat() if self._last_sample else None,
             "heat_run_min": self._heat_run_min,
+            "air": {k: [round(u, 3) for u in v] for k, v in self.air.units.items()},
+            "blowing": self._blowing,
             "metered_backfilled": self.metered_backfilled,
             "degree_step": self.degree_step,
             "typical": self.typical,
@@ -2455,6 +2523,8 @@ class TwinLedger:
             except ValueError:
                 out._last_sample = None
         out._heat_run_min = float(data.get("heat_run_min", 0.0))
+        out.air = MovingAir(data.get("air"))
+        out._blowing = data.get("blowing") or None
         out.metered_backfilled = bool(data.get("metered_backfilled", False))
         out.degree_step = float(data.get("degree_step", 1.0) or 1.0)
         typical = data.get("typical")
@@ -2466,6 +2536,9 @@ class TwinLedger:
         out.prior = data.get("prior") if isinstance(data.get("prior"), dict) else {}
         if data.get("prior_fit"):
             out.prior_fit = TwinFit.from_dict(data["prior_fit"], lat=fit.lat, lon=fit.lon)
+        carry_stored(out.inputs.values())
+        if out.fit.before_stored_heat:
+            out.fit.relearn(i for d, i in out.inputs.items() if out.in_era(d))
         out.share_recent()
         return out
 
@@ -2481,6 +2554,19 @@ def _priced(kwh_by_hour: list[float], inputs: DayInputs) -> dict:
     return {"price_w": _r(price, 5), "co2_w": _r(co2, 1)}
 
 
+def _start_of(before: dict | None, inputs: DayInputs, prev: DayInputs | None) -> tuple[float, float | None]:
+    """``(house, stored heat)`` a run starts the day with: where the same run ended the day before, else the real house's."""
+    start = (before or {}).get("end")
+    if start is None:
+        return inputs.indoor_start, stored_at_start(inputs, prev)
+    stored = before.get("stored")
+    # A run kept by a version without stored heat: the real house's, moved by as much as the air was.
+    if stored is None:
+        real = stored_at_start(inputs, prev)
+        stored = start if real is None or inputs.indoor_start is None else real + start - inputs.indoor_start
+    return start, stored
+
+
 def _arm_summary(res: DayResult, inputs: DayInputs, watts: Watts) -> dict:
     kwh = hourly_kwh(res.heat_min_hourly, res.cool_min_hourly, res.aux_min_hourly, watts)
     return {
@@ -2490,6 +2576,7 @@ def _arm_summary(res: DayResult, inputs: DayInputs, watts: Watts) -> dict:
         "in": round(res.indoor_mean, 2),
         "off_h": round(res.off_setpoint_h, 2),
         "end": round(res.end_temp, 3),
+        **({} if res.end_stored is None else {"stored": res.end_stored}),
         **_priced(kwh, inputs),
     }
 

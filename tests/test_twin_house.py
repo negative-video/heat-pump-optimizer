@@ -26,6 +26,7 @@ from custom_components.heatpump_optimizer.engine.twin_house import (
     TwinHouseModel,
     fit_rows,
     fold_of,
+    follow,
     learn_aux_rule,
     solve,
     sun_position,
@@ -35,8 +36,9 @@ from custom_components.heatpump_optimizer.learning.twin_ledger import TwinLedger
 
 LAT, LON = 40.0, -80.0
 
-# heat, heat*Tout, cool, cool*Tout, aux, k, const, roof, wall, roof_lag2, wall_lag2, all_lag8
-TRUE_BETA = [0.4, 0.035, -6.0, 0.04, 3.0, 0.05, 0.5, 0.0, 1.2, 0.0, 0.0, 0.8]
+# heat, heat*Tout, cool, cool*Tout, aux, k, const, roof, wall, roof_lag2, wall_lag2, all_lag8, stored heat,
+# and the moved air, which these days have none of (tests/test_moving_air.py)
+TRUE_BETA = [0.4, 0.035, -6.0, 0.04, 3.0, 0.05, 0.5, 0.0, 1.2, 0.0, 0.0, 0.8, 0.06, 0.0, 0.0, 0.0, 0.0]
 
 
 def _blank_day(day: str, outdoor: list[float], **kw) -> DayInputs:
@@ -64,19 +66,19 @@ def _blank_day(day: str, outdoor: list[float], **kw) -> DayInputs:
     return DayInputs(**base)
 
 
-def _x(d: DayInputs, h: int, sun: list[tuple]) -> list[float]:
+def _x(d: DayInputs, h: int, sun: list[tuple], kept: float) -> list[float]:
     seg = sun[h * 12 : (h + 1) * 12]
     sm = [sum(t[j] for t in seg) / 12 for j in range(5)]
     fh, fc, fa = d.heat_min[h] / 60, d.cool_min[h] / 60, d.aux_min[h] / 60
     tout = d.outdoor[h]
-    return [fh, fh * tout, fc, fc * tout, fa, tout - d.indoor[h], 1.0, *sm]
+    return [fh, fh * tout, fc, fc * tout, fa, tout - d.indoor[h], 1.0, *sm, kept, 0.0, 0.0, 0.0, 0.0]
 
 
 def _synthetic_days(n_days: int, beta: list[float], wall_az: int, first: str = "2026-06-01", seed: int = 7):
     """Days whose hourly indoor changes are exactly ``x . beta``."""
     rng = random.Random(seed)
     days: list[DayInputs] = []
-    top = 72.0
+    top = stored = 72.0
     prev = None
     d0 = date.fromisoformat(first)
     for k in range(n_days):
@@ -92,9 +94,12 @@ def _synthetic_days(n_days: int, beta: list[float], wall_az: int, first: str = "
         d = _blank_day(day, outdoor, heat_min=heat, cool_min=cool, aux_min=aux)
         sun = sun_series(d, prev, LAT, LON, wall_az)
         tops = [top]
+        d.stored_start = stored
         for h in range(24):
             d.indoor[h] = tops[h] + rng.uniform(-0.5, 0.5)
-            tops.append(tops[h] + sum(a * b for a, b in zip(_x(d, h, sun), beta, strict=True)))
+            before, stored = stored, follow(stored, (d.indoor[h],))
+            x = _x(d, h, sun, (before + stored) / 2 - d.indoor[h])
+            tops.append(tops[h] + sum(a * b for a, b in zip(x, beta, strict=True)))
         d.indoor_top = tops[:24]
         d.indoor_start = tops[0]
         top = tops[24]
@@ -109,7 +114,7 @@ class TestSolve:
         s = Sums()
         for _ in range(2000):
             x = [rng.random(), rng.random() * 40, rng.random(), rng.random() * 90, rng.random()]
-            x += [rng.uniform(-40, 30), 1.0] + [rng.random() for _ in range(5)]
+            x += [rng.uniform(-40, 30), 1.0] + [rng.random() for _ in range(N_COEF - 7)]
             s.add(x, sum(a * b for a, b in zip(x, TRUE_BETA, strict=True)))
         beta = s.solve()
         for got, want in zip(beta, TRUE_BETA, strict=True):

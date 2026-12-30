@@ -14,6 +14,8 @@ tools/*
 !tools/validate.py
 !tools/release_lock.py
 !tools/backtest.py
+!tools/forecast_backtest.py
+!tools/physical_checks.py
 docs/internal/
 .claude/plans/
 .claude/settings.local.json

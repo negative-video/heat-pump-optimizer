@@ -1,4 +1,8 @@
-"""Twin house model: rates fitted from the home's own history, with delayed sun.
+"""The house model: rates fitted from the home's own history, with stored heat and delayed sun.
+
+One model for everything that asks what the house will do: the forecast, the
+plan and the twin's savings (``HouseModel`` for the first two, ``TwinHouseModel``
+for the third; the physics is ``_HousePhysics``, once).
 
 Pure Python: no Home Assistant imports and no numpy. Design of record:
 ``docs/internal/TWIN_STATS_SPEC.md`` sections 3.5 and 3.6.
@@ -12,10 +16,15 @@ stored and released hours later, tracks it.
 
 Model, all rates in F/hr per 5-minute step::
 
-    drift = k * (T_out - T_in) + c + s . sun(t)
+    drift = k * (T_out - T_in) + c + s . sun(t) + g * (T_stored - T_in)
     heat  = a_h + b_h * T_out + drift          compressor heating (net)
     cool  = a_c + b_c * T_out + drift          cooling (net)
     aux   = heat + a_x                         strips on top of the compressor
+
+``T_stored`` is the heat held in walls, floors and furniture, taken as the
+indoor temperature seen through a 12 h lag. Without it a run warms the air too
+slowly at first, the air stays warm too long after one, and a forecast a day
+ahead was no better than assuming no change (docs/dev/house-physics.md).
 
 ``sun(t)`` is five features: clear-sky sun on the roof and on one wall
 (``wall_az``, picked from the data), the same two through a 2 h lag, and their
@@ -32,9 +41,8 @@ house read in a hallway and one bedroom cools more slowly at night than the
 same house read in six rooms. How little the rest then counts is not assumed:
 it is the weight that best predicts recent days the fit did not see.
 
-Known limits, stated rather than fixed: one thermal node (stored heat appears
-only through the sun lags), sun is clear-sky scaled by cloud cover, and the
-fit is linear in outdoor temperature.
+Known limits, stated rather than fixed: sun is clear-sky scaled by cloud cover,
+and the fit is linear in outdoor temperature.
 """
 
 from __future__ import annotations
@@ -42,9 +50,13 @@ from __future__ import annotations
 import copy
 import math
 import statistics
-from collections.abc import Iterable
-from datetime import date, datetime, timedelta
+from collections.abc import Callable, Iterable
+from datetime import UTC, date, datetime, timedelta
 
+from .data_types import ForecastPoint
+from .moving_air import FITTED, IMPORTED, N_TAUS, learn_air
+from .moving_air import MODES as AIR_KINDS
+from .performance_model import MIN_DRIFT_SLOPE, PerformanceModel
 from .twin import STEP_MINUTES, STEPS_PER_HOUR, DayInputs
 
 # ── Tunables ──────────────────────────────────────────────────────────
@@ -55,6 +67,12 @@ SUN_LAG_SLOW_H = 8.0
 # slow time constants, so the state at midnight no longer depends on where
 # the filter started.
 SUN_LEAD_IN_H = 72
+# How far the stored heat trails the air. Checked from 6 to 40 h on 20 months of
+# a thermostat and on six room sensors: 12 is within 2% of the best on both.
+STORED_LAG_H = 12.0
+# The fit looks at the change over this many hours. Over a single one the
+# thermostat's own noise and the dip at the start of a run weigh too much.
+ROW_SPAN_H = 2
 
 WALL_AZIMUTHS = (0, 45, 90, 135, 180, 225, 270, 315)
 
@@ -62,11 +80,13 @@ TWIN_FIT_HALF_LIFE_DAYS = 365.0
 TWIN_FIT_MIN_DAYS = 14
 TWIN_FIT_MIN_MODE_H = 20.0
 TWIN_FIT_MAX_DATES = 800
+AIR_ROUNDS = 3
+LIVE_MIN_AUX_H = 5.0  # strip hours before the live model uses its own figure for them
 
 # What the older days may count for beside the house's own recent ones. Never
 # nothing: they carry the seasons the recent days have not seen.
-RECENT_WEIGHTS = (1.0, 0.3, 0.1, 0.03)
-RECENT_MIN_DAYS = 5  # recent days per fold before they can outweigh the rest
+RECENT_WEIGHTS = (1.0, 0.3, 0.1, 0.03, 0.01, 0.003)
+RECENT_MIN_DAYS = 1  # recent days per fold before they can outweigh the rest
 RECENT_SLACK = 1.05  # the largest weight that predicts within this of the best one
 
 TWIN_AUX_MIN_STARTS = 10
@@ -87,15 +107,12 @@ AUX_START_GAP_RANGE_F = (0.5, 3.0)
 AUX_DEFAULT_RUNTIME_MIN = 30.0
 
 # The thermostat's own behaviour in heating, from its runs
-# (``DayInputs.heat_runs``): where it starts and stops the compressor, how far
-# its reading sags while the compressor runs alone, how early it starts for a
-# scheduled step, and whether strips stage back down.
+# (``DayInputs.heat_runs``): where it starts and stops the compressor, and
+# whether strips stage back down.
 READING_MIN_RUNS = 20
-READING_MIN_DIPS = 10
 READING_MAX_ROWS = 600  # of each kind
 READING_GAP_RANGE_F = (0.3, 2.0)
 READING_OFF_RANGE_F = (-0.5, 1.0)
-READING_SAG_MAX_F = 1.5
 READING_MIN_STRIP_ENDS = 8
 
 # Frost. Between these outdoor temperatures a humid hour frosts the outdoor
@@ -130,13 +147,24 @@ FEATURES = (
     "roof_lag2",
     "wall_lag2",
     "all_lag8",
+    "stored_minus_tin",
+    # How far blown air moves the reading, F: given to the fit (``learn_air``), not found by it.
+    "air_heat_fast",
+    "air_heat_slow",
+    "air_cool_fast",
+    "air_cool_slow",
 )
 N_COEF = len(FEATURES)
 N_SUN = 5
-_I_HEAT, _I_COOL, _I_CONST = 0, 2, 6
+_I_HEAT, _I_COOL, _I_AUX, _I_CONST, _I_STORED = 0, 2, 4, 6, 12
+N_HOUSE = 13  # the house's own coefficients; those of the air near the sensors follow
+N_AIR = N_COEF - N_HOUSE
+N_COEF_BEFORE_STORED = 12  # sums kept by versions without stored heat
 
 _STEP = timedelta(minutes=STEP_MINUTES)
 _ZERO_SUN = (0.0,) * N_SUN
+_STORED_KEEP_STEP = math.exp(-STEP_MINUTES / 60.0 / STORED_LAG_H)
+_STORED_KEEP_HOUR = math.exp(-1.0 / STORED_LAG_H)
 
 
 # ── Sun geometry ──────────────────────────────────────────────────────
@@ -199,7 +227,7 @@ def cloud_factor(cloud: float | None) -> float:
     return 1 - 0.75 * c**3.4
 
 
-def _hour_value(day: DayInputs | None, t: datetime, attr: str):
+def hour_value(day: DayInputs | None, t: datetime, attr: str):
     if day is None:
         return None
     idx = int((t - day.start).total_seconds() // 3600)
@@ -216,6 +244,7 @@ def sun_series_all(
     lon: float,
     azimuths: Iterable[int] = WALL_AZIMUTHS,
     cache: dict | None = None,
+    hour_before: bool = False,
 ) -> dict[int, list[tuple]]:
     """Sun features for every step of the day, for each wall azimuth.
 
@@ -225,17 +254,35 @@ def sun_series_all(
     cloud cover for its hours when that day is given and clear sky before
     that. The result depends on time and weather only, so every arm of a day
     gets the same series. ``cache`` (any dict) memoizes sun positions across
-    calls.
+    calls. ``hour_before`` starts it an hour early, for ``fit_rows``.
     """
-    azs = tuple(azimuths)
+    prev_ok = prev_inputs is not None and _follows(prev_inputs, inputs)
     start = inputs.start
-    n_out = inputs.hours * STEPS_PER_HOUR + 1
+
+    def cloud_at(t: datetime) -> float | None:
+        if t >= start:
+            return hour_value(inputs, t, "cloud")
+        return hour_value(prev_inputs, t, "cloud") if prev_ok else None
+
+    lead = STEPS_PER_HOUR if hour_before else 0
+    n_out = lead + inputs.hours * STEPS_PER_HOUR + 1
+    return sun_path(start - _STEP * lead, n_out, lat, lon, azimuths, cloud_at, cache)
+
+
+def sun_path(
+    start: datetime,
+    n_out: int,
+    lat: float,
+    lon: float,
+    azimuths: Iterable[int],
+    cloud_at: Callable[[datetime], float | None],
+    cache: dict | None = None,
+) -> dict[int, list[tuple]]:
+    """``sun_series_all`` for any ``n_out`` steps from ``start``, with cloud cover from ``cloud_at``."""
+    azs = tuple(azimuths)
     lead = SUN_LEAD_IN_H * STEPS_PER_HOUR
     a_fast = 1 - math.exp(-STEP_MINUTES / (SUN_LAG_FAST_H * 60))
     a_slow = 1 - math.exp(-STEP_MINUTES / (SUN_LAG_SLOW_H * 60))
-    prev_ok = (
-        prev_inputs is not None and (date.fromisoformat(inputs.date) - date.fromisoformat(prev_inputs.date)).days == 1
-    )
     lag_r = 0.0
     lag_w = dict.fromkeys(azs, 0.0)
     lag_all = dict.fromkeys(azs, 0.0)
@@ -249,11 +296,7 @@ def sun_series_all(
             if cache is not None:
                 cache[key] = pos
         elev, az_sun = pos
-        if i >= 0:
-            cloud = _hour_value(inputs, t, "cloud")
-        else:
-            cloud = _hour_value(prev_inputs, t, "cloud") if prev_ok else None
-        beam = clear_sky(elev) * cloud_factor(cloud)
+        beam = clear_sky(elev) * cloud_factor(cloud_at(t)) if elev > 0 else 0.0
         if elev > 0:
             roof = beam * math.sin(math.radians(elev)) + 0.1 * beam
             cos_e = math.cos(math.radians(elev))
@@ -277,9 +320,10 @@ def sun_series(
     lon: float,
     wall_az: int,
     cache: dict | None = None,
+    hour_before: bool = False,
 ) -> list[tuple]:
     """``sun_series_all`` for one wall azimuth."""
-    return sun_series_all(inputs, prev_inputs, lat, lon, (wall_az,), cache)[wall_az]
+    return sun_series_all(inputs, prev_inputs, lat, lon, (wall_az,), cache, hour_before)[wall_az]
 
 
 # ── Fit rows ──────────────────────────────────────────────────────────
@@ -293,32 +337,107 @@ def fit_valid(inputs: DayInputs) -> bool:
     return have >= FIT_MIN_OUTDOOR_FRAC * inputs.hours
 
 
-def fit_rows(inputs: DayInputs, sun: list[tuple], next_top: float | None = None) -> list[tuple[list[float], float]]:
-    """``(x, y)`` per usable hour: ``y`` is the change in indoor temperature
-    from the top of the hour to the top of the next one (F/hr)."""
-    tops = list(inputs.indoor_top) if inputs.indoor_top else [None] * inputs.hours
-    tops = tops[: inputs.hours] + [None] * max(0, inputs.hours - len(tops))
-    tops.append(next_top)
-    rows = []
+def _follows(prev: DayInputs, day: DayInputs) -> bool:
+    return (date.fromisoformat(day.date) - date.fromisoformat(prev.date)).days == 1
+
+
+def stored_at_start(day: DayInputs, prev: DayInputs | None = None) -> float | None:
+    """The stored heat at the start of ``day``: as carried, else from the day before it.
+
+    Without either it starts at the day's own mean, which is what a house that
+    has been living the same way for days has stored.
+    """
+    if day.stored_start is not None:
+        return day.stored_start
+    linked = prev is not None and _follows(prev, day)
+    readings = [v for v in (prev.indoor if linked else day.indoor) if v is not None]
+    if not readings:
+        return stored_at_start(day) if linked else day.indoor_start
+    if not linked:
+        return sum(readings) / len(readings)
+    return follow(stored_at_start(prev), readings)
+
+
+def carry_stored(days: Iterable[DayInputs]) -> None:
+    """Give each day what the days before it left stored. Over a day the house forgets only most of it."""
+    prev = None
+    for day in sorted(days, key=lambda d: d.date):
+        if day.stored_start is None:
+            level = stored_at_start(day, prev)
+            day.stored_start = None if level is None else round(level, 2)
+        prev = day
+
+
+def follow(stored: float, hourly: Iterable[float | None], share: float = 1.0) -> float:
+    """The stored heat after these hours of indoor temperature, or after ``share`` of each."""
+    keep = _STORED_KEEP_HOUR**share
+    for v in hourly:
+        if v is not None:
+            stored = v + (stored - v) * keep
+    return stored
+
+
+def fit_rows(
+    inputs: DayInputs,
+    sun: list[tuple],
+    next_top: float | None = None,
+    prev: DayInputs | None = None,
+) -> list[tuple[list[float], float]]:
+    """``(x, y)`` per usable stretch of ``ROW_SPAN_H`` hours ending in this day.
+
+    One starts each hour: ``y`` is the change in indoor temperature from its
+    first top of the hour to its last, in F/hr. With the day before (``prev``)
+    and a ``sun`` that starts an hour early, the stretch across midnight is
+    there too. Left out, the hours after an
+    evening setback counted half, and the fit came out too warm.
+    """
+    level = stored_at_start(inputs, prev)
+    if level is None:
+        return []
+    hours: list[list[float] | None] = []
+    tops: list[float | None] = []
+    moved: list[list[float] | None] = []
+    lead = len(sun) - inputs.hours * STEPS_PER_HOUR - 1
+    if lead == STEPS_PER_HOUR and prev is not None and _follows(prev, inputs):
+        h = prev.hours - 1
+        tin = prev.indoor[h] if h < len(prev.indoor) else None
+        before = level if tin is None else tin + (level - tin) / _STORED_KEEP_HOUR
+        hours.append(_hour_row(prev, h, sun[:lead], before, level))
+        tops.append(prev.indoor_top[h] if h < len(prev.indoor_top) else None)
+        moved.append(prev.air_top[h] if h < len(prev.air_top) else None)
     for h in range(inputs.hours):
-        t0, t1 = tops[h], tops[h + 1]
-        tout = inputs.outdoor[h] if h < len(inputs.outdoor) else None
         tin = inputs.indoor[h] if h < len(inputs.indoor) else None
-        if t0 is None or t1 is None or tout is None or tin is None:
+        before, level = level, follow(level, (tin,))
+        lit = sun[max(lead, 0) + h * STEPS_PER_HOUR :][:STEPS_PER_HOUR]
+        hours.append(_hour_row(inputs, h, lit, before, level))
+        tops.append(inputs.indoor_top[h] if h < len(inputs.indoor_top) else None)
+        moved.append(inputs.air_top[h] if h < len(inputs.air_top) else None)
+    tops.append(next_top)
+    moved.append(inputs.air_top[inputs.hours] if len(inputs.air_top) > inputs.hours else None)
+    rows = []
+    for h in range(len(hours) - ROW_SPAN_H + 1):
+        t0, t1 = tops[h], tops[h + ROW_SPAN_H]
+        span = hours[h : h + ROW_SPAN_H]
+        if t0 is None or t1 is None or any(x is None for x in span):
             continue
-        seg = sun[h * STEPS_PER_HOUR : (h + 1) * STEPS_PER_HOUR]
-        if len(seg) < STEPS_PER_HOUR:
-            continue
-        sun_mean = [sum(s[j] for s in seg) / len(seg) for j in range(N_SUN)]
-        fh = min(inputs.heat_min[h], 60.0) / 60.0
-        fc = min(inputs.cool_min[h], 60.0) / 60.0
-        fa = min(inputs.aux_min[h], 60.0) / 60.0
-        x = [fh, fh * tout, fc, fc * tout, fa, tout - tin, 1.0, *sun_mean]
-        rows.append((x, t1 - t0))
+        a0, a1 = moved[h], moved[h + ROW_SPAN_H]
+        air = [0.0] * N_AIR if a0 is None or a1 is None else [(b - a) / ROW_SPAN_H for a, b in zip(a0, a1, strict=True)]
+        rows.append(([sum(v) / ROW_SPAN_H for v in zip(*span, strict=True)] + air, (t1 - t0) / ROW_SPAN_H))
     return rows
 
 
-# ── Linear algebra (12 x 12, pure Python) ─────────────────────────────
+def _hour_row(day: DayInputs, h: int, sun: list[tuple], before: float, after: float) -> list[float] | None:
+    """The house's features over one hour, or None without its temperatures or its sun."""
+    tout = day.outdoor[h] if h < len(day.outdoor) else None
+    tin = day.indoor[h] if h < len(day.indoor) else None
+    if tout is None or tin is None or len(sun) < STEPS_PER_HOUR:
+        return None
+    lit = [sum(s[j] for s in sun) / len(sun) for j in range(N_SUN)]
+    fh, fc, fa = (min(ran[h], 60.0) / 60.0 for ran in (day.heat_min, day.cool_min, day.aux_min))
+    return [fh, fh * tout, fc, fc * tout, fa, tout - tin, 1.0, *lit, (before + after) / 2 - tin]
+
+
+# ── Linear algebra (pure Python) ─────────────────────────────
 
 
 def solve(xtx: list[list[float]], xty: list[float], ridge: float = 1e-6) -> list[float] | None:
@@ -410,10 +529,20 @@ class Sums:
         own.scale(1.0 - weight)
         return rest.plus(own)
 
-    def solve(self) -> list[float] | None:
+    def solve(self, air: list[float] | None = None) -> list[float] | None:
+        """The coefficients that fit best, with those of the moved air given (``air``, zero when None)."""
         if self.n <= N_COEF:
             return None
-        return solve(self.full(), self.xty)
+        air = air or [0.0] * N_AIR
+        full = self.full()
+        left = [y - sum(f * row[N_HOUSE + j] for j, f in enumerate(air)) for y, row in zip(self.xty, full, strict=True)]
+        beta = solve([row[:N_HOUSE] for row in full[:N_HOUSE]], left[:N_HOUSE])
+        if beta is not None and beta[_I_STORED] < 0:
+            # Stored heat cannot push the air away from itself. Little data can say so; fit it without.
+            i = _I_STORED
+            beta = solve([row[:i] for row in full[:i]], left[:i])
+            beta = None if beta is None else [*beta, 0.0]
+        return None if beta is None else [*beta, *air]
 
     def rss(self, beta: list[float]) -> float:
         m = self.full()
@@ -435,16 +564,18 @@ class Sums:
     @classmethod
     def from_dict(cls, data: dict) -> Sums:
         out = cls()
-        flat = list(data.get("xtx", []))
-        if len(flat) == N_COEF * (N_COEF + 1) // 2:
+        flat, xty = list(data.get("xtx", [])), list(data.get("xty", []))
+        # Sums from before stored heat keep every other column. The ones they
+        # lack stay empty, which fits those to nothing until new days fill them.
+        n = N_COEF_BEFORE_STORED if len(xty) == N_COEF_BEFORE_STORED else N_COEF
+        if len(flat) == n * (n + 1) // 2:
             k = 0
-            for i in range(N_COEF):
-                for j in range(i, N_COEF):
+            for i in range(n):
+                for j in range(i, n):
                     out.xtx[i][j] = float(flat[k])
                     k += 1
-        xty = list(data.get("xty", []))
-        if len(xty) == N_COEF:
-            out.xty = [float(v) for v in xty]
+        if len(xty) == n:
+            out.xty = [float(v) for v in xty] + [0.0] * (N_COEF - n)
         out.yty = float(data.get("yty", 0.0))
         out.n = float(data.get("n", 0.0))
         return out
@@ -453,13 +584,99 @@ class Sums:
 # ── The model the simulator runs ──────────────────────────────────────
 
 
-class TwinHouseModel:
-    """Fitted rates in the shape ``ThermalSimulator`` reads from a model.
+class _HousePhysics:
+    """What the house does, from the fitted coefficients. No thermostat, no power.
 
-    Provides ``passive_drift``, ``heating_delta``, ``cooling_delta``,
-    ``aux_heating_delta``, the differentials, ``heat_balance_point``,
-    ``hvac_power_watts``, and the two hooks of TWIN_STATS_SPEC 3.6:
-    ``begin_step`` and ``aux_rule``. Not a ``PerformanceModel`` subclass.
+    Two things move within a run: the sun, read from a series, and the stored
+    heat, which follows the simulated air. ``begin_run`` gives a run its own
+    copy, so runs never share them.
+    """
+
+    beta: list[float]
+    wall_az: int
+    _series: list[tuple] | None = None
+    _series_start: datetime | None = None
+    _sun: tuple = _ZERO_SUN
+    _stored: float | None = None
+
+    def with_sun(self, series: list[tuple] | None, start: datetime, stored: float | None = None):
+        """A copy that reads its sun features from ``series`` and starts with ``stored`` heat (one scenario)."""
+        house = copy.copy(self)
+        house._series = series
+        house._series_start = start
+        house._sun = series[0] if series else _ZERO_SUN
+        house._stored = stored
+        return house
+
+    def begin_run(self, start: datetime, indoor: float, forecast: list[ForecastPoint]):
+        """The copy a simulation runs on, from ``start`` with the house at ``indoor``."""
+        house = copy.copy(self)
+        if house._stored is None:
+            house._stored = indoor
+        return house
+
+    def begin_step(self, time: datetime) -> None:
+        if not self._series or self._series_start is None:
+            self._sun = _ZERO_SUN
+            return
+        idx = round((time - self._series_start).total_seconds() / (STEP_MINUTES * 60))
+        idx = max(0, min(len(self._series) - 1, idx))
+        self._sun = self._series[idx]
+
+    def end_step(self, indoor: float) -> None:
+        """The air has moved to ``indoor``; the stored heat follows."""
+        if self._stored is not None:
+            self._stored = indoor + (self._stored - indoor) * _STORED_KEEP_STEP
+
+    @property
+    def stored(self) -> float | None:
+        return self._stored
+
+    def _forcing(self, outdoor_temp: float) -> tuple[float, float]:
+        """What the compressor alone adds, heating and cooling, F/hr."""
+        b = self.beta
+        return b[0] + b[1] * outdoor_temp, b[2] + b[3] * outdoor_temp
+
+    def passive_drift(self, outdoor_temp: float, indoor_temp: float | None = None, solar_condition=None) -> float:
+        b = self.beta
+        tin = outdoor_temp if indoor_temp is None else indoor_temp
+        sun = self._sun
+        return (
+            b[5] * (outdoor_temp - tin)
+            + b[6]
+            + b[7] * sun[0]
+            + b[8] * sun[1]
+            + b[9] * sun[2]
+            + b[10] * sun[3]
+            + b[11] * sun[4]
+            + (0.0 if self._stored is None else b[12] * (self._stored - tin))
+        )
+
+    def heating_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
+        return self._forcing(outdoor_temp)[0] + self.passive_drift(outdoor_temp, indoor_temp)
+
+    def cooling_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
+        return self._forcing(outdoor_temp)[1] + self.passive_drift(outdoor_temp, indoor_temp)
+
+    def aux_heating_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
+        return self.heating_delta(outdoor_temp, indoor_temp) + self._strips()
+
+    def aux_only_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
+        """Strips with the compressor locked out."""
+        return self.passive_drift(outdoor_temp, indoor_temp) + self._strips()
+
+    def _strips(self) -> float:
+        return self.beta[4]
+
+    def coefficients(self) -> dict[str, float]:
+        return {name: round(v, 5) for name, v in zip(FEATURES, self.beta, strict=True)}
+
+
+class TwinHouseModel(_HousePhysics):
+    """The fitted house in the shape ``ThermalSimulator`` reads, for the twin's days.
+
+    Provides the rates, the differentials, ``heat_balance_point``,
+    ``hvac_power_watts``, and the hooks of TWIN_STATS_SPEC 3.6.
     """
 
     def __init__(
@@ -475,10 +692,12 @@ class TwinHouseModel:
         aux_power_watts: float = 10000.0,
         frost: dict | None = None,
         reading: dict | None = None,
+        air: dict | None = None,
     ) -> None:
+        self.air = air
         self.frost = frost
         self.reading = reading
-        self.beta = list(beta)
+        self.beta = [*beta, *[0.0] * (N_COEF - len(beta))]
         self.wall_az = wall_az
         self.heat_differential = heat_differential
         self.cool_differential = cool_differential
@@ -486,58 +705,121 @@ class TwinHouseModel:
         self.aux_rule = aux_rule
         self.rated_power_watts = rated_power_watts
         self.aux_power_watts = aux_power_watts
-        self._series: list[tuple] | None = None
-        self._series_start: datetime | None = None
-        self._sun: tuple = _ZERO_SUN
-
-    def with_sun(self, series: list[tuple] | None, start: datetime) -> TwinHouseModel:
-        """A copy that reads its sun features from ``series`` (one scenario)."""
-        twin = copy.copy(self)
-        twin._series = series
-        twin._series_start = start
-        twin._sun = series[0] if series else _ZERO_SUN
-        return twin
-
-    def begin_step(self, time: datetime) -> None:
-        if not self._series or self._series_start is None:
-            self._sun = _ZERO_SUN
-            return
-        idx = round((time - self._series_start).total_seconds() / (STEP_MINUTES * 60))
-        idx = max(0, min(len(self._series) - 1, idx))
-        self._sun = self._series[idx]
-
-    def passive_drift(self, outdoor_temp: float, indoor_temp: float | None = None, solar_condition=None) -> float:
-        b = self.beta
-        tin = outdoor_temp if indoor_temp is None else indoor_temp
-        sun = self._sun
-        return (
-            b[5] * (outdoor_temp - tin)
-            + b[6]
-            + b[7] * sun[0]
-            + b[8] * sun[1]
-            + b[9] * sun[2]
-            + b[10] * sun[3]
-            + b[11] * sun[4]
-        )
-
-    def heating_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
-        return self.beta[0] + self.beta[1] * outdoor_temp + self.passive_drift(outdoor_temp, indoor_temp)
-
-    def cooling_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
-        return self.beta[2] + self.beta[3] * outdoor_temp + self.passive_drift(outdoor_temp, indoor_temp)
-
-    def aux_heating_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
-        return self.heating_delta(outdoor_temp, indoor_temp) + self.beta[4]
-
-    def aux_only_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
-        """Strips with the compressor locked out."""
-        return self.passive_drift(outdoor_temp, indoor_temp) + self.beta[4]
 
     def hvac_power_watts(self, mode: str, outdoor_temp: float, aux_active: bool = False) -> float:
         return self.rated_power_watts + (self.aux_power_watts if aux_active else 0.0)
 
-    def coefficients(self) -> dict[str, float]:
-        return {name: round(v, 5) for name, v in zip(FEATURES, self.beta, strict=True)}
+
+class HouseModel(_HousePhysics, PerformanceModel):
+    """The fitted house as the forecast and the plan use it, from this moment on.
+
+    The rates are the fit's. Everything else a ``PerformanceModel`` answers
+    (power draw, differentials, setpoints) comes from ``base``, and so does
+    what the compressor or the strips deliver in a mode this house has not yet
+    run enough to fit.
+    """
+
+    def __init__(
+        self,
+        beta: list[float],
+        wall_az: int,
+        base: PerformanceModel,
+        *,
+        now: datetime,
+        stored: float,
+        location: tuple[float, float],
+        cloud_before: Callable[[datetime], float | None] = lambda _t: None,
+        fitted: frozenset[str] = frozenset({"heat", "cool", "aux"}),
+        cache: dict | None = None,
+        air: dict | None = None,
+    ) -> None:
+        self.__dict__.update(base.__dict__)
+        self._base = base
+        self.beta = list(beta)
+        self.wall_az = wall_az
+        self._fitted = fitted
+        self._now = now
+        self._stored_now = stored
+        self.air = air
+        self._location = location
+        self._cloud_before = cloud_before
+        self._positions = cache if cache is not None else {}
+        self._paths: dict = {}
+        # Asked about a day in general, outside any run: the sun of the last
+        # one, and stored heat at rest with the air.
+        day = self._sun_from(on_step(now) - timedelta(days=1), STEPS_PER_HOUR * 24, cloud_before)
+        self._sun = tuple(sum(s[j] for s in day) / len(day) for j in range(N_SUN))
+        self.resist_balance_point = self.free_running_outdoor(stored)
+
+    def _sun_from(self, start: datetime, steps: int, cloud_at: Callable) -> list[tuple]:
+        # On the clock's own five minutes, so sun positions are shared between cycles.
+        return sun_path(start, steps, *self._location, (self.wall_az,), cloud_at, self._positions)[self.wall_az]
+
+    def begin_run(self, start: datetime, indoor: float, forecast: list[ForecastPoint]):
+        lit_from = on_step(start.astimezone(UTC))
+        # A plan tries many schedules on one forecast: its sun is worked out once.
+        key = (start, forecast[0].time, forecast[-1].time, len(forecast), tuple(p.cloud_cover for p in forecast))
+        series = self._paths.get(key)
+        if series is None:
+            clouds = {int(p.time.timestamp()) // 3600: p.cloud_cover for p in forecast}
+            now = self._now
+
+            def cloud_at(t: datetime) -> float | None:
+                ahead = clouds.get(int(t.timestamp()) // 3600) if t >= now else None
+                return ahead if ahead is not None else self._cloud_before(t)
+
+            steps = int((forecast[-1].time - lit_from).total_seconds() // (STEP_MINUTES * 60)) + STEPS_PER_HOUR + 1
+            series = self._paths[key] = self._sun_from(lit_from, max(steps, 1), cloud_at)
+        return self.with_sun(series, lit_from, self._stored_now)
+
+    def _forcing(self, outdoor_temp: float) -> tuple[float, float]:
+        heat, cool = super()._forcing(outdoor_temp)
+        if "heat" not in self._fitted:
+            heat = max(self._base.gross_hvac_rate("heat", outdoor_temp), 0.0)
+        if "cool" not in self._fitted:
+            cool = min(self._base.gross_hvac_rate("cool", outdoor_temp), 0.0)
+        # Past the weather it was fitted in, a line can cross zero.
+        return max(heat, 0.0), min(cool, 0.0)
+
+    def _strips(self) -> float:
+        if "aux" in self._fitted:
+            return self.beta[4]
+        base, usual = self._base, 32.0
+        return max(base.gross_hvac_rate("aux_heat", usual) - base.gross_hvac_rate("heat", usual), 0.0)
+
+    def passive_drift(self, outdoor_temp: float, indoor_temp: float | None = None, solar_condition=None) -> float:
+        # A PerformanceModel asked without an indoor temperature answers for the house as it usually is.
+        return super().passive_drift(outdoor_temp, self._stored_now if indoor_temp is None else indoor_temp)
+
+    def gross_hvac_rate(self, mode: str, outdoor_temp: float, solar_condition: str | None = None) -> float:
+        heat, cool = self._forcing(outdoor_temp)
+        return {"heat": heat, "cool": cool, "aux_heat": heat + self._strips()}.get(mode, 0.0)
+
+    def free_running_outdoor(self, indoor_temp: float) -> float | None:
+        b = self.beta
+        held_up = b[6] + sum(b[7 + j] * self._sun[j] for j in range(N_SUN))
+        return indoor_temp - held_up / b[5]
+
+
+def on_step(when: datetime) -> datetime:
+    """The clock's last whole five minutes."""
+    return when - timedelta(minutes=when.minute % STEP_MINUTES, seconds=when.second, microseconds=when.microsecond)
+
+
+def physical(beta: list[float], usual: dict[str, float]) -> bool:
+    """Whether a fit can be trusted with a forecast: heat leaks out, heating heats and cooling cools.
+
+    ``usual`` is the mean outdoor temperature each fitted mode ran at.
+    Weather the house has not run in says nothing about the fit.
+    """
+    checks = [beta[5] >= MIN_DRIFT_SLOPE]
+    if "heat" in usual:
+        checks.append(beta[0] + beta[1] * usual["heat"] > 0)
+    if "cool" in usual:
+        checks.append(beta[2] + beta[3] * usual["cool"] < 0)
+    if "aux" in usual:
+        checks.append(beta[4] > 0)
+    return all(checks)
 
 
 # ── Running fit ───────────────────────────────────────────────────────
@@ -637,10 +919,8 @@ def learn_reading(events: dict[str, list[list]] | None) -> dict | None:
     Each part is learned when there is enough of its own evidence and left
     out otherwise, so the simulator keeps its default for that part:
 
-    * ``on_f``, ``off_f``, ``sag_f`` (with ``runs``): the compressor starts
-      at the usual gap below the setpoint and stops at the usual point; while
-      it runs alone the thermostat reads lower than the house by the usual
-      fall. The stop is read off the last sample of a run, moved on by half
+    * ``on_f``, ``off_f`` (with ``runs``): the compressor starts at the usual
+      gap below the setpoint and stops at the usual point. The stop is read off the last sample of a run, moved on by half
       of what the reading was gaining per sample.
     * ``release_f``: set when its strips usually go off ahead of the
       compressor, to the gap they go off at. Absent, strips stay until the
@@ -661,8 +941,6 @@ def learn_reading(events: dict[str, list[list]] | None) -> dict | None:
         out["off_f"] = round(min(max(_median(stops), lo), hi), 1) if len(stops) >= READING_MIN_RUNS else 0.0
         # It cannot stop below where it starts.
         out["off_f"] = max(out["off_f"], round(0.2 - out["on_f"], 2))
-        dips = [max(float(r[1]), 0.0) for r in starts if len(r) > 1 and r[1] is not None]
-        out["sag_f"] = round(min(_median(dips), READING_SAG_MAX_F), 2) if len(dips) >= READING_MIN_DIPS else 0.0
         out["runs"] = len(starts)
     ends = [r for r in events.get("strips") or [] if len(r) > 1 and r[0] is not None]
     staged = [max(float(r[0]), 0.0) for r in ends if r[1]]
@@ -758,6 +1036,11 @@ class TwinFit:
         # out from them: (wall azimuth, sums by fold, weight of the rest).
         self._recent_days: list[DayInputs] = []
         self._recent: tuple[int, list[Sums], float] | None = None
+        self._recent_rows: dict[tuple, list] = {}
+        self._air: dict[bool, tuple[dict | None, list[float]]] = {}
+        # Set when the sums were kept by a version without stored heat. Days
+        # added since know it, and an export imported again replaces them (``relearn``).
+        self.before_stored_heat = False
 
     # -- accumulation ------------------------------------------------------
 
@@ -801,11 +1084,11 @@ class TwinFit:
         else:
             weight = self._decay() ** (date.fromisoformat(self.last_date) - d).days
 
-        series = sun_series_all(inputs, prev_inputs, self.lat, self.lon, WALL_AZIMUTHS, self._cache)
+        series = sun_series_all(inputs, prev_inputs, self.lat, self.lon, WALL_AZIMUTHS, self._cache, hour_before=True)
         fold = fold_of(inputs.date)
         added = False
         for az, sun in series.items():
-            rows = fit_rows(inputs, sun, next_top)
+            rows = fit_rows(inputs, sun, next_top, prev_inputs)
             for x, y in rows:
                 self.sums[fold][az].add(x, y, weight)
             added = added or bool(rows)
@@ -813,6 +1096,7 @@ class TwinFit:
             self.days[fold] += weight
         self._wall_az = None
         self._recent = None
+        self._air = {}
         if len(self._cache) > 50000:
             self._cache.clear()
         return added
@@ -840,7 +1124,10 @@ class TwinFit:
         if inputs.date in self.run_dates or not inputs.heat_runs:
             return False
         self.run_dates.append(inputs.date)
+        self._air = {}
         for kind, rows in inputs.heat_runs.items():
+            if kind in AIR_KINDS.values() and inputs.source == "import":
+                kind += IMPORTED
             kept = self.heat_runs.setdefault(kind, [])
             kept.extend([inputs.date, *row] for row in rows)
             if len(kept) > READING_MAX_ROWS:
@@ -852,6 +1139,38 @@ class TwinFit:
     def reading(self) -> dict | None:
         """How the thermostat runs its heating (``learn_reading``)."""
         return learn_reading({kind: [r[1:] for r in rows] for kind, rows in self.heat_runs.items()})
+
+    def air(self, imported: bool = False) -> dict[str, dict] | None:
+        """How far the sensors read from the house while air is blown (``engine/moving_air.py``).
+
+        The house's own sensors, or those of an imported export: beside a
+        register and in a hallway the same run reads quite differently.
+        """
+        return self._air_of(imported)[0]
+
+    def _air_of(self, imported: bool) -> tuple[dict | None, list[float]]:
+        """``air`` and the same as coefficients for the fit.
+
+        What a run does to the house and what it does to the air near the
+        sensors are told apart by going back and forth between the two.
+        """
+        if imported not in self._air:
+            learned, given = None, [0.0] * N_AIR
+            tail = IMPORTED if imported else ""
+            runs = {k: [r[1:] for r in self.heat_runs.get(k + tail) or []] for k in AIR_KINDS.values()}
+            for _ in range(AIR_ROUNDS if any(runs.values()) else 0):
+                beta = self._solve(None, not imported, given)
+                if beta is None:
+                    break
+
+                def forcing(mode: str, outdoor: float, b: list[float] = beta) -> float:
+                    i = _I_HEAT if mode == "heat" else _I_COOL
+                    return b[i] + b[i + 1] * outdoor
+
+                learned = learn_air(runs, forcing) or {}
+                given = [f for mode in FITTED for f in learned.get(mode, {}).get("f", [0.0] * N_TAUS)]
+            self._air[imported] = (learned or None, given)
+        return self._air[imported]
 
     def note_frost_days(self, days: Iterable[DayInputs]) -> int:
         """``note_frost`` for days in date order, each linked to the next."""
@@ -874,6 +1193,7 @@ class TwinFit:
     def add_days(self, days: Iterable[DayInputs]) -> int:
         """Add days in date order, linking each to its neighbours."""
         ordered = sorted(days, key=lambda x: x.date)
+        carry_stored(ordered)
         n = 0
         for i, d in enumerate(ordered):
             prev = ordered[i - 1] if i > 0 else None
@@ -882,6 +1202,19 @@ class TwinFit:
             if nxt is not None and (date.fromisoformat(nxt.date) - date.fromisoformat(d.date)).days == 1:
                 next_top = nxt.indoor_top[0] if nxt.indoor_top else None
             n += self.add_day(d, prev, next_top)
+        return n
+
+    def relearn(self, days: Iterable[DayInputs]) -> int:
+        """Replace sums kept without stored heat with ones made from ``days``. Returns how many it took."""
+        fresh = TwinFit(self.lat, self.lon)
+        n = fresh.add_days(days)
+        if n < sum(self.days) / 2:
+            return 0  # less history than the old sums hold: no trade
+        self.sums, self.days, self.last_date = fresh.sums, fresh.days, fresh.last_date
+        self.dates = sorted({*self.dates, *fresh.dates})[-TWIN_FIT_MAX_DATES:]
+        self._wall_az = self._recent = None
+        self._air = {}
+        self.before_stored_heat = False
         return n
 
     # -- reading -----------------------------------------------------------
@@ -914,6 +1247,7 @@ class TwinFit:
 
         Imported days are left out: they read the house with other sensors.
         """
+        self._air = {}
         self._recent_days = sorted(
             (d for d in days if d.source != "import" and d.signal == "house" and fit_valid(d)), key=lambda d: d.date
         )
@@ -924,6 +1258,7 @@ class TwinFit:
         az = self.wall_az
         if self._recent is None or self._recent[0] != az:
             sums, counts = [Sums(), Sums()], [0, 0]
+            rows_kept: dict[tuple, list] = {}
             for i, d in enumerate(self._recent_days):
                 around = [self._recent_days[j] if 0 <= j < len(self._recent_days) else None for j in (i - 1, i + 1)]
                 gaps = [
@@ -933,13 +1268,21 @@ class TwinFit:
                 prev = around[0] if gaps[0] == 1 else None
                 nxt = around[1] if gaps[1] == 1 else None
                 next_top = nxt.indoor_top[0] if nxt is not None and nxt.indoor_top else None
-                rows = fit_rows(d, sun_series(d, prev, self.lat, self.lon, az, self._cache), next_top)
+                # A closed day does not change: its rows are worked out once.
+                before = None if prev is None else (tuple(prev.indoor), tuple(prev.cloud))
+                key = (d.date, az, next_top, tuple(d.indoor_top), tuple(d.indoor), before)
+                rows = self._recent_rows.get(key)
+                if rows is None:
+                    sun = sun_series(d, prev, self.lat, self.lon, az, self._cache, hour_before=True)
+                    rows = fit_rows(d, sun, next_top, prev)
+                rows_kept[key] = rows
                 fold = fold_of(d.date)
                 for x, y in rows:
                     sums[fold].add(x, y)
                 counts[fold] += bool(rows)
             weight = self._choose_weight(az, sums) if min(counts) >= RECENT_MIN_DAYS else 1.0
             self._recent = (az, sums, weight)
+            self._recent_rows = rows_kept
         return self._recent[1], self._recent[2]
 
     def _choose_weight(self, az: int, recent: list[Sums]) -> float:
@@ -969,13 +1312,16 @@ class TwinFit:
 
         ``recent`` False weighs every day by its age alone.
         """
+        return self._solve(fold, recent, self._air_of(not recent)[1])
+
+    def _solve(self, fold: int | None, recent: bool, air: list[float]) -> list[float] | None:
         az = self.wall_az
         s = self.sums[0][az].plus(self.sums[1][az]) if fold is None else self.sums[fold][az]
         if recent:
             own, weight = self._recent_fit()
             if weight < 1.0:
                 s = s.blend(own[0].plus(own[1]) if fold is None else own[fold], weight)
-        return s.solve()
+        return s.solve(air)
 
     def aux_rule(self, thermostat: dict | None = None) -> dict | None:
         """The strip rule: learned from the starts, with ``thermostat`` settings over it."""
@@ -1018,6 +1364,50 @@ class TwinFit:
             aux_power_watts=getattr(base, "aux_power_watts", 10000.0) if base is not None else 10000.0,
             frost=self.frost(other),
             reading=self.reading(),
+            air=self.air(day.source == "import"),
+        )
+
+    def live_model(
+        self,
+        base: PerformanceModel,
+        now: datetime,
+        stored: float,
+        cloud_before: Callable[[datetime], float | None] = lambda _t: None,
+    ) -> HouseModel | None:
+        """The house from ``now`` on, for the forecast and the plan, or None before it can be told.
+
+        Made from both folds: nothing is graded with it. What the house has
+        not done enough of to fit, it takes from ``base``.
+        """
+        if sum(self.days) < TWIN_FIT_MIN_DAYS - 1e-6:
+            return None
+        beta = self.coefficients()
+        if beta is None:
+            return None
+        both = self.sums[0][WALL_AZIMUTHS[0]].plus(self.sums[1][WALL_AZIMUTHS[0]])
+        # Runtime against the constant column is hours; its product with outdoors, degree hours.
+        usual = {
+            mode: both.xtx[i + 1][_I_CONST] / both.xtx[i][_I_CONST]
+            for mode, i in (("heat", _I_HEAT), ("cool", _I_COOL))
+            if both.mode_hours(i) >= TWIN_FIT_MIN_MODE_H
+        }
+        if both.mode_hours(_I_AUX) >= LIVE_MIN_AUX_H:
+            usual["aux"] = usual.get("heat", 0.0)
+        if not physical(beta, usual):
+            return None
+        if len(self._cache) > 50000:
+            self._cache.clear()
+        return HouseModel(
+            beta,
+            self.wall_az,
+            base,
+            now=now.astimezone(UTC),
+            stored=stored,
+            location=(self.lat, self.lon),
+            cloud_before=cloud_before,
+            fitted=frozenset(usual),
+            cache=self._cache,
+            air=self.air(),
         )
 
     def sun_for(self, day: DayInputs, prev: DayInputs | None) -> list[tuple]:
@@ -1030,12 +1420,14 @@ class TwinFit:
             "wall_az": self.wall_az,
             "days": [round(n, 1) for n in self.days],
             "older_weight": self.older_weight,
+            "before_stored_heat": self.before_stored_heat,
             "days_needed": int(math.ceil(sum(max(0.0, TWIN_FIT_MIN_DAYS - n) for n in self.days))),
             "heat_h": [round(self.mode_hours(f, "heat"), 1) for f in (0, 1)],
             "cool_h": [round(self.mode_hours(f, "cool"), 1) for f in (0, 1)],
             "aux_rule": self.aux_rule(),
             "frost": self.frost(),
             "reading": self.reading(),
+            "air": self.air(),
             "coefficients": None if beta is None else dict(zip(FEATURES, (round(b, 4) for b in beta), strict=True)),
         }
 
@@ -1049,6 +1441,7 @@ class TwinFit:
             "recent": {"az": self.wall_az, "weight": weight, "sums": [s.to_dict() for s in own]}
             if weight < 1.0
             else None,
+            "before_stored_heat": self.before_stored_heat,
             "lat": self.lat,
             "lon": self.lon,
             "sums": [{str(az): s.to_dict() for az, s in fold.items()} for fold in self.sums],
@@ -1073,6 +1466,10 @@ class TwinFit:
             for az in WALL_AZIMUTHS:
                 if str(az) in fold:
                     out.sums[f][az] = Sums.from_dict(fold[str(az)])
+        kept = [s for fold in sums[:2] for s in fold.values()]
+        out.before_stored_heat = bool(data.get("before_stored_heat")) or any(
+            len(s.get("xty") or []) == N_COEF_BEFORE_STORED for s in kept
+        )
         days = list(data.get("days", [0.0, 0.0]))
         out.days = [float(v) for v in (days + [0.0, 0.0])[:2]]
         out.dates = [str(d) for d in data.get("dates", [])]

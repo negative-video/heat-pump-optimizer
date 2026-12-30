@@ -24,11 +24,11 @@ scale, so callers keep working in thermostat numbers. Without one, b is 0.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from .data_types import ForecastPoint, ScheduleEntry, SimulationPoint
+from .moving_air import MovingAir
 from .performance_model import PerformanceModel
 
 # Floor on the simulated thermostat differential.  A zero differential
@@ -58,11 +58,16 @@ PREHEAT_UNDERWAY_F = 0.5
 # Below this rate (F per hour) the system is taken as unable to close the
 # gap, and the early start goes out to the full look-ahead.
 PREHEAT_MIN_RATE = 0.05
-READING_TAU_MIN = 10.0  # how fast the thermostat's reading sags once a run starts, and recovers
 
-# Two opt-in model hooks (docs/internal/TWIN_STATS_SPEC.md 3.6). A model that
+SETTLED_MIN = 120.0  # a run of unknown length has moved the air as far as it goes
+
+# Opt-in model hooks (docs/internal/TWIN_STATS_SPEC.md 3.6). A model that
 # defines neither, such as PerformanceModel, simulates exactly as before.
 #
+# * ``model.begin_run(start, indoor, forecast)`` returns the model a run uses,
+#   for a house that remembers: heat stored in it, sun still arriving
+#   (``twin_house.HouseModel``). ``model.end_step(indoor)`` is called with the
+#   house temperature after every step.
 # * ``model.begin_step(time)`` is called at the top of every step, before any
 #   rate is read, for models whose rates vary with the time of day (the twin
 #   house model's delayed sun).
@@ -92,12 +97,12 @@ READING_TAU_MIN = 10.0  # how fast the thermostat's reading sags once a run star
 #     ``on_f``, ``off_f``  it starts the compressor when it reads this far
 #                        below the setpoint and stops this far above it (in
 #                        place of the symmetric differential).
-#     ``sag_f``          while the compressor runs without strips it reads
-#                        this far below the house, coming back once strips or
-#                        still air take over. The swing decides when strips
-#                        start; it is not part of the temperatures reported.
 #     ``release_f``      strips go off once the house is within this of the
 #                        setpoint. Absent, they stay until the call ends.
+#
+# * ``model.air`` is how far the sensors read from the house while air is blown
+#   (``moving_air``). The thermostat acts on that reading, and it is the one
+#   reported: it is what the sensors will show.
 
 
 class ThermalSimulator:
@@ -121,6 +126,14 @@ class ThermalSimulator:
         # start, learned from its recent ones (``twin.early_pace``). None: the
         # rate the model expects in the weather.
         self.early_pace = early_pace
+        self._run_model: PerformanceModel | None = None
+        # The stored heat the last run ended with, where the model has any.
+        self.end_stored: float | None = None
+
+    @property
+    def _house(self) -> PerformanceModel:
+        """The model of the run in progress, or the one given."""
+        return self._run_model if self._run_model is not None else self.model
 
     def _offset_at(self, when: datetime) -> float:
         return self.offset(when) if self.offset is not None else 0.0
@@ -135,6 +148,7 @@ class ThermalSimulator:
         initial_hvac_on: bool = False,
         initial_mode: str | None = None,
         initial_run_minutes: float | None = None,
+        initial_air: dict[str, list[float]] | None = None,
     ) -> list[SimulationPoint]:
         """Simulate indoor temp over the schedule period.
 
@@ -151,8 +165,10 @@ class ThermalSimulator:
             initial_mode: "heat" or "cool", what it is running for. Without
                 it a running compressor is not carried into the first step.
             initial_run_minutes: How long that run has lasted. None when not
-                known: the thermostat's reading is taken as fully settled
-                into the run, and the strips' wait starts from here.
+                known: the strips' wait starts from here.
+            initial_air: What earlier runs have done to the air the sensors
+                read, at the start (``MovingAir.units``). If None, what the run
+                in progress has done, or still air.
 
         Returns:
             List of SimulationPoints at each time step
@@ -166,15 +182,26 @@ class ThermalSimulator:
 
         # The physics runs on the house temperature; the thermostat sees it
         # plus the offset.
-        house_temp = initial_indoor_temp - self._offset_at(start_time)
+        air = MovingAir(initial_air)
+        if initial_air is None and initial_hvac_on:
+            air.step(SETTLED_MIN if initial_run_minutes is None else initial_run_minutes, initial_mode)
+        learned_air = getattr(self.model, "air", None)
+        if not isinstance(learned_air, dict):
+            learned_air = None
+        house_temp = initial_indoor_temp - self._offset_at(start_time) - air.apart(learned_air)
         cumulative_runtime = 0.0
         cumulative_aux = 0.0
         hvac_on = bool(initial_hvac_on)
         active_mode = initial_mode if hvac_on and initial_mode in ("heat", "cool") else "off"
         results: list[SimulationPoint] = []
         current_time = start_time
-        begin_step = getattr(self.model, "begin_step", None)
-        aux_rule = getattr(self.model, "aux_rule", None)
+        house = self.model
+        if hasattr(type(house), "begin_run"):
+            house = house.begin_run(start_time, house_temp, forecast)
+        self._run_model = house
+        begin_step = getattr(house, "begin_step", None)
+        end_step = getattr(house, "end_step", None)
+        aux_rule = getattr(house, "aux_rule", None)
         if not isinstance(aux_rule, dict):
             aux_rule = None
         heating_now = hvac_on and active_mode == "heat"
@@ -186,10 +213,10 @@ class ThermalSimulator:
         )
         comp_min = aux_rule.get("comp_min_f") if aux_rule is not None else None
         night_offset = float(aux_rule.get("night_offset_f") or 0.0) if aux_rule is not None else 0.0
-        frost = getattr(self.model, "frost", None)
+        frost = getattr(self._house, "frost", None)
         if not isinstance(frost, dict):
             frost = None
-        reading = getattr(self.model, "reading", None)
+        reading = getattr(self._house, "reading", None)
         if not isinstance(reading, dict):
             reading = None
         self._heat_band = (
@@ -197,21 +224,12 @@ class ThermalSimulator:
             if reading is not None and reading.get("on_f") is not None
             else None
         )
-        sag = float(reading.get("sag_f") or 0.0) if reading is not None else 0.0
         release = reading.get("release_f") if reading is not None else None
-        sag_keep = math.exp(-dt_minutes / READING_TAU_MIN) if sag else 0.0
-        # How far the thermostat reads from the house while the compressor
-        # runs. A run in progress has already pulled the reading down.
-        read_adj = 0.0
-        if sag and heating_now:
-            read_adj = -sag
-            if initial_run_minutes is not None:
-                read_adj *= 1.0 - math.exp(-max(float(initial_run_minutes), 0.0) / READING_TAU_MIN)
         steps = self._comfort_steps(schedule) if self.preheat and not passive_only else []
         recovering: tuple[datetime, str, float] | None = None  # the step being started early for
         if steps and hvac_on:
             entry = self._get_schedule_entry(start_time, schedule)
-            observed = house_temp + self._offset_at(start_time) + read_adj
+            observed = house_temp + self._offset_at(start_time) + air.apart(learned_air)
             recovering = self._preheat_underway(steps, start_time, entry, observed, active_mode)
 
         while current_time <= end_time:
@@ -220,7 +238,8 @@ class ThermalSimulator:
             outdoor_temp = self._interpolate_forecast(current_time, forecast)
             entry = self._get_schedule_entry(current_time, schedule)
             indoor_temp = house_temp  # what the model's rates are read at
-            observed = house_temp + self._offset_at(current_time) + read_adj  # what the thermostat compares
+            # What the sensors show and the thermostat compares.
+            observed = house_temp + self._offset_at(current_time) + air.apart(learned_air)
 
             # Solar condition for this time step (from forecast cloud cover)
             solar_cond = self._interpolate_solar_condition(current_time, forecast)
@@ -240,7 +259,7 @@ class ThermalSimulator:
                 # No HVAC - passive drift only
                 hvac_on = False
                 active_mode = "off"
-                rate = self.model.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
+                rate = self._house.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
             else:
                 early = None
                 if steps:
@@ -264,12 +283,12 @@ class ThermalSimulator:
                     step_mode, target, hvac_on = self._thermostat_step(entry, observed, hvac_on, active_mode)
                 active_mode = step_mode
                 if not hvac_on or step_mode == "off":
-                    rate = self.model.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
+                    rate = self._house.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
                 elif step_mode == "cool":
                     # Profile deltas represent the OBSERVED indoor temp change
                     # per hour of runtime, which already includes passive drift.
                     # Do NOT add passive_drift on top.
-                    rate = self.model.cooling_delta(outdoor_temp, indoor_temp)
+                    rate = self._house.cooling_delta(outdoor_temp, indoor_temp)
                     cumulative_runtime += dt_minutes
                 elif step_mode == "heat" and comp_min is not None and seen_outdoor < comp_min:
                     # Compressor locked out by the cold: the strips heat alone.
@@ -280,7 +299,7 @@ class ThermalSimulator:
                 elif step_mode == "heat":
                     compressor_heating = True
                     # Same: Profile heating deltas already include drift.
-                    rate = self.model.heating_delta(outdoor_temp, indoor_temp) + frost_adj
+                    rate = self._house.heating_delta(outdoor_temp, indoor_temp) + frost_adj
                     if staged:
                         aux_running = self._aux_runtime_engaged(
                             aux_rule, seen_outdoor, observed, target, heat_run_minutes, aux_on, release
@@ -288,7 +307,7 @@ class ThermalSimulator:
                     else:
                         aux_running = self._aux_engaged(outdoor_temp, observed, target)
                     if aux_running:
-                        aux_rate = self.model.aux_heating_delta(outdoor_temp, indoor_temp) + frost_adj
+                        aux_rate = self._house.aux_heating_delta(outdoor_temp, indoor_temp) + frost_adj
                         if aux_rate > rate:
                             rate = aux_rate
                         cumulative_aux += dt_minutes
@@ -296,7 +315,7 @@ class ThermalSimulator:
                     heat_run_minutes += dt_minutes
                 else:
                     hvac_on = False
-                    rate = self.model.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
+                    rate = self._house.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
 
             if not compressor_heating:
                 heat_run_minutes = 0.0
@@ -305,9 +324,7 @@ class ThermalSimulator:
             results.append(
                 SimulationPoint(
                     time=current_time,
-                    # The settled reading: the swing during a run is the
-                    # thermostat's own and belongs to no hourly record.
-                    indoor_temp=round(observed - read_adj, 2),
+                    indoor_temp=round(observed, 2),
                     outdoor_temp=outdoor_temp,
                     hvac_running=hvac_on,
                     cumulative_runtime_minutes=cumulative_runtime,
@@ -319,13 +336,13 @@ class ThermalSimulator:
             )
 
             house_temp += rate * dt_hours
-            if sag:
-                # Compressor air alone reads cool at the thermostat; strips and
-                # still air let it come back to the house.
-                goal = -sag if compressor_heating and not aux_running else 0.0
-                read_adj = goal + (read_adj - goal) * sag_keep
+            air.step(dt_minutes, active_mode if hvac_on and not aux_running else None)
+            if end_step is not None:
+                end_step(house_temp)
             current_time += timedelta(minutes=dt_minutes)
 
+        self.end_stored = getattr(house, "stored", None)
+        self._run_model = None
         return results
 
     # ── Early start for a scheduled step ───────────────────────────
@@ -378,12 +395,12 @@ class ThermalSimulator:
                 return None
             if mode == "heat":
                 gap = target - observed
-                rate = self.early_pace or self.model.heating_delta(outdoor_temp, indoor_temp) + frost_adj
-                slack = max(self.model.heat_differential, MIN_DIFFERENTIAL_F) / 2
+                rate = self.early_pace or self._house.heating_delta(outdoor_temp, indoor_temp) + frost_adj
+                slack = max(self._house.heat_differential, MIN_DIFFERENTIAL_F) / 2
             else:
                 gap = observed - target
-                rate = -self.model.cooling_delta(outdoor_temp, indoor_temp)
-                slack = max(self.model.cool_differential, MIN_DIFFERENTIAL_F) / 2
+                rate = -self._house.cooling_delta(outdoor_temp, indoor_temp)
+                slack = max(self._house.cool_differential, MIN_DIFFERENTIAL_F) / 2
             if gap <= slack:
                 return None
             need = gap / rate * 60.0 if rate > PREHEAT_MIN_RATE else PREHEAT_MAX_LEAD_MIN
@@ -489,7 +506,7 @@ class ThermalSimulator:
         which is the conservative reading and matches the historical
         stateless behavior.
         """
-        diff = max(self.model.cool_differential, MIN_DIFFERENTIAL_F)
+        diff = max(self._house.cool_differential, MIN_DIFFERENTIAL_F)
         if currently_on:
             return indoor_temp > target_temp - diff / 2
         return indoor_temp > target_temp + diff / 2
@@ -504,7 +521,7 @@ class ThermalSimulator:
         band = getattr(self, "_heat_band", None)
         if band is not None:
             return indoor_temp < target_temp + (band[1] if currently_on else -band[0])
-        diff = max(self.model.heat_differential, MIN_DIFFERENTIAL_F)
+        diff = max(self._house.heat_differential, MIN_DIFFERENTIAL_F)
         if currently_on:
             return indoor_temp < target_temp + diff / 2
         return indoor_temp < target_temp - diff / 2
@@ -523,7 +540,7 @@ class ThermalSimulator:
         Modeling it matters because displacing aux runtime is the one heating
         lever with a large, real energy payoff.
         """
-        bp = self.model.heat_balance_point
+        bp = self._house.heat_balance_point
         if bp is None:
             bp = 25.0
         if outdoor_temp > bp + AUX_BALANCE_MARGIN_F:
@@ -567,13 +584,13 @@ class ThermalSimulator:
 
     def _aux_only_delta(self, outdoor_temp: float, indoor_temp: float, solar_cond: str | None) -> float:
         """Net rate with the strips heating and the compressor off."""
-        own = getattr(self.model, "aux_only_delta", None)
+        own = getattr(self._house, "aux_only_delta", None)
         if own is not None:
             return own(outdoor_temp, indoor_temp)
-        strips = self.model.aux_heating_delta(outdoor_temp, indoor_temp) - self.model.heating_delta(
+        strips = self._house.aux_heating_delta(outdoor_temp, indoor_temp) - self._house.heating_delta(
             outdoor_temp, indoor_temp
         )
-        return self.model.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond) + strips
+        return self._house.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond) + strips
 
     @staticmethod
     def _frost_adjust(frost: dict | None, outdoor_temp: float, humidity: float | None) -> float:

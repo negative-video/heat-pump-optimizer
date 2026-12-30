@@ -29,7 +29,7 @@ With no room sensors, H is the thermostat's own reading and b is 0. Dropouts, st
 
 ### Performance profiler
 
-The profiler records the observed rate of change of H every 5 minutes into lookup tables keyed by `(outdoor_temp, solar_condition)`, for four modes: compressor cooling, compressor heating, auxiliary heat, and passive drift (no HVAC). The profiler drives the forecast and the plan.
+The profiler records the observed rate of change of H every 5 minutes into lookup tables keyed by `(outdoor_temp, solar_condition)`, for four modes: compressor cooling, compressor heating, auxiliary heat, and passive drift (no HVAC). It drives the forecast and the plan in the first two weeks. After that the twin's house model does, which also knows the heat the walls and furniture hold.
 
 Solar condition is night when the sun is below the horizon. In daylight it is classified from the attic temperature sensor: sunny when the attic exceeds outdoor by more than 10°F, cloudy otherwise. Without an attic sensor, daytime observations go into the overall tables only.
 

@@ -313,6 +313,7 @@ class DashboardMixin:
             "controlling": self.optimizer_is_controlling,
             "monitor_only": bool(self._monitor_only),
             "forecast_basis": getattr(self, "_forecast_basis", "plan"),
+            "forecast_model": getattr(self, "_forecast_model", "tables"),
         }
         try:
             payload["twin"] = self.twin_payload()

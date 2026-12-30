@@ -81,6 +81,7 @@ An hour with no samples uses the mean of the known hours. With no samples at all
 | `H` | The performance profiler, the history replay, the twin's fit and its day records |
 | `H + b(t)` | Every simulated thermostat (the plan, the forecast of the thermostat's own schedule, the twin's runs), the **Indoor temperature** entity, comfort ranges and setpoints, the forecast error |
 | `b(t)` | The **Thermostat offset** diagnostic |
+| `air` | What moving air does to both readings during a run ([The air](#the-air)). Added to `H + b(t)` in every simulated thermostat |
 
 A simulated thermostat integrates the physics on H and, at each 5-minute step, compares `H + b(t)` with its setpoint, latching on beyond `setpoint ± differential/2` and off on the other side (the differential is at least 0.2°F). Temperatures go in and come out on the `H + b` scale, so callers work in thermostat numbers.
 
@@ -88,7 +89,7 @@ A simulated thermostat integrates the physics on H and, at each 5-minute step, c
 
 ## Performance profiler
 
-The planner runs on the profiler. The profiler accumulates observed rates of change of H (°F/hr) into lookup tables keyed by `(outdoor_temp_bin, solar_condition)`, across four HVAC modes: cooling, heating, auxiliary heat and passive drift.
+The forecast and the plan run on the twin's [house model](#the-house-model) once it has 14 days. Until then, and for a mode the house has run too little (20 hours of heating or cooling, 5 of strips), they use the profiler. It accumulates observed rates of change of H (°F/hr) into lookup tables keyed by `(outdoor_temp_bin, solar_condition)`, across four HVAC modes: cooling, heating, auxiliary heat and passive drift.
 
 ### Observation recording
 
@@ -186,7 +187,7 @@ The twin (`engine/twin.py`, `engine/twin_house.py`, `learning/twin_ledger.py`) r
 All rates in °F per hour, on H:
 
 ```
-drift = k * (T_out - T_in) + c + s . sun(t)
+drift = k * (T_out - T_in) + c + s . sun(t) + g * (T_stored - T_in)
 heat  = a_h + b_h * T_out + drift          compressor heating (net)
 cool  = a_c + b_c * T_out + drift          cooling (net)
 aux   = heat + a_x                         strips on top of the compressor
@@ -194,20 +195,43 @@ aux   = heat + a_x                         strips on top of the compressor
 
 `sun(t)` has five features: clear-sky sun on the roof and on one wall, the same two through a 2-hour lag, and their sum through an 8-hour lag. The wall's azimuth is picked from eight compass directions by which fits the data best. Clear-sky sun is scaled by cloud cover with the Kasten-Czeplak factor `1 - 0.75 * cloud^3.4` (1 when cloud cover is unknown). The lags model heat that the attic and walls absorb in the afternoon and release in the evening and overnight.
 
+`T_stored` is the temperature of the walls, floors and furniture, taken as the indoor temperature through a 12-hour lag:
+
+```
+dT_stored/dt = (T_in - T_stored) / 12 h
+```
+
+It carries on from day to day. A house warmed quickly falls back because `T_stored` is still behind, and one that has been warm all day stays warm after the heat stops. A negative `g` is not possible, so the fit is then made without it.
+
+Each simulated run keeps its own `T_stored`. The live model is refused if it is not physical: `k` below its minimum, or a mode that heats or cools the wrong way in the weather it ran in.
+
+### The air
+
+When a run starts, the air around the sensors moves before the house changes, and the reading can go the wrong way first. The reading is taken as the house plus two terms that build up while air is blown and die away after:
+
+```
+reading = H + f_1 * u_1 + f_2 * u_2
+u_i' = (1 - u_i) / tau_i   while blowing      tau = 8 and 30 minutes
+u_i' = -u_i / tau_i        otherwise
+```
+
+`f` is learned per mode (heat, cool, fan alone) from the last 60 starts that followed 30 minutes of still air, by how far the reading had moved 5, 10, 20, 30 and 40 minutes in, less what the machine and the drift had really done. It needs 10 starts. Strips warm the air the compressor alone leaves cool, so minutes with strips count as still air. An imported export reads the house with other sensors, so its starts are learned from separately and used only for imported days.
+
 ### The fit
 
-Each usable hour of a day gives one row:
+Each usable stretch of two hours gives one row, the one across midnight included:
 
 ```
-y = H_top(h+1) - H_top(h)                     change from the top of the hour to the next, F
-x = [f_h, f_h*T_out, f_c, f_c*T_out, f_a, T_out - H_mean, 1, sun_1..sun_5]
+y = (H_top(h+2) - H_top(h)) / 2               change from the top of one hour to two later, F per hour
+x = [f_h, f_h*T_out, f_c, f_c*T_out, f_a, T_out - H_mean, 1, sun_1..sun_5, T_stored - H_mean]
 ```
 
-where `f_h`, `f_c`, `f_a` are the fractions of the hour the compressor heated, cooled, and the strips ran. The 12 coefficients are solved by least squares with a tiny scale-free ridge, from running sums of `XᵀX` and `Xᵀy`.
+where `f_h`, `f_c`, `f_a` are the fractions of the time the compressor heated, cooled, and the strips ran. What moving air did to the readings at either end is taken out of `y`. The 13 coefficients are solved by least squares with a tiny scale-free ridge, from running sums of `XᵀX` and `Xᵀy`.
 
 - Days are split into two folds by day parity. Each day is simulated by the fold that does not contain it.
 - The sums decay with a one-year half-life, so winter coefficients are still available after a summer.
-- The integration's own days from the last 60 can count for more than the rest, because an imported export reads the house with other sensors. Older days are tried at a weight of 1, 0.3, 0.1 and 0.03. Each is scored by predicting one fold's recent hours from the other fold, and the largest weight within 5% of the best is used. It needs 5 recent days in each fold. Imported days are always simulated with every day weighed by age alone.
+- The integration's own days from the last 60 can count for more than the rest, because an imported export reads the house with other sensors. Older days are tried at weights from 1 down to 0.003. Each is scored by predicting one fold's recent hours from the other fold, and the largest weight within 5% of the best is used. It needs a recent day in each fold. Imported days are always simulated with every day weighed by age alone.
+- Days summed by 0.15.4 or earlier hold no `T_stored`. They still count, with `g = 0`, until the days kept, or the same export imported again, cover at least half as many.
 - A day enters the fit with at least 20 hours of rows and outdoor readings for 80% of its hours.
 - A fold is used once it has 14 valid days and at least 20 hours of runtime in the mode that carries most of the day being simulated. With two folds, that is about four weeks of days.
 
@@ -228,7 +252,7 @@ The degree is `step = 1` on a °F install and `1.8` on a °C one. On heat_cool r
 
 The typical schedule is built from the most recent days the integration controlled for no more than 10% of the day, at most 28 of them and none older than 60 days, with at least 5 weekdays and 2 weekend days. Per 15-minute local slot, separately for weekdays and weekends: the most common mode, then the median heat and cool setpoints among days in that mode. The last one built is kept per season (heating or cooling), so it remains available through a long period of control.
 
-Consecutive days continue from the previous day's end temperature for each run. The first day of a chain is a warm-up day and is not counted.
+Consecutive days continue from the previous day's end temperature and stored heat for each run. The first day of a chain is a warm-up day and is not counted.
 
 ### Energy
 

@@ -641,6 +641,12 @@ async def check_features(hass: Hass, report: Report) -> None:
         f"{imported} imported days, {own} of its own, fitted on {fitted}",
     )
     report.note(f"twin: {imported} imported days, {own} of its own, fitted on {fitted}")
+    # One model of the house behind the forecast, the plan and the savings, not the lookup tables beside it.
+    runs_on = payload.get("forecast_model")
+    report.check("the forecast runs on the twin's house model", runs_on == "house", f"runs on {runs_on}")
+    learned = (twin or {}).get("model") or {}
+    held = (learned.get("coefficients") or {}).get("stored_minus_tin")
+    report.note(f"stored heat {held}, summed before it was learned: {learned.get('before_stored_heat')}")
     accuracy = entity("twin_accuracy")
     report.note(f"twin accuracy: {accuracy['state']} {str(accuracy['attributes'])[:300]}")
 
