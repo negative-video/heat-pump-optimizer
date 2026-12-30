@@ -566,7 +566,7 @@ class TestImportParser:
         assert d.aux_h == pytest.approx(3 * 120 / 3600)
         assert d.cool_h == pytest.approx(6 * 150 / 3600)
         assert d.heat_min[6] == pytest.approx(60.0)
-        assert d.aux_runs == [[360, 375, 30.0, 0.0]]  # aux started with the compressor
+        assert d.aux_runs == [[360, 375, 30.0, 0.0, None, 0.0]]  # aux started with the compressor, and its count
         assert d.indoor_top == [62.0] * 24
         assert d.setpoints[0] == [0, "heat_cool", 60.0, 74.0]
         assert row_at(d.setpoints, 400)[2] == 63.0
@@ -646,7 +646,9 @@ class TestSetbackProgram:
         from custom_components.heatpump_optimizer.engine.twin import TYPICAL_SLOTS
 
         per = TYPICAL_SLOTS // 24
-        return [["heat", night if (i // per) >= start_h or (i // per) < end_h else day, None] for i in range(TYPICAL_SLOTS)]
+        return [
+            ["heat", night if (i // per) >= start_h or (i // per) < end_h else day, None] for i in range(TYPICAL_SLOTS)
+        ]
 
     def test_reads_comfort_and_the_setback_hours(self):
         from custom_components.heatpump_optimizer.engine.twin import setback_program
@@ -695,7 +697,11 @@ class TestSetbackProgram:
             sun_up=[None] * 24, indoor_start=66.0, indoor=[66.0] * 24, setpoints=[[0, "heat", 66.0, None]], plan=[],
             heat_min=[0.0] * 24, cool_min=[0.0] * 24, aux_min=[0.0] * 24, aux_runs=[],
         )  # fmt: skip
-        assert depth_schedule(day, p, 4.0, UTC) == [[0, "heat", 64.0, None], [360, "heat", 68.0, None], [1320, "heat", 64.0, None]]
+        assert depth_schedule(day, p, 4.0, UTC) == [
+            [0, "heat", 64.0, None],
+            [360, "heat", 68.0, None],
+            [1320, "heat", 64.0, None],
+        ]
         assert depth_schedule(day, p, 0.0, UTC) == [[0, "heat", 68.0, None]]
         assert depth_schedule(day, p, 4.0, UTC, cooling=True)[0] == [0, "cool", None, 72.0]
         # Cold through the night does not count; two cold hours after 6 am do.

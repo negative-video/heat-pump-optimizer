@@ -38,6 +38,7 @@ from ..engine.twin import (
     DayInputs,
     DayResult,
     RunTracker,
+    StageClock,
     Watts,
     append_row,
     arm_schedules,
@@ -166,7 +167,7 @@ SCHEMA_VERSION = 2
 
 _LOGGER = logging.getLogger(__name__)
 # Bumped when the house model or the simulated thermostat's strip or early start logic changes, so stored days run again.
-RULE_VERSION = 5
+RULE_VERSION = 6
 
 
 def _r(value: float | None, digits: int = 2) -> float | None:
@@ -222,7 +223,7 @@ class _LiveDay:
         # Compressor-on, aux-off cycles with a real power reading (3.4).
         self.watt = {"heat_wh": 0.0, "heat_h": 0.0, "cool_wh": 0.0, "cool_h": 0.0}
         self.aux_runs: list[list] = []
-        self.run: list | None = None  # [start, end, out_sum, out_n, comp_before, gap]
+        self.run: list | None = None  # [start, end, out_sum, out_n, comp_before, gap, staged]
         self.runs = RunTracker()
         self.air = AirTracker()
 
@@ -251,6 +252,7 @@ class _LiveDay:
         humidity: float | None = None,
         air_top: list[float] | None = None,
         locked_out: bool = False,
+        staged_min: float | None = None,
     ) -> None:
         minute = (now - self.start).total_seconds() / 60.0
         h = int(minute // 60)
@@ -319,7 +321,7 @@ class _LiveDay:
                 gap = None
                 if heat_sp is not None and indoor is not None and mode in ("heat", "heat_cool"):
                     gap = round(heat_sp - (indoor + (offset or 0.0)), 2)
-                self.run = [minute, minute + dt, 0.0, 0, heat_run_min, gap]
+                self.run = [minute, minute + dt, 0.0, 0, heat_run_min, gap, staged_min]
             if outdoor is not None:
                 self.run[2] += outdoor
                 self.run[3] += 1
@@ -351,9 +353,11 @@ class _LiveDay:
 
     @staticmethod
     def _run_row(run: list) -> list:
-        """``[start_minute, end_minute, mean_outdoor, comp_before_min, gap_f]``."""
-        start, end, osum, on, comp_before, gap = run
-        return [int(round(start)), int(round(end)), round(osum / on, 2) if on else None, round(comp_before, 1), gap]
+        """``[start_minute, end_minute, mean_outdoor, comp_before_min, gap_f, staged_min]``."""
+        start, end, osum, on, comp_before, gap, *rest = run
+        staged = rest[0] if rest else None  # a run left open by an earlier version has none
+        row = [int(round(start)), int(round(end)), round(osum / on, 2) if on else None, round(comp_before, 1), gap]
+        return [*row, None if staged is None else round(staged, 1)]
 
     def finish(self, hours: int | None = None) -> DayInputs:
         """The day as ``DayInputs``; ``hours`` truncates it (today so far)."""
@@ -636,6 +640,7 @@ class TwinLedger:
         self._open: _LiveDay | None = None
         self._last_sample: datetime | None = None
         self._heat_run_min = 0.0
+        self._stage = StageClock()  # the count toward strips, beside it
         self.starts = StartWatch()  # how the published start times have done
         self.air = MovingAir()  # how far blown air has the sensors reading from the house
         self._blowing: str | None = None
@@ -1018,6 +1023,12 @@ class TwinLedger:
             humidity=outdoor_humidity,
             air_top=self.air.top(),
             locked_out=self._locked_out(outdoor_temp, sun_elevation),
+            staged_min=self._stage.note(
+                dt,
+                heating=hvac_action == "heating",
+                aux=bool(aux_active),
+                heat_sp=heat_sp if mode in ("heat", "heat_cool") else None,
+            ),
         )
         self._heat_run_min = self._heat_run_min + dt if hvac_action == "heating" else 0.0
         if finished is None:
@@ -1461,6 +1472,9 @@ class TwinLedger:
         learned = ""
         if reading is not None:
             half = [reading.get(k) for k in ("on_f", "off_f", "release_f")]
+        rule = self.fit.aux_rule(self.thermostat) if self.fit is not None else None
+        once = "|once" if rule and rule.get("once") else ""
+        if reading is not None:
             if reading.get("cool_on_f") is not None:
                 half.extend((reading["cool_on_f"], reading.get("cool_off_f")))
             learned = "/".join("" if v is None else f"{round(v * 2) / 2:g}" for v in half)
@@ -1470,6 +1484,7 @@ class TwinLedger:
             + f"|{learned}"
             # Whether recent days outweigh the rest, not by how much.
             + ("|recent" if self.fit is not None and self.fit.older_weight < 1.0 else "")
+            + once
         )
 
     @property
@@ -1484,6 +1499,16 @@ class TwinLedger:
     def heat_run_minutes(self) -> float:
         """How long the compressor has been heating without a break, as of the last sample."""
         return self._heat_run_min
+
+    @property
+    def strips_running(self) -> bool:
+        """Whether strips were running at the last sample."""
+        return self._stage.running
+
+    @property
+    def staged_minutes(self) -> float:
+        """How long the thermostat has been counting toward strips, as of the last sample (``StageClock``)."""
+        return self._stage.minutes
 
     def early_pace_on(self, day: str | None = None) -> float | None:
         """The pace the thermostat allowed for an early start on ``day``; None for now (``early_pace``)."""
@@ -2503,6 +2528,8 @@ class TwinLedger:
             "open": self._open.to_dict() if self._open is not None else None,
             "last_sample": self._last_sample.isoformat() if self._last_sample else None,
             "heat_run_min": self._heat_run_min,
+            "staged_min": self._stage.minutes,
+            "strips_running": self._stage.running,
             "air": {k: [round(u, 3) for u in v] for k, v in self.air.units.items()},
             "blowing": self._blowing,
             "starts": self.starts.to_dict(),
@@ -2549,6 +2576,8 @@ class TwinLedger:
             except ValueError:
                 out._last_sample = None
         out._heat_run_min = float(data.get("heat_run_min", 0.0))
+        # A version that kept no count: the compressor's run is the nearest thing to it.
+        out._stage = StageClock(float(data.get("staged_min", out._heat_run_min)), bool(data.get("strips_running")))
         out.air = MovingAir(data.get("air"))
         try:
             out.starts = StartWatch.from_dict(data.get("starts"))

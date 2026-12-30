@@ -108,6 +108,14 @@ SETTLED_MIN = 120.0  # a run of unknown length has moved the air as far as it go
 #   reported: it is what the sensors will show.
 
 
+# A heat setpoint raised by this much asks for more heat: the count toward strips starts over.
+STAGE_SETPOINT_RISE_F = 0.5
+# How long after its count ends a thermostat that asks once is still deciding.
+STAGE_WINDOW_MIN = 10.0
+# Past the count by this much, a thermostat that asks again is taken to be asking again.
+STEP_AFTER_MARK_MIN = 10.0
+
+
 class ThermalSimulator:
     """Simulates indoor temperature forward in time."""
 
@@ -156,6 +164,8 @@ class ThermalSimulator:
         initial_hvac_on: bool = False,
         initial_mode: str | None = None,
         initial_run_minutes: float | None = None,
+        initial_staged_minutes: float | None = None,
+        initial_strips_on: bool = False,
         initial_air: dict[str, list[float]] | None = None,
         initial_gap: float = 0.0,
     ) -> list[SimulationPoint]:
@@ -175,6 +185,11 @@ class ThermalSimulator:
                 it a running compressor is not carried into the first step.
             initial_run_minutes: How long that run has lasted. None when not
                 known: the strips' wait starts from here.
+            initial_staged_minutes: How long the thermostat has counted toward
+                strips (``twin.StageClock``). None: as long as the run.
+            initial_strips_on: Whether strips are running with it. A
+                thermostat that asks once has asked, so they are not brought
+                in again: without this a forecast begun mid-run dropped them.
             initial_air: What earlier runs have done to the air the sensors
                 read, at the start (``MovingAir.units``). If None, what the run
                 in progress has done, or still air.
@@ -219,7 +234,13 @@ class ThermalSimulator:
         heating_now = hvac_on and active_mode == "heat"
         # Compressor heating without a break, this call.
         heat_run_minutes = float(initial_run_minutes or 0.0) if heating_now else 0.0
-        aux_on = False  # strips latched on by the runtime rule
+        aux_on = bool(initial_strips_on) and heating_now  # strips latched on by the runtime rule
+        # The thermostat's count toward strips: from the compressor's start, a
+        # raised setpoint, or strips stopping (``twin.StageClock``).
+        staged_minutes = (
+            heat_run_minutes if initial_staged_minutes is None or not heating_now else float(initial_staged_minutes)
+        )
+        staged_target: float | None = None
         staged = (
             aux_rule is not None and aux_rule.get("runtime_min") is not None and aux_rule.get("lockout_f") is not None
         )
@@ -253,9 +274,15 @@ class ThermalSimulator:
                 begin_step(current_time)
             outdoor_temp = self._interpolate_forecast(current_time, forecast)
             entry = self._get_schedule_entry(current_time, schedule)
-            indoor_temp = house_temp  # what the model's rates are read at
+            moved = air.apart(learned_air)
+            # What the model's rates are read at: the sensors' reading, moved
+            # air and all, because that is what they were fitted against. Read
+            # at the house alone, a run was taken to leak and to draw on the
+            # walls as if its own draught were not there, and cooling days came
+            # out colder the harder the stored heat pulls.
+            indoor_temp = house_temp + moved
             # What the sensors show and the thermostat compares.
-            shown = house_temp + self._offset_at(current_time) + air.apart(learned_air)
+            shown = indoor_temp + self._offset_at(current_time)
             observed = shown + (initial_gap * gap_left(minutes_in) if initial_gap else 0.0)
 
             # Solar condition for this time step (from forecast cloud cover)
@@ -317,10 +344,26 @@ class ThermalSimulator:
                     compressor_heating = True
                     # Same: Profile heating deltas already include drift.
                     rate = self._house.heating_delta(outdoor_temp, indoor_temp) + frost_adj
+                    if staged_target is not None and target - staged_target >= STAGE_SETPOINT_RISE_F:
+                        staged_minutes = 0.0
+                    staged_target = target
                     if staged:
+                        asks_once = bool(aux_rule.get("once"))
+                        again = aux_rule.get("again_f")
+                        asks_again = asks_once and again is not None and seen_outdoor <= again
                         aux_running = self._aux_runtime_engaged(
-                            aux_rule, seen_outdoor, observed, target, heat_run_minutes, aux_on, release
+                            aux_rule,
+                            seen_outdoor,
+                            observed,
+                            target,
+                            staged_minutes if asks_once else heat_run_minutes,
+                            aux_on,
+                            release,
+                            step_minutes=max(dt_minutes, STAGE_WINDOW_MIN) if asks_once and not asks_again else None,
+                            again_gap=aux_rule.get("again_gap_f") if asks_again else None,
                         )
+                        if aux_on and not aux_running:
+                            staged_minutes = -dt_minutes  # strips stopped: the count starts over after this step
                     else:
                         aux_running = self._aux_engaged(outdoor_temp, observed, target)
                     if aux_running:
@@ -330,6 +373,7 @@ class ThermalSimulator:
                         cumulative_aux += dt_minutes
                     cumulative_runtime += dt_minutes
                     heat_run_minutes += dt_minutes
+                    staged_minutes += dt_minutes
                 else:
                     hvac_on = False
                     rate = self._house.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
@@ -337,6 +381,8 @@ class ThermalSimulator:
             started = started or hvac_on
             if not compressor_heating:
                 heat_run_minutes = 0.0
+                staged_minutes = 0.0
+                staged_target = None
             aux_on = aux_running and compressor_heating
 
             results.append(
@@ -356,7 +402,8 @@ class ThermalSimulator:
             house_temp += rate * dt_hours
             air.step(dt_minutes, active_mode if hvac_on and not aux_running else None)
             if end_step is not None:
-                end_step(house_temp)
+                # The stored heat was fitted as following the reading, and starts from it.
+                end_step(house_temp + air.apart(learned_air))
             current_time += timedelta(minutes=dt_minutes)
 
         self.end_stored = getattr(house, "stored", None)
@@ -573,13 +620,17 @@ class ThermalSimulator:
         heat_run_minutes: float,
         on: bool = False,
         release: float | None = None,
+        step_minutes: float | None = None,
+        again_gap: float | None = None,
     ) -> bool:
         """Runtime staging (``model.aux_rule``), as an Ecobee stages strips.
 
         ``outdoor_temp`` is the thermostat's own outdoor reading.
         ``heat_run_minutes`` is how long the compressor had been heating
         without a break before this step, and ``on`` whether the strips were
-        running in the step before.
+        running in the step before. With ``step_minutes`` the thermostat asks
+        once: in the step its count (``heat_run_minutes``, then from whatever
+        last restarted it) reaches the runtime, and not again after it.
         """
         lockout = rule.get("lockout_f")
         runtime = rule.get("runtime_min")
@@ -593,7 +644,13 @@ class ThermalSimulator:
             # Once on, strips stay until the call for heat ends, unless this
             # thermostat is seen to stage back down (``release``).
             return True if release is None else short > release
-        if heat_run_minutes >= runtime - 1e-9 and short >= start_gap - 1e-9:
+        waited = heat_run_minutes >= runtime - 1e-9
+        if step_minutes is not None:
+            waited = waited and heat_run_minutes < runtime + step_minutes - 1e-9
+        elif again_gap is not None and heat_run_minutes >= runtime + STEP_AFTER_MARK_MIN:
+            # Cold enough that it asks again: by now for less than at the mark.
+            start_gap = min(start_gap, again_gap)
+        if waited and short >= start_gap - 1e-9:
             return True
         # A big enough gap to the setpoint brings strips in at once.
         gap = rule.get("gap_f")

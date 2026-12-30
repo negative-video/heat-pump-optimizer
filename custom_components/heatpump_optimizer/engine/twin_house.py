@@ -26,6 +26,13 @@ indoor temperature seen through a 12 h lag. Without it a run warms the air too
 slowly at first, the air stays warm too long after one, and a forecast a day
 ahead was no better than assuming no change (docs/dev/house-physics.md).
 
+How hard the stored heat pulls on the air (``g``) is the one coefficient the
+fit below cannot see: over two hours the walls have hardly moved, so the fit
+puts it three to ten times too low, and differently on each half of the days.
+It is taken instead as the value that best follows whole days the fit did not
+see, told when the equipment ran (``TwinFit.stored_pull``). The other
+coefficients are then fitted around it.
+
 ``sun(t)`` is five features: clear-sky sun on the roof and on one wall
 (``wall_az``, picked from the data), the same two through a 2 h lag, and their
 sum through an 8 h lag. The lags are how heat soaked into the attic and the
@@ -73,6 +80,28 @@ STORED_LAG_H = 12.0
 # The fit looks at the change over this many hours. Over a single one the
 # thermostat's own noise and the dip at the start of a run weigh too much.
 ROW_SPAN_H = 2
+# How hard the stored heat pulls on the air, F/hr per F apart: what is tried
+# beside the fit's own figure. Each day the fit did not see is followed through
+# with every one, and the one that misses least over those days is used.
+# In still air, and what the blower adds to it while the equipment runs: moving
+# air trades heat with the walls and what is in the rooms faster.
+STORED_PULLS = tuple((still, more) for still in (0.05, 0.1, 0.15, 0.2, 0.3) for more in (0.0, 0.1, 0.2, 0.35))
+STORED_PULL_MIN_DAYS = 7  # days followed, in the half asked about, before they outvote the fit
+TOLD_SUBSTEPS = 4  # steps an hour when a day is followed through
+# A day is followed whole, and again set right every so many hours. Each length
+# counts alike, as its miss beside the fit's own: whole days alone ask only what
+# serves a day ahead, and the pull they chose made the first three hours of a
+# forecast 3 to 9% worse while nothing ran.
+TOLD_STRETCHES_H = (None, 6, 2)
+
+# What the house did each hour beyond what the fit said, by hour of the day,
+# over its last weeks: people, cooking, a sunny room. It moves with the season,
+# so older days fade. A fixed pattern over the whole history did nothing; one
+# number for "today" from the last hours made every forecast worse, because one
+# hour's leftover is mostly the sensor's noise (docs/dev/house-physics.md).
+RHYTHM_HALF_LIFE_DAYS = 10.0
+RHYTHM_MIN_WEIGHT = 4.0  # about five recent days at that hour
+RHYTHM_CAP_F = 0.3  # F an hour; more than this is not a habit
 
 WALL_AZIMUTHS = (0, 45, 90, 135, 180, 225, 270, 315)
 
@@ -96,6 +125,16 @@ TWIN_AUX_LOCKOUT_PCT = 0.99
 # brought in by the gap to the setpoint, not by the runtime.
 TWIN_AUX_QUICK_MIN = 10.0
 TWIN_AUX_MIN_GAP_STARTS = 5
+# A thermostat that asks once: nearly all its strips start as its count toward
+# them (``twin.StageClock``) reaches the runtime, within this many minutes, and
+# no more than this share later. One that keeps asking starts them whenever the
+# house falls far enough behind.
+TWIN_AUX_ONCE_SLACK_MIN = 10.0
+TWIN_AUX_ONCE_MAX_LATE = 0.25
+# Its late starts come in the deep cold, where the compressor alone loses
+# ground: it asks again below the usual outdoor temperature of those, by then
+# for a smaller gap than at the first asking.
+TWIN_AUX_AGAIN_GAP_F = 1.0
 # The gap that triggers strips is a low percentile of the gaps that did.
 TWIN_AUX_GAP_PCT = 0.1
 
@@ -153,13 +192,18 @@ FEATURES = (
     "air_heat_slow",
     "air_cool_fast",
     "air_cool_slow",
+    # Stored heat again, for the share of the time the equipment ran: what the blower adds to its pull.
+    "stored_blowing",
 )
 N_COEF = len(FEATURES)
 N_SUN = 5
-_I_HEAT, _I_COOL, _I_AUX, _I_CONST, _I_STORED = 0, 2, 4, 6, 12
+_I_HEAT, _I_COOL, _I_AUX, _I_CONST, _I_STORED, _I_BLOWN = 0, 2, 4, 6, 12, 17
 N_HOUSE = 13  # the house's own coefficients; those of the air near the sensors follow
-N_AIR = N_COEF - N_HOUSE
+N_AIR = 4
 N_COEF_BEFORE_STORED = 12  # sums kept by versions without stored heat
+# Sums kept by an earlier version hold the first so many columns: before stored
+# heat, and before the blower's part in it.
+N_COEF_EARLIER = (N_COEF_BEFORE_STORED, 17)
 
 _STEP = timedelta(minutes=STEP_MINUTES)
 _ZERO_SUN = (0.0,) * N_SUN
@@ -422,7 +466,8 @@ def fit_rows(
             continue
         a0, a1 = moved[h], moved[h + ROW_SPAN_H]
         air = [0.0] * N_AIR if a0 is None or a1 is None else [(b - a) / ROW_SPAN_H for a, b in zip(a0, a1, strict=True)]
-        rows.append(([sum(v) / ROW_SPAN_H for v in zip(*span, strict=True)] + air, (t1 - t0) / ROW_SPAN_H))
+        mean = [sum(v) / ROW_SPAN_H for v in zip(*span, strict=True)]
+        rows.append((mean[:N_HOUSE] + air + mean[N_HOUSE:], (t1 - t0) / ROW_SPAN_H))
     return rows
 
 
@@ -437,7 +482,84 @@ def _hour_row(day: DayInputs, h: int, sun: list[tuple], before: float, after: fl
     if h < len(day.alone_min):
         # Too cold for the compressor: heating, but none of it the compressor's.
         fh = max(fh - day.alone_min[h] / 60.0, 0.0)
-    return [fh, fh * tout, fc, fc * tout, fa, tout - tin, 1.0, *lit, (before + after) / 2 - tin]
+    held = (before + after) / 2 - tin
+    return [fh, fh * tout, fc, fc * tout, fa, tout - tin, 1.0, *lit, held, _blowing(day, h) * held]
+
+
+def _blowing(day: DayInputs, h: int) -> float:
+    """The share of hour ``h`` the equipment ran, and its blower with it."""
+    return min((day.heat_min[h] + day.cool_min[h]) / 60.0, 1.0)
+
+
+def told_day(
+    beta: list[float],
+    day: DayInputs,
+    sun: list[tuple],
+    prev: DayInputs | None = None,
+    next_top: float | None = None,
+    stretch: int | None = None,
+    leftover: list[tuple[int, float]] | None = None,
+) -> tuple[float, int] | None:
+    """How far ``beta`` strays over ``day``, told when the equipment ran: ``(squared F summed, tops compared)``.
+
+    The house starts where it was at the day's first top of the hour and is
+    followed to its last, never corrected on the way. That is what a forecast
+    asks of the coefficients, and what a fit of two-hour changes cannot
+    promise. With ``stretch`` it is set right again every so many hours, as
+    forecasts that many hours long would be. ``sun`` starts at the day's
+    start. None when the day cannot be followed from its start.
+    """
+    stored = stored_at_start(day, prev)
+    tops = [*day.indoor_top[: day.hours], *[None] * (day.hours - len(day.indoor_top)), next_top]
+    air = beta[N_HOUSE : N_HOUSE + N_AIR]
+
+    def moved(h: int) -> float:
+        """How far blown air has the reading from the house at top ``h``."""
+        units = day.air_top[h] if h < len(day.air_top) else None
+        return sum(f * u for f, u in zip(air, units, strict=False)) if units else 0.0
+
+    if stored is None or tops[0] is None:
+        return None
+    temp = tops[0] - moved(0)
+    keep = _STORED_KEEP_HOUR ** (1.0 / TOLD_SUBSTEPS)
+    missed, n = 0.0, 0
+    real = stored  # the stored heat as the readings had it
+    for h in range(day.hours):
+        x = _hour_row(day, h, sun[h * STEPS_PER_HOUR :][:STEPS_PER_HOUR], 0.0, 0.0)
+        if x is None:
+            break
+        if stretch and h and h % stretch == 0 and tops[h] is not None:
+            temp, stored = tops[h] - moved(h), real
+        real = follow(real, (day.indoor[h],))
+        tout = day.outdoor[h]
+        drive = sum(beta[i] * x[i] for i in (0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11))
+        # The rates are read at the reading, as they were fitted, and the stored heat follows it.
+        apart = (moved(h) + moved(h + 1)) / 2
+        pull = beta[_I_STORED] + beta[_I_BLOWN] * _blowing(day, h)
+        for _ in range(TOLD_SUBSTEPS):
+            reading = temp + apart
+            temp += (drive + beta[5] * (tout - reading) + pull * (stored - reading)) / TOLD_SUBSTEPS
+            reading = temp + apart
+            stored = reading + (stored - reading) * keep
+        if tops[h + 1] is not None:
+            miss = temp + moved(h + 1) - tops[h + 1]
+            missed += miss**2
+            n += 1
+            if leftover is not None and tops[h] is not None:
+                leftover.append(((day.start + timedelta(hours=h)).astimezone(UTC).hour, -miss))
+    return (missed, n) if n else None
+
+
+def leftover_day(
+    beta: list[float], day: DayInputs, sun: list[tuple], prev: DayInputs | None = None, next_top: float | None = None
+) -> list[tuple[int, float]]:
+    """What the house did in each hour of ``day`` beyond what ``beta`` said: ``(hour of the day in UTC, F)``.
+
+    Each hour is followed from where the house really was at its start.
+    """
+    found: list[tuple[int, float]] = []
+    told_day(beta, day, sun, prev, next_top, stretch=1, leftover=found)
+    return found
 
 
 # ── Linear algebra (pure Python) ─────────────────────────────
@@ -532,20 +654,30 @@ class Sums:
         own.scale(1.0 - weight)
         return rest.plus(own)
 
-    def solve(self, air: list[float] | None = None) -> list[float] | None:
-        """The coefficients that fit best, with those of the moved air given (``air``, zero when None)."""
+    def solve(self, air: list[float] | None = None, stored: tuple[float, float] | None = None) -> list[float] | None:
+        """The coefficients that fit best, with those of the moved air given (``air``, zero when None).
+
+        ``stored`` gives the pull of the stored heat as well, in still air and
+        what the blower adds, and the rest is fitted around it. Fitted, it is
+        one pull for both.
+        """
         if self.n <= N_COEF:
             return None
         air = air or [0.0] * N_AIR
         full = self.full()
         left = [y - sum(f * row[N_HOUSE + j] for j, f in enumerate(air)) for y, row in zip(self.xty, full, strict=True)]
+        i = _I_STORED
+        if stored is not None:
+            still, more = stored
+            left = [y - still * row[i] - more * row[_I_BLOWN] for y, row in zip(left, full, strict=True)]
+            beta = solve([row[:i] for row in full[:i]], left[:i])
+            return None if beta is None else [*beta, still, *air, more]
         beta = solve([row[:N_HOUSE] for row in full[:N_HOUSE]], left[:N_HOUSE])
-        if beta is not None and beta[_I_STORED] < 0:
+        if beta is not None and beta[i] < 0:
             # Stored heat cannot push the air away from itself. Little data can say so; fit it without.
-            i = _I_STORED
             beta = solve([row[:i] for row in full[:i]], left[:i])
             beta = None if beta is None else [*beta, 0.0]
-        return None if beta is None else [*beta, *air]
+        return None if beta is None else [*beta, *air, 0.0]
 
     def rss(self, beta: list[float]) -> float:
         m = self.full()
@@ -568,9 +700,9 @@ class Sums:
     def from_dict(cls, data: dict) -> Sums:
         out = cls()
         flat, xty = list(data.get("xtx", [])), list(data.get("xty", []))
-        # Sums from before stored heat keep every other column. The ones they
+        # Sums from an earlier version keep every column they had. The ones they
         # lack stay empty, which fits those to nothing until new days fill them.
-        n = N_COEF_BEFORE_STORED if len(xty) == N_COEF_BEFORE_STORED else N_COEF
+        n = len(xty) if len(xty) in N_COEF_EARLIER else N_COEF
         if len(flat) == n * (n + 1) // 2:
             k = 0
             for i in range(n):
@@ -601,6 +733,9 @@ class _HousePhysics:
     _series_start: datetime | None = None
     _sun: tuple = _ZERO_SUN
     _stored: float | None = None
+    # What the house lately does beyond the fit at each hour of the day (UTC), F/hr, and the hour's own.
+    rhythm: list[float] | None = None
+    _habit: float = 0.0
 
     def with_sun(self, series: list[tuple] | None, start: datetime, stored: float | None = None):
         """A copy that reads its sun features from ``series`` and starts with ``stored`` heat (one scenario)."""
@@ -619,6 +754,7 @@ class _HousePhysics:
         return house
 
     def begin_step(self, time: datetime) -> None:
+        self._habit = self.rhythm[time.astimezone(UTC).hour] if self.rhythm else 0.0
         if not self._series or self._series_start is None:
             self._sun = _ZERO_SUN
             return
@@ -653,20 +789,35 @@ class _HousePhysics:
             + b[10] * sun[3]
             + b[11] * sun[4]
             + (0.0 if self._stored is None else b[12] * (self._stored - tin))
+            + self._habit
         )
 
+    def _blown(self, outdoor_temp: float, indoor_temp: float | None) -> float:
+        """What the blower adds to the stored heat's pull while the equipment runs, F/hr."""
+        if self._stored is None:
+            return 0.0
+        return self.beta[_I_BLOWN] * (self._stored - (outdoor_temp if indoor_temp is None else indoor_temp))
+
     def heating_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
-        return self._forcing(outdoor_temp)[0] + self.passive_drift(outdoor_temp, indoor_temp)
+        return (
+            self._forcing(outdoor_temp)[0]
+            + self.passive_drift(outdoor_temp, indoor_temp)
+            + self._blown(outdoor_temp, indoor_temp)
+        )
 
     def cooling_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
-        return self._forcing(outdoor_temp)[1] + self.passive_drift(outdoor_temp, indoor_temp)
+        return (
+            self._forcing(outdoor_temp)[1]
+            + self.passive_drift(outdoor_temp, indoor_temp)
+            + self._blown(outdoor_temp, indoor_temp)
+        )
 
     def aux_heating_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
         return self.heating_delta(outdoor_temp, indoor_temp) + self._strips()
 
     def aux_only_delta(self, outdoor_temp: float, indoor_temp: float | None = None) -> float:
         """Strips with the compressor locked out."""
-        return self.passive_drift(outdoor_temp, indoor_temp) + self._strips()
+        return self.passive_drift(outdoor_temp, indoor_temp) + self._blown(outdoor_temp, indoor_temp) + self._strips()
 
     def _strips(self) -> float:
         return self.beta[4]
@@ -735,15 +886,17 @@ class HouseModel(_HousePhysics, PerformanceModel):
         fitted: frozenset[str] = frozenset({"heat", "cool", "aux"}),
         cache: dict | None = None,
         air: dict | None = None,
+        rhythm: list[float] | None = None,
     ) -> None:
         self.__dict__.update(base.__dict__)
         self._base = base
-        self.beta = list(beta)
+        self.beta = [*beta, *[0.0] * (N_COEF - len(beta))]
         self.wall_az = wall_az
         self._fitted = fitted
         self._now = now
         self._stored_now = stored
         self.air = air
+        self.rhythm = rhythm
         self._location = location
         self._cloud_before = cloud_before
         self._positions = cache if cache is not None else {}
@@ -835,8 +988,10 @@ def fold_of(day: str) -> int:
 def learn_aux_rule(starts: list[list]) -> dict | None:
     """``{"runtime_min": R, "lockout_f": L}`` (and maybe ``"gap_f": G``) from real aux starts.
 
-    ``starts`` rows are ``[comp_before_min, mean_outdoor, gap_f]``; older
-    rows have no gap. A thermostat brings strips in two ways. After the
+    ``starts`` rows are ``[comp_before_min, mean_outdoor, gap_f, staged_min]``;
+    older rows have no gap or no count. With counts enough, ``"once"`` says
+    whether the thermostat decides as its count reaches ``R`` and not again
+    until the count starts over. A thermostat brings strips in two ways. After the
     compressor has run a while without getting there: ``R`` is the median
     compressor runtime before aux came on. Or at once, when the room is far
     below the setpoint: ``G`` is the smallest gap that did it, taken from the
@@ -863,6 +1018,16 @@ def learn_aux_rule(starts: list[list]) -> dict | None:
     if len(quick) >= TWIN_AUX_MIN_GAP_STARTS:
         rule["gap_f"] = round(quick[int(TWIN_AUX_GAP_PCT * (len(quick) - 1))], 2)
     rule["start_gap_f"] = _start_gap(starts)
+    counted = [float(s[3]) for s in starts if len(s) >= 4 and s[3] is not None and float(s[3]) > TWIN_AUX_QUICK_MIN]
+    if len(counted) >= TWIN_AUX_MIN_STARTS:
+        # From what restarts the count, not only from the compressor's start: a raised setpoint does too.
+        rule["runtime_min"] = float(statistics.median(counted))
+        after = rule["runtime_min"] + TWIN_AUX_ONCE_SLACK_MIN
+        late = [float(s[1]) for s in starts if len(s) >= 4 and s[3] is not None and s[1] is not None and s[3] > after]
+        rule["once"] = sum(1 for c in counted if c > after) <= TWIN_AUX_ONCE_MAX_LATE * len(counted)
+        if rule["once"] and len(late) >= TWIN_AUX_MIN_GAP_STARTS:
+            rule["again_f"] = round(statistics.median(late), 1)
+            rule["again_gap_f"] = min(TWIN_AUX_AGAIN_GAP_F, rule["start_gap_f"])
     return rule
 
 
@@ -1071,6 +1236,20 @@ class TwinFit:
         # days it still lacked when it did (``relearn``).
         self._renewing: TwinFit | None = None
         self.owed: set[str] = set()
+        # How each pull of the stored heat did over whole days (``stored_pull``):
+        # by the half the day is in and the length followed (``TOLD_STRETCHES_H``),
+        # squared F for the fit's own figure and then each of ``STORED_PULLS``;
+        # the days followed; and which they were.
+        self.pull_missed: list[list[list[float]]] = [
+            [[0.0] * (len(STORED_PULLS) + 1) for _ in TOLD_STRETCHES_H] for _ in range(2)
+        ]
+        self.pull_days = [0, 0]
+        self.pull_dates: list[str] = []
+        # The leftover of each followed day by hour of the day in UTC (``daily_rhythm``):
+        # its sum and the days behind it, older days faded, and the newest day in them.
+        self.rhythm: list[list[float]] = [[0.0, 0.0] for _ in range(24)]
+        self.rhythm_date: str | None = None
+        self._pinned: dict[tuple, list[float] | None] = {}
 
     # -- accumulation ------------------------------------------------------
 
@@ -1082,22 +1261,29 @@ class TwinFit:
         inputs: DayInputs,
         prev_inputs: DayInputs | None = None,
         next_top: float | None = None,
+        follow_through: bool = True,
     ) -> bool:
         """Fold one finished day into the statistics. False if skipped.
 
         Days may arrive in any order: a day newer than any seen decays the
         stored sums by its age difference; an older one is added at its own
         decayed weight. A date already added is ignored.
+
+        The day is first followed through with the other half's fit
+        (``note_pull``). ``follow_through`` False leaves that to the caller,
+        who has more days coming for that fit to learn from.
         """
         self.note_frost(inputs, next_top)
         self.note_runs(inputs)
+        if follow_through:
+            self.note_pull(inputs, prev_inputs, next_top)
         if inputs.date in self.dates:
             return False
         self._note_date(inputs.date)
         self.owed.discard(inputs.date)
         for run in inputs.aux_runs:
             if len(run) >= 4 and run[3] is not None:
-                self.aux_starts.append([float(run[3]), run[2], run[4] if len(run) >= 5 else None])
+                self.aux_starts.append([float(run[3]), run[2], *(list(run[4:6]) + [None, None])[:2]])
         self.aux_starts = self.aux_starts[-TWIN_AUX_MAX_STARTS:]
         if not fit_valid(inputs):
             return False
@@ -1128,9 +1314,109 @@ class TwinFit:
         self._wall_az = None
         self._recent = None
         self._air = {}
+        self._pinned = {}
         if len(self._cache) > 50000:
             self._cache.clear()
         return added
+
+    def note_pull(self, inputs: DayInputs, prev: DayInputs | None = None, next_top: float | None = None) -> bool:
+        """Follow ``inputs`` through with each pull of the stored heat, on the half of the days it is not in.
+
+        False when it was followed before, or cannot be yet. The half that
+        fits never saw the day, so what is counted is how each pull forecasts.
+        """
+        fold = fold_of(inputs.date)
+        if inputs.date in self.pull_dates or not fit_valid(inputs) or not self.fold_ready(1 - fold):
+            return False
+        if prev is not None and not _follows(prev, inputs):
+            prev = None
+        recent = inputs.source != "import"
+        sun = sun_series(inputs, prev, self.lat, self.lon, self.wall_az, self._cache)
+        found = []
+        for pull in (None, *STORED_PULLS):
+            beta = self._solve(1 - fold, recent, self._air_of(not recent)[1], pull=pull)
+            runs = [None if beta is None else told_day(beta, inputs, sun, prev, next_top, n) for n in TOLD_STRETCHES_H]
+            if any(missed is None for missed in runs):
+                return False
+            found.append([missed[0] / missed[1] for missed in runs])
+        before = self.stored_pull()
+        self.pull_missed[fold] = [
+            [a + b for a, b in zip(kept, by_pull, strict=True)]
+            for kept, by_pull in zip(self.pull_missed[fold], zip(*found, strict=True), strict=True)
+        ]
+        self.pull_days[fold] += 1
+        self.pull_dates = sorted([*self.pull_dates, inputs.date])[-TWIN_FIT_MAX_DATES:]
+        if self.stored_pull() != before:
+            self._air = {}  # learned beside the fit, which has just changed
+        beta = self._solve(1 - fold, recent, self._air_of(not recent)[1])
+        if beta is not None:
+            self._note_rhythm(inputs.date, leftover_day(beta, inputs, sun, prev, next_top))
+        return True
+
+    def _note_rhythm(self, day: str, leftover: list[tuple[int, float]]) -> None:
+        """Add one day's leftover by hour. Days may come in any order: an older one counts as faded as it is."""
+        keep = 0.5 ** (1.0 / RHYTHM_HALF_LIFE_DAYS)
+        d, weight = date.fromisoformat(day), 1.0
+        if self.rhythm_date is None or d > date.fromisoformat(self.rhythm_date):
+            if self.rhythm_date is not None:
+                fade = keep ** (d - date.fromisoformat(self.rhythm_date)).days
+                self.rhythm = [[total * fade, n * fade] for total, n in self.rhythm]
+            self.rhythm_date = day
+        else:
+            weight = keep ** (date.fromisoformat(self.rhythm_date) - d).days
+        for hour, off in leftover:
+            self.rhythm[hour][0] += weight * off
+            self.rhythm[hour][1] += weight
+
+    def daily_rhythm(self, today: date | None = None) -> list[float] | None:
+        """What the house lately does beyond the fit at each hour of the day (UTC), F/hr, or None with too few days.
+
+        Each hour is the mean of itself and its neighbours over the recent
+        days, faded to ``today``: a house not followed for weeks has no habit left.
+        """
+        if self.rhythm_date is None:
+            return None
+        age = max((today - date.fromisoformat(self.rhythm_date)).days, 0) if today is not None else 0
+        fade = 0.5 ** (age / RHYTHM_HALF_LIFE_DAYS)
+        out = []
+        for hour in range(24):
+            near = [self.rhythm[(hour + k) % 24] for k in (-1, 0, 1)]
+            days = sum(n for _, n in near)
+            if self.rhythm[hour][1] * fade < RHYTHM_MIN_WEIGHT:
+                out.append(0.0)
+            else:
+                out.append(max(-RHYTHM_CAP_F, min(RHYTHM_CAP_F, sum(total for total, _ in near) / days)))
+        return out if any(out) else None
+
+    def note_pulls(self, days: Iterable[DayInputs]) -> int:
+        """``note_pull`` for days in date order, each linked to its neighbours. Returns how many were followed."""
+        ordered = sorted(days, key=lambda x: x.date)
+        n = 0
+        for i, d in enumerate(ordered):
+            if d.date in self.pull_dates:
+                continue
+            prev = ordered[i - 1] if i > 0 else None
+            nxt = ordered[i + 1] if i + 1 < len(ordered) else None
+            next_top = nxt.indoor_top[0] if nxt is not None and _follows(d, nxt) and nxt.indoor_top else None
+            n += self.note_pull(d, prev, next_top)
+        return n
+
+    def stored_pull(self, fold: int | None = None) -> tuple[float, float] | None:
+        """The pull of the stored heat that followed whole days best, or None for the fit's own figure.
+
+        For one half of the days (``fold``) it is judged on that half's days,
+        which the other half's fit followed: a day graded with it had no say.
+        """
+        folds = (0, 1) if fold is None else (fold,)
+        if sum(self.pull_days[f] for f in folds) < STORED_PULL_MIN_DAYS * len(folds):
+            return None
+        missed = [0.0] * (len(STORED_PULLS) + 1)
+        for n in range(len(TOLD_STRETCHES_H)):
+            by_pull = [sum(self.pull_missed[f][n][i] for f in folds) for i in range(len(missed))]
+            # Beside the fit's own miss at this length, so a short forecast counts as much as a long one.
+            missed = [a + b / max(by_pull[0], 1e-9) for a, b in zip(missed, by_pull, strict=True)]
+        best = min(range(len(missed)), key=missed.__getitem__)
+        return STORED_PULLS[best - 1] if best else None
 
     def note_frost(self, inputs: DayInputs, next_top: float | None = None) -> bool:
         """Keep the day's frost-band hours. Separate from the fit, so a day
@@ -1241,7 +1527,8 @@ class TwinFit:
             next_top = None
             if nxt is not None and (date.fromisoformat(nxt.date) - date.fromisoformat(d.date)).days == 1:
                 next_top = nxt.indoor_top[0] if nxt.indoor_top else None
-            n += self.add_day(d, prev, next_top)
+            n += self.add_day(d, prev, next_top, follow_through=False)
+        self.note_pulls(ordered)
         return n
 
     def relearn(self, days: Iterable[DayInputs]) -> int:
@@ -1257,6 +1544,9 @@ class TwinFit:
             self._renewing = fresh
             return 0
         self.sums, self.days, self.last_date = fresh.sums, fresh.days, fresh.last_date
+        self.pull_missed, self.pull_days, self.pull_dates = fresh.pull_missed, fresh.pull_days, fresh.pull_dates
+        self.rhythm, self.rhythm_date = fresh.rhythm, fresh.rhythm_date
+        self._pinned = {}
         self.owed = {*self.dates} - {*fresh.dates}
         self.dates = fresh.dates
         self._wall_az = self._recent = self._renewing = None
@@ -1309,10 +1599,12 @@ class TwinFit:
         Imported days are left out: they read the house with other sensors.
         """
         self._air = {}
-        self._recent_days = sorted(
-            (d for d in days if d.source != "import" and d.signal == "house" and fit_valid(d)), key=lambda d: d.date
-        )
+        self._pinned = {}
+        held = [d for d in days if d.signal == "house" and fit_valid(d)]
+        self._recent_days = sorted((d for d in held if d.source != "import"), key=lambda d: d.date)
         self._recent = None
+        # A home updated from a version that never followed its days through has these to start from.
+        self.note_pulls(held)
 
     def _recent_fit(self) -> tuple[list[Sums], float]:
         """The recent days' own sums by fold, and the weight the rest gets beside them."""
@@ -1375,14 +1667,27 @@ class TwinFit:
         """
         return self._solve(fold, recent, self._air_of(not recent)[1])
 
-    def _solve(self, fold: int | None, recent: bool, air: list[float]) -> list[float] | None:
-        az = self.wall_az
-        s = self.sums[0][az].plus(self.sums[1][az]) if fold is None else self.sums[fold][az]
-        if recent:
-            own, weight = self._recent_fit()
-            if weight < 1.0:
-                s = s.blend(own[0].plus(own[1]) if fold is None else own[fold], weight)
-        return s.solve(air)
+    def _solve(
+        self, fold: int | None, recent: bool, air: list[float], pull: tuple[float, float] | None | bool = True
+    ) -> list[float] | None:
+        """The coefficients of one half of the days or of all (``fold`` None).
+
+        ``pull`` is the stored heat's: True for the one that followed whole
+        days best (``stored_pull``), a figure to try that one, None to fit it.
+        """
+        if pull is True:
+            pull = self.stored_pull(fold)
+        key = (fold, recent, tuple(air), pull)
+        if key not in self._pinned:
+            az = self.wall_az
+            s = self.sums[0][az].plus(self.sums[1][az]) if fold is None else self.sums[fold][az]
+            if recent:
+                own, weight = self._recent_fit()
+                if weight < 1.0:
+                    s = s.blend(own[0].plus(own[1]) if fold is None else own[fold], weight)
+            self._pinned[key] = s.solve(air, pull)
+        found = self._pinned[key]
+        return None if found is None else list(found)
 
     def aux_rule(self, thermostat: dict | None = None) -> dict | None:
         """The strip rule: learned from the starts, with ``thermostat`` settings over it."""
@@ -1469,6 +1774,7 @@ class TwinFit:
             fitted=frozenset(usual),
             cache=self._cache,
             air=self.air(),
+            rhythm=self.daily_rhythm(now.astimezone(UTC).date()),
         )
 
     def sun_for(self, day: DayInputs, prev: DayInputs | None) -> list[tuple]:
@@ -1481,11 +1787,16 @@ class TwinFit:
             "wall_az": self.wall_az,
             "days": [round(n, 1) for n in self.days],
             "older_weight": self.older_weight,
+            "stored_pull": self.stored_pull(),
+            "stored_pull_days": sum(self.pull_days),
+            "daily_rhythm": [round(v, 3) for v in self.daily_rhythm() or []] or None,
             "before_stored_heat": self.before_stored_heat,
             "days_needed": int(math.ceil(sum(max(0.0, TWIN_FIT_MIN_DAYS - n) for n in self.days))),
             "heat_h": [round(self.mode_hours(f, "heat"), 1) for f in (0, 1)],
             "cool_h": [round(self.mode_hours(f, "cool"), 1) for f in (0, 1)],
             "aux_rule": self.aux_rule(),
+            # Strip starts held, and how many carry the thermostat's count toward them.
+            "strip_starts": [len(self.aux_starts), sum(1 for s in self.aux_starts if len(s) >= 4 and s[3] is not None)],
             "frost": self.frost(),
             "reading": self.reading(),
             "air": self.air(),
@@ -1513,6 +1824,15 @@ class TwinFit:
             "before_stored_heat": self.before_stored_heat,
             "renewing": self._renewing._totals() if self._renewing is not None else None,
             "owed": sorted(self.owed),
+            "pull": {
+                "tried": [list(pull) for pull in STORED_PULLS],
+                "stretches": list(TOLD_STRETCHES_H),
+                "missed": self.pull_missed,
+                "days": self.pull_days,
+                "dates": self.pull_dates,
+                "rhythm": self.rhythm,
+                "rhythm_date": self.rhythm_date,
+            },
             "lat": self.lat,
             "lon": self.lon,
             **self._totals(),
@@ -1536,13 +1856,29 @@ class TwinFit:
                     out.sums[f][az] = Sums.from_dict(fold[str(az)])
         kept = [s for fold in sums[:2] for s in fold.values()]
         out.before_stored_heat = bool(data.get("before_stored_heat")) or any(
-            len(s.get("xty") or []) == N_COEF_BEFORE_STORED for s in kept
+            len(s.get("xty") or []) in N_COEF_EARLIER for s in kept
         )
         days = list(data.get("days", [0.0, 0.0]))
         out.days = [float(v) for v in (days + [0.0, 0.0])[:2]]
         out.dates = [str(d) for d in data.get("dates", [])]
         out.last_date = data.get("last_date")
         out.owed = {str(d) for d in data.get("owed") or []}
+        pull = data.get("pull")
+        # Kept for other pulls than are tried now, it says nothing: the held days are followed again.
+        if (
+            isinstance(pull, dict)
+            and pull.get("tried") == [list(tried) for tried in STORED_PULLS]
+            and pull.get("stretches") == list(TOLD_STRETCHES_H)
+        ):
+            out.pull_missed = [[[float(v) for v in row] for row in half] for half in pull["missed"]]
+            out.pull_days = [int(v) for v in pull["days"]]
+            out.pull_dates = [str(d) for d in pull.get("dates") or []]
+            kept = pull.get("rhythm")
+            if isinstance(kept, list) and len(kept) == 24 and pull.get("rhythm_date"):
+                out.rhythm = [[float(total), float(n)] for total, n in kept]
+                out.rhythm_date = str(pull["rhythm_date"])
+            else:
+                out.pull_dates = []  # followed before the leftover was kept: the held days are followed again
         if data.get("renewing"):
             out._renewing = cls.from_dict(data["renewing"], lat=out.lat, lon=out.lon)
         out.aux_starts = [list(s) for s in data.get("aux_starts", [])][-TWIN_AUX_MAX_STARTS:]

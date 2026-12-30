@@ -33,7 +33,7 @@ from zoneinfo import ZoneInfo
 from .data_types import ForecastPoint, ScheduleEntry
 from .moving_air import AirTracker, MovingAir, blown
 from .performance_model import PerformanceModel
-from .thermal_simulator import ThermalSimulator
+from .thermal_simulator import STAGE_SETPOINT_RISE_F, ThermalSimulator
 
 STEP_MINUTES = 5
 STEPS_PER_HOUR = 60 // STEP_MINUTES
@@ -145,7 +145,8 @@ class DayInputs:
     heat_min: list[float]  # hourly compressor-heating minutes, actual
     cool_min: list[float]  # hourly cooling minutes, actual
     aux_min: list[float]  # hourly aux minutes, actual
-    aux_runs: list[list]  # [start_minute, end_minute, mean_outdoor, comp_before_min, gap_f (newer rows)]
+    # [start_minute, end_minute, mean_outdoor, comp_before_min, gap_f, staged_min]; older rows stop short
+    aux_runs: list[list]
     controlled: float = 0.0  # fraction of the day the optimizer wrote setpoints
     covered_min: float = 0.0  # minutes with a valid sample
     metered_kwh: float | None = None  # integral of the power sensor
@@ -1506,6 +1507,38 @@ class HeatRunTracker:
         return out
 
 
+class StageClock:
+    """Minutes since a thermostat last had reason to start counting toward backup heat.
+
+    That is when the compressor began heating, when the heat setpoint rose, or
+    when strips stopped with the compressor still running. One thermostat's
+    20 months: seven strip starts in ten came 30 minutes after one of these
+    and almost none later in the same run, however far short the house was
+    (docs/dev/house-physics.md).
+    """
+
+    def __init__(self, minutes: float = 0.0, running: bool = False) -> None:
+        self.minutes = minutes
+        self.running = running  # strips, at the last step
+        self._setpoint: float | None = None
+
+    def note(self, dt: float, *, heating: bool, aux: bool, heat_sp: float | None) -> float:
+        """Take one step. Returns the minutes counted before it."""
+        if heating and (
+            (self.running and not aux)
+            or (
+                heat_sp is not None and self._setpoint is not None and heat_sp - self._setpoint >= STAGE_SETPOINT_RISE_F
+            )
+        ):
+            self.minutes = 0.0
+        before = self.minutes if heating else 0.0
+        self.minutes = before + dt if heating else 0.0
+        if heat_sp is not None:
+            self._setpoint = heat_sp
+        self.running = aux
+        return before
+
+
 class RunTracker:
     """The thermostat's heating runs and, seen in a mirror, its cooling runs.
 
@@ -1603,6 +1636,7 @@ class _DayBuilder:
         # Minutes the compressor has been heating without a break, carried
         # across midnight by the parser when rows are contiguous.
         self.heat_run_min = 0.0
+        self.stage = StageClock()  # carried across midnight with it
         self.last_utc: datetime | None = None
         self.runs = RunTracker()
         self.air = AirTracker()
@@ -1636,6 +1670,7 @@ class _DayBuilder:
                 self.off_n[h] += 1
         if self.last_utc is not None and when_utc - self.last_utc != timedelta(minutes=STEP_MINUTES):
             self.heat_run_min = 0.0
+            self.stage = StageClock()
         self.last_utc = when_utc
         if outdoor is not None:
             self.out_sum[h] += outdoor
@@ -1647,6 +1682,20 @@ class _DayBuilder:
 
         comp, aux, _fan = _beestat_runtime(row)
         comp_mode = (row.get("Compressor Mode") or "").strip()
+        sys_mode = _BEESTAT_MODES.get((row.get("System Mode") or "").strip(), "off")
+        heat_sp = convert(_num(row.get("Setpoint Heat")))
+        cool_sp = convert(_num(row.get("Setpoint Cool")))
+        # Carry the last known setpoint across a blank cell.
+        if heat_sp is not None:
+            self._heat_sp = heat_sp
+        if cool_sp is not None:
+            self._cool_sp = cool_sp
+        staged = self.stage.note(
+            STEP_MINUTES,
+            heating=comp_mode == "heat" and comp > 0,
+            aux=aux > 0,
+            heat_sp=self._heat_sp if sys_mode in ("heat", "heat_cool") else None,
+        )
         if comp_mode == "cool":
             self.cool[h] += comp
         elif comp_mode == "heat":
@@ -1663,7 +1712,7 @@ class _DayBuilder:
                 self._run[1] = minute + STEP_MINUTES
             else:
                 self._close_run()
-                self._run = [minute, minute + STEP_MINUTES, 0.0, 0, self.heat_run_min]
+                self._run = [minute, minute + STEP_MINUTES, 0.0, 0, self.heat_run_min, staged]
             if outdoor is not None:
                 self._run[2] += outdoor
                 self._run[3] += 1
@@ -1676,14 +1725,6 @@ class _DayBuilder:
         heating = comp_mode == "heat" and comp > 0
         self.heat_run_min = self.heat_run_min + STEP_MINUTES if heating else 0.0
 
-        sys_mode = _BEESTAT_MODES.get((row.get("System Mode") or "").strip(), "off")
-        heat_sp = convert(_num(row.get("Setpoint Heat")))
-        cool_sp = convert(_num(row.get("Setpoint Cool")))
-        # Carry the last known setpoint across a blank cell.
-        if heat_sp is not None:
-            self._heat_sp = heat_sp
-        if cool_sp is not None:
-            self._cool_sp = cool_sp
         self.runs.note(
             STEP_MINUTES,
             heating=heating,
@@ -1701,9 +1742,10 @@ class _DayBuilder:
     def _close_run(self) -> None:
         if self._run is None:
             return
-        start, end, osum, on, comp_before = self._run
+        start, end, osum, on, comp_before, staged = self._run
         mean_out = round(osum / on, 2) if on else None
-        self.aux_runs.append([int(round(start)), int(round(end)), mean_out, comp_before])
+        # An export gives no reading to take the gap from; the count toward strips (``StageClock``) comes last.
+        self.aux_runs.append([int(round(start)), int(round(end)), mean_out, comp_before, None, staged])
         self._run = None
 
     def finish(self) -> DayInputs:
@@ -1837,6 +1879,7 @@ def parse_beestat_csv(lines: Iterable[str], tz: tzinfo | str) -> list[DayInputs]
             builder = _DayBuilder(naive.date(), zone)
             if prev_builder is not None:
                 builder.heat_run_min = prev_builder.heat_run_min
+                builder.stage = prev_builder.stage
                 builder.last_utc = prev_builder.last_utc
                 builder.moved = MovingAir(prev_builder.moved.units)
         rooms = {

@@ -649,6 +649,21 @@ async def check_features(hass: Hass, report: Report) -> None:
     learned = (twin or {}).get("model") or {}
     held = (learned.get("coefficients") or {}).get("stored_minus_tin")
     report.note(f"stored heat {held}, summed before it was learned: {learned.get('before_stored_heat')}")
+    # What the house lately does beyond the fit, by hour of the day: learned from the days followed through.
+    rhythm = learned.get("daily_rhythm") or []
+    report.check(
+        "the house's daily pattern is learned",
+        len(rhythm) == 24 and any(rhythm),
+        f"stored heat pull {learned.get('stored_pull')} over {learned.get('stored_pull_days')} days, pattern {rhythm}",
+    )
+    # Each strip run is kept with how long the thermostat had been counting toward it.
+    strip_starts, counted = learned.get("strip_starts") or (0, 0)
+    report.check(
+        "strip starts carry the thermostat's count",
+        strip_starts > 0 and strip_starts == counted,
+        f"{counted} of {strip_starts} strip starts have one, rule {learned.get('aux_rule')}",
+    )
+    report.note(f"strip rule {learned.get('aux_rule')} from {strip_starts} starts")
     accuracy = entity("twin_accuracy")
     report.note(f"twin accuracy: {accuracy['state']} {str(accuracy['attributes'])[:300]}")
     if not learned.get("before_stored_heat"):

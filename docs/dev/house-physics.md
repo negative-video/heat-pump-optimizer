@@ -41,6 +41,103 @@ later and give their heat back. Told when the equipment ran, miss 24 h ahead:
 - Lookup tables by outdoor temperature fail for a second reason: each cell also
   holds the average sun, hour and indoor temperature of whenever it was filled.
 
+## How hard the stored heat pulls is not seen in two hours
+
+The fit works on the change over two hours. Over two hours the walls have
+hardly moved, so it cannot tell how hard they pull on the air. On the 20 months
+it put that pull at 0.02 and 0.08°F/h per degree on the two halves of the days.
+Fitted on how well whole days are followed, told when the equipment ran, it is
+0.2 on both halves, and nothing else in the model changes much:
+
+| Told when the equipment ran, miss 1 / 3 / 6 / 12 / 24 h ahead, °F | |
+|---|---|
+| Two-hour fit, pull fitted (v0.16.1) | 0.49 / 0.81 / 1.05 / 1.27 / 1.43 |
+| Two-hour fit around a pull of 0.2 | 0.48 / 0.76 / 0.94 / 1.04 / 1.11 |
+| Every coefficient fitted on whole days | 0.50 / 0.78 / 0.93 / 1.02 / 1.05 |
+
+Days held out in two-week blocks. Heating days went from 1.42 to 1.15, cooling
+days from 1.00 to 0.84.
+
+- **So the pull is chosen by following whole days** (`TwinFit.stored_pull`):
+  each day is run with the other half's fit at every pull tried, and the one
+  that strays least wins. The rest stays a two-hour fit, kept as sums.
+- **Longer spans do not fix a linear fit.** Over 6, 12 or 24 h every
+  coefficient shrinks (heat from 1.6 to 0.45°F/h at 24 h): the thermostat holds
+  the temperature whatever the weather does, so over a day nothing seems to
+  have any effect.
+- **Read the rates where they were fitted.** The fit takes its indoor
+  temperature from the sensors, blown air and all (1.7°F low while cooling
+  runs). The simulator read the rates at the house without it. With a pull near
+  nothing that hid; with the right pull, cooling days leaned 0.45°F cold. Read
+  at the reading, their lean is 0.07 and their miss fell from 0.94 to 0.75°F.
+- **The first three hours: still air pulls less than blown air.** One pull of
+  0.15 to 0.2 missed 8 to 10% more at 1 and 3 h than the fitted one, all of it
+  in stretches where nothing ran (1 h: 0.32 to 0.35°F; while the equipment ran
+  most of the time it was better, 0.64 to 0.61). It was scatter, not a lean,
+  in every month and at every hour. Two causes:
+  - Moving air trades heat with the walls and what is in the rooms faster. On
+    the house's own days 0.1 in still air and 0.2 to 0.3 with the blower on
+    beats any single figure at 1, 3 and 6 h, and costs still stretches 1%. The
+    fit carries the second figure as `stored_blowing`, chosen with the first.
+  - Whole days chose the pull, and their misses are the largest, so they
+    decided alone: near-ties a day ahead, far apart in the first hours. Each
+    length followed (a day, six hours, two) now counts as its miss beside the
+    fit's own. Through the coordinator: 1 h 0.62 to 0.60, 3 h 0.99 to 0.93
+    against the released version, next start level.
+- **Split a miss by whether anything ran** before blaming the model's form. The
+  bench on the thermostat's blended reading showed a third of this cost; the
+  integration's own days (`TwinFit` and `told_day`, no coordinator) showed all
+  of it in seconds.
+- **The lean by time of day is the house's recent habit.** Followed from
+  midnight, heating days ran 0.3°F warm in the first six hours and 0.4°F cold
+  after 6 PM, with any pull and with the fitted one. A constant does not centre
+  it (0.007°F/h). See the next section.
+- **It finds what forecasts best, not the truth.** On a made-up house whose
+  reading dips while heat runs, with the dip left out, the fit says 0.10, whole
+  days say 0.15 and the truth is 0.25. Count the moving air first.
+- **Tried and left out, because whole days got no better:** sun on four walls
+  instead of one, sun and the outdoors acting on the stored heat, a daily rhythm
+  of gains, and heating that bends with the outdoor temperature. Each moved the
+  24 h miss by 0.01°F or less.
+- **A thermostat export's "indoor temperature" is not one place.** The Ecobee
+  weighs its own sensor at a half by day and as little as a tenth at night, when
+  the bedroom reads 2.4°F warmer, and the weights changed over the months. Score
+  a house model on days with the sensors themselves.
+
+## What the house lately does at each hour
+
+What an hour did beyond what the fit said (`leftover_day`), measured on the
+house's own 219 sensor days, each followed by the half of the fit that never
+saw it. One hour's leftover is 0.63°F wide and nearly all sensor noise: it
+says nothing about the next hour (r = -0.03), a little about the same hour
+tomorrow (r = 0.16).
+
+| added to the forecast | 1 h | 3 h | 6 h | 12 h | 24 h |
+|---|---|---|---|---|---|
+| nothing | 0.463 | 0.705 | 0.915 | 1.081 | 1.185 |
+| the usual leftover at that hour, whole history | 0.465 | 0.709 | 0.921 | 1.081 | 1.182 |
+| "today is off": the last 6 h, fading over 3 h | 0.487 | 0.761 | 0.966 | 1.119 | 1.167 |
+| the same, last 24 h, fading over 12 h | 0.468 | 0.727 | 0.945 | 1.112 | 1.190 |
+| same hour over recent days, 10-day half-life, neighbours | 0.447 | 0.688 | 0.871 | 1.037 | 1.153 |
+
+- **A filter on the last hours' misses makes this house's forecasts worse** at
+  every length tried. There is too little in an hour's miss that lasts.
+- **A pattern fixed over the whole history does nothing.** It moves with the
+  season, and the fit's sun terms already hold what never moves.
+- **The last weeks at the same hour** (`TwinFit.daily_rhythm`) is what helps,
+  and it centres the lean: heating, cooling and other days all within 0.02°F
+  on those days. Through the coordinator the gate's leans went from 0.11, 0.04
+  and 0.18 to 0.01, 0.05 and 0.05°F, the house alone on heating days from 0.98
+  to 0.92°F and next start from 44.9 to 42.5 minutes.
+- **It adds to the drift and never changes a coefficient.** An earlier filter
+  let one stream of misses move nine coefficients, which then traded errors.
+  It is capped at 0.3°F an hour, needs about five recent days at an hour, and
+  fades when the house is not followed. The twin's own days do not use it.
+- **The twin's total energy is 3.3% over, and it is the strips.** The
+  compressor is at 1.002 of the real energy (released: 0.995) and cooling days
+  at 0.985 (0.968). Strips are at 1.13 in both, 1.48 in December 2025. The
+  released total of 2.5% had the compressor's shortfall hiding part of that.
+
 ## Still air at the start of a run
 
 When heat, cooling or the fan starts, the air in the ducts and around the
@@ -91,6 +188,38 @@ right way. Change since just before the start, thermostat's own reading:
   drying the house, go on 1.5°F past it. The usual stop is neither, and a
   forecast does best with the mean of the two. Indoor humidity would tell them
   apart: not tried.
+
+## When the thermostat brings in the strips
+
+Measured on 20 months of 5-minute rows (737 compressor heating runs, 220 strip
+runs), December 2026. The twin was running 13% more strip time than the house.
+
+- **It decides once, as a count ends.** The count starts when the compressor
+  starts, when the heat setpoint is raised, or when strips stop with the
+  compressor still running. 147 of 219 starts came in the one 5-minute row 30
+  to 35 minutes into that count. Counted from the compressor's start alone, 57
+  starts looked late: 25 of them were 30 minutes after a raised setpoint.
+- **At that moment it is nearly a rule.** Under 30°F and 1.5°F or more short,
+  strips started about nine times in ten (119 of 129, seven of the misses in
+  one fortnight). At 30 to 33°F about half the time, above 33
+  never. At 1.0 to 1.5°F short about a third of the time.
+- **Past that moment it does not ask again**, in ordinary cold. At 20 to 33°F a
+  house 1.5°F or more short with the compressor alone got strips in under 2% of
+  the 5-minute rows that followed: hours on the compressor, and no strips. The
+  twin brought them in the moment the gap was reached.
+- **In deep cold it does ask again.** Under 20°F a late start came in 12 to 28%
+  of rows, at only 0.5 to 1.0°F short. Learned as the usual outdoor temperature
+  of the late starts.
+- **Strips stop at the setpoint**, 0.1°F short at the median, and in 189 of 220
+  runs the compressor stops with them.
+- **What is left is not the rule.** With it the twin runs 7% too much strip time
+  (was 13%). The rest is the simulated house arriving at the 30-minute mark
+  1.5°F short when the thermostat's own reading was not: mornings after a deep
+  setback, when the rooms were 2 to 3°F under the thermostat. Moving the line
+  to match would be tuning the rule to hide that.
+- **How to look:** count from each of the three restarts, then tabulate starts
+  against rows at risk. A start rate per 5-minute row reads small: 2% a row is
+  one start in four hours, 70% a row is every time.
 
 ## One model for forecast, plan and savings
 

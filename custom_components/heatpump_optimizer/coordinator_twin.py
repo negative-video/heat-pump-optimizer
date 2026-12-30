@@ -10,6 +10,7 @@ lifetime savings ledger.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections.abc import Callable
 from dataclasses import replace
@@ -406,6 +407,8 @@ class TwinMixin:
             "initial_hvac_on": running is not None,
             "initial_mode": running,
             "initial_run_minutes": ledger.heat_run_minutes if running == "heat" else None,
+            "initial_staged_minutes": ledger.staged_minutes if running == "heat" else None,
+            "initial_strips_on": running == "heat" and ledger.strips_running,
             "initial_air": {k: list(v) for k, v in ledger.air.units.items()},
             "initial_gap": self._thermostat_gap(now),
         }
@@ -693,6 +696,7 @@ class TwinMixin:
             tmp._open = live._open
             tmp._last_sample = live._last_sample
             tmp._heat_run_min = live._heat_run_min
+            tmp._stage = copy.copy(live._stage)  # its own, so the job cannot move the live count
             tmp.air, tmp._blowing = live.air, live._blowing
         tmp.starts = live.starts  # only the live cycle settles these
         self._next_start_from = None  # what the job learned may move the next one

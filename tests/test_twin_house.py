@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import random
 from datetime import UTC, date, datetime, timedelta
 from typing import ClassVar
@@ -17,6 +18,9 @@ from custom_components.heatpump_optimizer.engine.twin import DayInputs, run_cont
 from custom_components.heatpump_optimizer.engine.twin_house import (
     N_COEF,
     RECENT_MIN_DAYS,
+    STORED_PULL_MIN_DAYS,
+    RHYTHM_CAP_F,
+    STORED_PULLS,
     TWIN_AUX_MIN_STARTS,
     TWIN_FIT_HALF_LIFE_DAYS,
     TWIN_FIT_MIN_DAYS,
@@ -31,14 +35,16 @@ from custom_components.heatpump_optimizer.engine.twin_house import (
     solve,
     sun_position,
     sun_series,
+    told_day,
 )
 from custom_components.heatpump_optimizer.learning.twin_ledger import TwinLedger
 
 LAT, LON = 40.0, -80.0
 
 # heat, heat*Tout, cool, cool*Tout, aux, k, const, roof, wall, roof_lag2, wall_lag2, all_lag8, stored heat,
-# and the moved air, which these days have none of (tests/test_moving_air.py)
-TRUE_BETA = [0.4, 0.035, -6.0, 0.04, 3.0, 0.05, 0.5, 0.0, 1.2, 0.0, 0.0, 0.8, 0.06, 0.0, 0.0, 0.0, 0.0]
+# the moved air, which these days have none of (tests/test_moving_air.py), and what the blower adds to the
+# stored heat's pull
+TRUE_BETA = [0.4, 0.035, -6.0, 0.04, 3.0, 0.05, 0.5, 0.0, 1.2, 0.0, 0.0, 0.8, 0.06, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 
 def _blank_day(day: str, outdoor: list[float], **kw) -> DayInputs:
@@ -71,7 +77,8 @@ def _x(d: DayInputs, h: int, sun: list[tuple], kept: float) -> list[float]:
     sm = [sum(t[j] for t in seg) / 12 for j in range(5)]
     fh, fc, fa = d.heat_min[h] / 60, d.cool_min[h] / 60, d.aux_min[h] / 60
     tout = d.outdoor[h]
-    return [fh, fh * tout, fc, fc * tout, fa, tout - d.indoor[h], 1.0, *sm, kept, 0.0, 0.0, 0.0, 0.0]
+    blowing = min(fh + fc, 1.0)
+    return [fh, fh * tout, fc, fc * tout, fa, tout - d.indoor[h], 1.0, *sm, kept, 0.0, 0.0, 0.0, 0.0, blowing * kept]
 
 
 def _synthetic_days(n_days: int, beta: list[float], wall_az: int, first: str = "2026-06-01", seed: int = 7):
@@ -285,13 +292,13 @@ class TestTwinFit:
         fit = TwinFit(LAT, LON)
         fit.add_day(d)
         # Rows recorded before the gap was kept have none.
-        assert fit.aux_starts == [[30.0, 18.0, None]]
+        assert fit.aux_starts == [[30.0, 18.0, None, None]]
 
     def test_aux_starts_keep_the_setpoint_gap(self):
         d = _blank_day("2026-01-10", [20.0] * 24, aux_runs=[[300, 330, 18.0, 2.0, 3.5]])
         fit = TwinFit(LAT, LON)
         fit.add_day(d)
-        assert fit.aux_starts == [[2.0, 18.0, 3.5]]
+        assert fit.aux_starts == [[2.0, 18.0, 3.5, None]]
 
 
 def _noisy(days: list[DayInputs], source: str, seed: int = 3, spread: float = 0.15) -> list[DayInputs]:
@@ -403,6 +410,298 @@ class TestRecentDays:
         assert fit.older_weight == 1.0
 
 
+def _lived_in(
+    n_days: int,
+    pull: float = 0.25,
+    dip: float = 0.0,
+    first: str = "2026-01-05",
+    blown: float = 0.0,
+    evening: float = 0.0,
+) -> list[DayInputs]:
+    """Winter days of a house under a thermostat with a night setback, made five minutes at a time.
+
+    Walls and floors pull on the air with ``pull``, and with ``blown`` more
+    while the blower runs. In its last two weeks the people in it add ``evening``
+    F an hour from 01:00 to 04:00 UTC, the evening where the house is and after its sun has set. While heat runs, the
+    reading sits ``dip`` from the house, which these days keep no record of:
+    what a real thermostat does to a fit that no made-up hourly day shows.
+    """
+    air = walls = 66.0
+    on, moved = False, 0.0
+    days = []
+    for k in range(n_days):
+        outdoor, indoor, tops, heat = [], [], [], []
+        for h in range(24):
+            readings, ran = [], 0
+            tout = 38 + 10 * math.sin(2 * math.pi * (h - 9) / 24) + 8 * math.sin(2 * math.pi * (k + h / 24) / 9)
+            setpoint = 69.0 if 6 <= h < 22 else 63.0
+            for _ in range(12):
+                moved += ((dip if on else 0.0) - moved) * (1 - math.exp(-5 / 15))
+                reading = air + moved
+                readings.append(reading)
+                on = reading < setpoint - 0.5 or (on and reading < setpoint + 0.5)
+                ran += on
+                rate = 1.8 * on + 0.05 * (tout - air) + 0.4 + (pull + blown * on) * (walls - air)
+                rate += evening * (1 <= h < 4 and k >= n_days - 14)
+                walls += (air - walls) / 12 / 12
+                air += rate / 12
+            outdoor.append(tout)
+            indoor.append(sum(readings) / 12)
+            tops.append(readings[0])
+            heat.append(5.0 * ran)
+        day = (date.fromisoformat(first) + timedelta(days=k)).isoformat()
+        days.append(_blank_day(day, outdoor, indoor=indoor, indoor_top=tops, indoor_start=tops[0], heat_min=heat))
+    return days
+
+
+def _linked(days: list[DayInputs]):
+    """Each day with the one before it and the next day's first reading."""
+    for i, d in enumerate(days):
+        yield d, (days[i - 1] if i else None), (days[i + 1].indoor_top[0] if i + 1 < len(days) else None)
+
+
+class TestStoredPull:
+    """How hard the stored heat pulls on the air is taken from whole days, not from two-hour changes.
+
+    On 20 months of a real house the fit put it at 0.02 and 0.08 on the two
+    halves of the days; followed through whole days, 0.2 missed a day ahead by
+    a quarter less (docs/dev/house-physics.md).
+    """
+
+    _built: ClassVar[dict] = {}
+
+    def _fit(self, dip: float, n_days: int = 60, **house):
+        key = (dip, n_days, *sorted(house.items()))
+        if key not in self._built:
+            days = _lived_in(n_days, dip=dip, **house)
+            fit = TwinFit(LAT, LON)
+            fit.add_days(days)
+            fit._cache.clear()
+            self._built[key] = (fit, days)
+        return copy.deepcopy(self._built[key])
+
+    def _missed(self, fit: TwinFit, days: list[DayInputs], pull) -> float:
+        """Mean squared miss over ``days``, each followed by the half of the fit that never saw it."""
+        total = n = 0
+        for d, prev, next_top in _linked(days):
+            beta = fit._solve(1 - fold_of(d.date), True, [0.0] * 4, pull=pull)
+            missed = told_day(beta, d, fit.sun_for(d, prev), prev, next_top)
+            total, n = total + missed[0], n + missed[1]
+        return total / n
+
+    def test_the_fit_takes_a_pull_it_is_given(self):
+        days = _synthetic_days(40, TRUE_BETA, 270)
+        sums = Sums()
+        prev = None
+        for d in days:
+            for x, y in fit_rows(d, sun_series(d, prev, LAT, LON, 270)):
+                sums.add(x, y)
+            prev = d
+        given = sums.solve(stored=(TRUE_BETA[12], 0.0))
+        assert given[12] == TRUE_BETA[12]
+        for got, want in zip(given, TRUE_BETA, strict=True):
+            assert got == pytest.approx(want, rel=0.02, abs=0.02)
+        # Given a wrong one, the rest bends to make up for it.
+        assert abs(sums.solve(stored=(0.5, 0.0))[5] - TRUE_BETA[5]) > 0.005
+
+    def test_a_day_followed_with_the_true_house_stays_on_it(self):
+        fit, days = self._fit(0.0)
+        assert math.sqrt(self._missed(fit, days, None)) < 0.1
+        assert math.sqrt(self._missed(fit, days, (0.05, 0.0))) > 0.3
+
+    def test_a_house_the_fit_sees_right_keeps_its_pull(self):
+        fit, _days = self._fit(0.0)
+        assert fit.coefficients()[12] == pytest.approx(0.25, abs=0.01)
+
+    def test_whole_days_outvote_the_two_hour_fit(self):
+        fit, days = self._fit(-0.8)
+        own = fit._solve(None, True, [0.0] * 4, pull=None)[12]
+        assert own < 0.12  # the reading's dip in each run hides most of the pull from it
+        chosen = fit.stored_pull()
+        assert chosen in STORED_PULLS and chosen[0] > own
+        assert fit.coefficients()[12] == chosen[0] and fit.coefficients()[17] == chosen[1]
+        assert fit.summary()["stored_pull"] == chosen
+        assert self._missed(fit, days, chosen) < 0.9 * self._missed(fit, days, None)
+
+    def test_each_half_is_judged_on_its_own_days(self):
+        """A day is graded by the other half's fit, so what that fit uses must not have come from the day."""
+        fit, days = self._fit(-0.8)
+        chosen = [fit.stored_pull(0), fit.stored_pull(1)]
+        # The other half's days now say: keep the fit's.
+        fit.pull_missed[1] = [[1.0, *[9.0] * len(STORED_PULLS)] for _ in fit.pull_missed[1]]
+        assert fit.stored_pull(0) == chosen[0]
+        assert fit.stored_pull(1) is None
+        d = next(d for d in days if fold_of(d.date) == 1)
+        assert fit.model_for(d).beta[12] == chosen[0][0]
+
+    def test_the_blower_adds_to_the_pull(self):
+        """Moving air trades heat with the walls faster than still air.
+
+        One pull for both made the real house's forecasts 3 to 9% worse an
+        hour and three hours ahead on heating days: too much pull while it
+        coasted, too little while it ran (docs/dev/house-physics.md).
+        """
+        fit, days = self._fit(0.0, pull=0.1, blown=0.3)
+        still, more = fit.stored_pull()
+        assert still == pytest.approx(0.1, abs=0.051) and more >= 0.2
+        one = min(self._missed(fit, days, pull) for pull in STORED_PULLS if pull[1] == 0.0)
+        assert self._missed(fit, days, (still, more)) < 0.8 * one
+        model = fit.model_for(days[-1]).with_sun(None, days[-1].start, stored=70.0)
+        blown = model.heating_delta(40.0, 66.0) - model.passive_drift(40.0, 66.0) - model._forcing(40.0)[0]
+        assert blown == pytest.approx(more * 4.0)
+        assert model.aux_only_delta(40.0, 66.0) - model.passive_drift(40.0, 66.0) - model._strips() == pytest.approx(
+            more * 4.0
+        )
+
+    def test_a_short_forecast_counts_as_much_as_a_long_one(self):
+        """Misses grow with the hours followed, so summed as they are the whole day decides alone.
+
+        On the real house that chose a pull that served a day ahead and made
+        the first three hours 8 to 10% worse while nothing ran.
+        """
+        fit = TwinFit(LAT, LON)
+        fit.pull_days = [STORED_PULL_MIN_DAYS, STORED_PULL_MIN_DAYS]
+        day_ahead, soon = 1 + STORED_PULLS.index((0.2, 0.0)), 1 + STORED_PULLS.index((0.1, 0.1))
+        for half in fit.pull_missed:
+            for n, own in enumerate((100.0, 40.0, 10.0)):  # the whole day, six hours, two
+                half[n] = [own] * len(half[n])
+            half[0][day_ahead], half[0][soon] = 70.0, 72.0
+            half[-1][day_ahead], half[-1][soon] = 11.0, 9.5  # summed as they are, the day ahead still wins
+        assert fit.stored_pull() == (0.1, 0.1)
+
+    def test_a_house_whose_blower_adds_nothing_is_given_nothing(self):
+        fit, _days = self._fit(-0.8)
+        assert fit.stored_pull()[1] == 0.0
+
+    def test_a_few_days_do_not_outvote_the_fit(self):
+        fit, days = self._fit(-0.8)
+        few = TwinFit(LAT, LON)
+        few.sums, few.days = fit.sums, fit.days
+        few.note_pulls(days[: 2 * STORED_PULL_MIN_DAYS - 2])
+        assert few.stored_pull() is None
+        assert few.coefficients()[12] < 0.12
+
+    def test_a_day_is_followed_once(self):
+        fit, days = self._fit(-0.8)
+        before = copy.deepcopy(fit.pull_missed)
+        assert fit.note_pulls(days) == 0
+        fit.use_recent(days)
+        assert fit.pull_missed == before and fit.pull_days == [30, 30]
+
+    def test_kept_across_a_restart(self):
+        fit, _days = self._fit(-0.8)
+        again = TwinFit.from_dict(json.loads(json.dumps(fit.to_dict())))
+        assert again.stored_pull() == fit.stored_pull()
+        assert again.coefficients() == pytest.approx(fit.coefficients())
+        assert again.pull_dates == fit.pull_dates
+
+    def test_an_updated_home_starts_from_the_days_it_holds(self):
+        """A fit kept by a version that never followed its days through learns from those the ledger still has."""
+        fit, days = self._fit(-0.8)
+        kept = json.loads(json.dumps(fit.to_dict()))
+        del kept["pull"]
+        old = TwinFit.from_dict(kept)
+        assert old.stored_pull() is None and old.pull_days == [0, 0]
+        old.use_recent(days[-40:])
+        assert old.pull_days == [20, 20]
+        assert old.stored_pull() == fit.stored_pull()
+
+    def test_what_was_kept_for_other_pulls_is_dropped(self):
+        fit, _days = self._fit(-0.8)
+        kept = json.loads(json.dumps(fit.to_dict()))
+        other = copy.deepcopy(kept)
+        other["pull"]["tried"] = [0.1, 0.9]
+        assert TwinFit.from_dict(other).pull_days == [0, 0]
+        kept["pull"]["stretches"] = [None, 6]
+        assert TwinFit.from_dict(kept).pull_days == [0, 0]
+
+
+class TestDailyRhythm:
+    """What the house lately does beyond the fit at each hour of the day rides on the forecast.
+
+    On the real house a day followed from midnight ran 0.3 F warm by morning
+    and 0.4 F cold by evening, whatever the stored heat's pull. The leftover
+    of the last weeks at the same hour took 3 to 5% off forecasts 3 to 24 h
+    ahead and centred the lean (docs/dev/house-physics.md).
+    """
+
+    _built: ClassVar[dict] = {}
+
+    def _fit(self, **house):
+        key = tuple(sorted(house.items()))
+        if key not in self._built:
+            days = _lived_in(40, **house)
+            fit = TwinFit(LAT, LON)
+            fit.add_days(days)
+            fit._cache.clear()
+            self._built[key] = (fit, days)
+        return copy.deepcopy(self._built[key])
+
+    def test_an_evening_habit_is_learned_at_its_hours(self):
+        fit, _days = self._fit(evening=0.6)
+        rhythm = fit.daily_rhythm()
+        # Two of its six weeks, each hour shares with its neighbours, and the fit's sun of eight hours
+        # before explains some: a part of the 0.6, at the right hours.
+        assert rhythm[2] > 0.15 and min(rhythm[1:4]) > 0.05
+        assert max(abs(v) for v in rhythm[6:23]) < 0.1
+        assert fit.summary()["daily_rhythm"][2] == pytest.approx(rhythm[2], abs=1e-3)
+
+    def test_a_house_with_no_habits_has_next_to_none(self):
+        fit, _days = self._fit()
+        assert max(abs(v) for v in fit.daily_rhythm() or [0.0]) < 0.05
+
+    def test_the_forecast_carries_it_and_the_twin_does_not(self):
+        fit, days = self._fit(evening=0.6)
+        now = days[-1].start + timedelta(days=1)
+        live = fit.live_model(PerformanceModel.from_defaults(), now, 66.0)
+        house = live.begin_run(now, 66.0, _cold_forecast(now, 40.0))
+        house.begin_step(now + timedelta(hours=2))
+        evening = house.passive_drift(40.0, 66.0)
+        house.rhythm = None
+        house.begin_step(now + timedelta(hours=2))
+        assert evening - house.passive_drift(40.0, 66.0) == pytest.approx(fit.daily_rhythm()[2])
+        assert fit.model_for(days[-1]).rhythm is None
+
+    def test_a_few_days_are_not_a_habit(self):
+        fit, days = self._fit(evening=0.6)
+        few = TwinFit(LAT, LON)
+        few.sums, few.days = fit.sums, fit.days
+        few.note_pulls(days[:4])
+        assert few.daily_rhythm() is None
+
+    def test_it_is_capped(self):
+        fit, _days = self._fit(evening=0.6)
+        fit.rhythm[2][0] = 100.0
+        assert max(fit.daily_rhythm()) == RHYTHM_CAP_F
+
+    def test_it_fades_when_the_house_is_no_longer_followed(self):
+        fit, days = self._fit(evening=0.6)
+        last = date.fromisoformat(days[-1].date)
+        assert fit.daily_rhythm(last + timedelta(days=3)) is not None
+        assert fit.daily_rhythm(last + timedelta(days=60)) is None
+
+    def test_days_in_any_order_give_the_same(self):
+        fit, days = self._fit(evening=0.6)
+        other = TwinFit(LAT, LON)
+        other.sums, other.days = fit.sums, fit.days
+        other.note_pulls(days[20:])
+        other.note_pulls(days)
+        again = TwinFit(LAT, LON)
+        again.sums, again.days = fit.sums, fit.days
+        again.note_pulls(days)
+        assert other.daily_rhythm() == pytest.approx(again.daily_rhythm(), abs=0.02)
+
+    def test_kept_across_a_restart_and_learned_again_by_an_updated_home(self):
+        fit, days = self._fit(evening=0.6)
+        kept = json.loads(json.dumps(fit.to_dict()))
+        assert TwinFit.from_dict(kept).daily_rhythm() == pytest.approx(fit.daily_rhythm())
+        del kept["pull"]["rhythm"]  # followed its days before their leftover was kept
+        old = TwinFit.from_dict(kept)
+        assert old.daily_rhythm() is None
+        old.use_recent(days)
+        assert old.daily_rhythm() == pytest.approx(fit.daily_rhythm(), abs=0.02)
+
+
 class TestAuxRule:
     def test_learned_from_starts(self):
         starts = [[30.0, 10.0 + i] for i in range(20)] + [[180.0, 31.0]]
@@ -451,6 +750,37 @@ class TestSimulatorHooks:
 
         pts = self._run(Counting(TRUE_BETA, 270))
         assert calls == [p.time for p in pts]
+
+    def test_rates_are_read_at_the_reading_they_were_fitted_on(self):
+        """The fit takes its indoor temperature from the sensors, blown air and all.
+
+        Read at the house without it, each cooling run leaked and drew on the
+        walls as if 1.7 F warmer than the fit had seen it, and cooling days
+        came out a third of a degree cold once the stored heat pulled its weight.
+        """
+        read_at, followed = [], []
+
+        class Watching(TwinHouseModel):
+            def cooling_delta(self, outdoor_temp, indoor_temp=None):
+                read_at.append(indoor_temp)
+                return super().cooling_delta(outdoor_temp, indoor_temp)
+
+            def end_step(self, indoor):
+                followed.append(indoor)
+                super().end_step(indoor)
+
+        beta = [0, 0, -3.0, 0, 0, 0.05, 0.2, 0, 0, 0, 0, 0, 0.2]
+        model = Watching(beta, 270, air={"cool": {"f": [-1.0, -0.5], "runs": 20}})
+        sched = [
+            ScheduleEntry(
+                start_time=self.START, end_time=self.START + timedelta(hours=2), target_temp=60.0, mode="cool"
+            )
+        ]
+        pts = ThermalSimulator(model).simulate(76.0, _cold_forecast(self.START, 90.0), sched)
+        assert all(p.hvac_running for p in pts)
+        assert pts[-1].house_temp - pts[-1].indoor_temp > 1.2  # the draught has the reading well under the house
+        assert read_at == pytest.approx([p.indoor_temp for p in pts], abs=0.006)
+        assert followed[:-1] == pytest.approx([p.indoor_temp for p in pts[1:]], abs=0.006)
 
     def test_runtime_aux_engages_at_r_minutes(self):
         slow = [0.1, 0.0, 0, 0, 0.5, 0.0, 0.0, 0, 0, 0, 0, 0]  # +0.1 F/hr heat, +0.6 with aux

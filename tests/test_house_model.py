@@ -157,8 +157,8 @@ class TestLiveModel:
         assert not physical(beta, usual)
 
 
-def _before_stored(fit: TwinFit) -> dict:
-    """The fit as 0.15.4 stored it: twelve columns."""
+def _before_stored(fit: TwinFit, n: int = N_COEF_BEFORE_STORED) -> dict:
+    """The fit as 0.15.4 stored it: twelve columns. As 0.16.1 did, with ``n`` 17."""
     data = json.loads(json.dumps(fit.to_dict()))
     data.pop("before_stored_heat")
     for fold in data["sums"]:
@@ -167,7 +167,6 @@ def _before_stored(fit: TwinFit) -> dict:
             for i in range(N_COEF):
                 rows.append(s["xtx"][k : k + N_COEF - i])
                 k += N_COEF - i
-            n = N_COEF_BEFORE_STORED
             s["xtx"] = [v for i in range(n) for v in rows[i][: n - i]]
             s["xty"] = s["xty"][:n]
     return data
@@ -182,6 +181,12 @@ class TestFromAnOlderVersion:
         assert beta[5] == pytest.approx(TRUE_BETA[5], abs=0.05)
         assert old.live_model(PerformanceModel.from_defaults(), NOW, 70.0) is not None
         assert TwinFit.from_dict(json.loads(json.dumps(old.to_dict()))).before_stored_heat
+
+    def test_sums_from_before_the_blower_had_a_part_are_learned_again(self, fit):
+        """0.16.1 kept seventeen columns: the days it summed do not say what the blower adds."""
+        old = TwinFit.from_dict(_before_stored(fit, 17))
+        assert old.before_stored_heat and old.days == fit.days
+        assert old.coefficients()[5] == pytest.approx(TRUE_BETA[5], abs=0.05)
 
     def _ledger(self, fit, kept) -> dict:
         led = TwinLedger("UTC", LAT, LON)

@@ -26,6 +26,7 @@ from custom_components.heatpump_optimizer.engine.thermal_simulator import Therma
 from custom_components.heatpump_optimizer.engine.twin import (
     DayInputs,
     HeatRunTracker,
+    StageClock,
     build_forecast,
     parse_beestat_csv,
 )
@@ -218,6 +219,146 @@ class TestStripRelease:
         assert sum(p.aux_running for p in staged) < sum(p.aux_running for p in held)
         last = max(i for i, p in enumerate(staged) if p.aux_running)
         assert 68.0 - staged[last].indoor_temp > 1.0 and staged[last + 1].hvac_running
+
+
+class TestAsksOnce:
+    """A thermostat that decides on strips as its count ends, and not again until the count starts over.
+
+    One house's 20 months: seven strip starts in ten came 30 minutes after
+    the compressor started or the setpoint rose. Past that, a house 1.5 F
+    short at 20 to 33 F outside went hours on the compressor alone. The twin
+    brought strips in the moment the gap was reached, and ran 13% too many.
+    """
+
+    ONCE = {"runtime_min": 30.0, "lockout_f": 32.0, "start_gap_f": 1.5, "once": True}
+    ANY_TIME = {"runtime_min": 30.0, "lockout_f": 32.0, "start_gap_f": 1.5}
+    # The compressor alone loses half a degree an hour; strips add 3.
+    LOSING = [0.5, 0.0, 0, 0, 3.0, 0.0, -1.0, 0, 0, 0, 0, 0]
+    LEVEL = [1.0, 0.0, 0, 0, 3.0, 0.0, -1.0, 0, 0, 0, 0, 0]
+
+    def test_a_house_that_falls_behind_later_in_the_run_gets_no_strips(self):
+        """A degree short at the mark, 1.5 short an hour on: asked once, the answer stays no."""
+        assert not any(p.aux_running for p in _run(_model(self.LOSING, aux_rule=self.ONCE), start=67.2))
+        late = _run(_model(self.LOSING, aux_rule=self.ANY_TIME), start=67.2)
+        first = next(i for i, p in enumerate(late) if p.aux_running)
+        assert first * 5 > 60  # a thermostat that keeps asking brings them in once the gap is there
+
+    def test_a_house_well_short_at_the_mark_gets_them_then(self):
+        pts = _run(_model(self.LOSING, aux_rule=self.ONCE), start=66.0)
+        assert next(i for i, p in enumerate(pts) if p.aux_running) * 5 == 30
+
+    def test_a_raised_setpoint_starts_the_count_again(self):
+        schedule = [
+            ScheduleEntry(T0, T0 + timedelta(hours=2), 66.0, "heat"),
+            ScheduleEntry(T0 + timedelta(hours=2), T0 + timedelta(hours=6), 70.0, "heat"),
+        ]
+        pts = ThermalSimulator(_model(self.LEVEL, aux_rule=self.ONCE)).simulate(65.2, _forecast(), schedule)
+        assert pts[0].hvac_running and not any(p.aux_running for p in pts[:24])
+        assert next(i for i, p in enumerate(pts) if p.aux_running) * 5 == 150  # 30 minutes after the step
+
+    def test_a_run_already_under_way_keeps_its_count(self):
+        sim = ThermalSimulator(_model(self.LOSING, aux_rule=self.ONCE))
+        start = dict(initial_hvac_on=True, initial_mode="heat", initial_run_minutes=90.0)
+        fresh = sim.simulate(66.0, _forecast(), _hold(), **start, initial_staged_minutes=20.0)
+        assert next(i for i, p in enumerate(fresh) if p.aux_running) * 5 == 10
+        asked = sim.simulate(66.0, _forecast(), _hold(), **start, initial_staged_minutes=90.0)
+        assert not any(p.aux_running for p in asked)
+
+    def test_strips_already_running_stay_on(self):
+        """A forecast begun with strips on: asked and answered, they run until the call ends."""
+        sim = ThermalSimulator(_model(self.LOSING, aux_rule=self.ONCE))
+        start = dict(initial_hvac_on=True, initial_mode="heat", initial_run_minutes=90.0, initial_staged_minutes=90.0)
+        pts = sim.simulate(66.0, _forecast(), _hold(), **start, initial_strips_on=True)
+        assert pts[0].aux_running and max(p.indoor_temp for p in pts) >= 68.0
+
+    def test_in_the_deep_cold_it_asks_again(self):
+        rule = {**self.ONCE, "again_f": 15.0, "again_gap_f": 1.0}
+        cold = _run(_model(self.LOSING, aux_rule=rule), start=67.2, outdoor=10.0)
+        first = next(i for i, p in enumerate(cold) if p.aux_running)
+        assert first * 5 > 30 and 68.0 - cold[first].indoor_temp < 1.5  # for less than at the mark
+        assert not any(p.aux_running for p in _run(_model(self.LOSING, aux_rule=rule), start=67.2, outdoor=25.0))
+
+    def test_no_count_learned_changes_nothing(self):
+        a = _run(_model(self.LOSING, aux_rule=self.ANY_TIME), start=67.2)
+        b = _run(_model(self.LOSING, aux_rule={**self.ANY_TIME, "once": False}), start=67.2)
+        assert [p.aux_running for p in a] == [p.aux_running for p in b]
+
+
+class TestStageClock:
+    def _feed(self, samples):
+        clock = StageClock()
+        return [clock.note(5.0, heating=h, aux=a, heat_sp=sp) for h, a, sp in samples]
+
+    def test_counts_from_the_compressor_start(self):
+        assert self._feed([(False, False, 68.0)] + [(True, False, 68.0)] * 4) == [0.0, 0.0, 5.0, 10.0, 15.0]
+
+    def test_a_raised_setpoint_starts_it_over(self):
+        seen = self._feed([(True, False, 64.0)] * 3 + [(True, False, 68.0)] * 2 + [(True, False, 67.0)])
+        assert seen == [0.0, 5.0, 10.0, 0.0, 5.0, 10.0]  # a lowered one does not
+
+    def test_strips_stopping_ahead_of_the_compressor_start_it_over(self):
+        seen = self._feed([(True, False, 68.0)] * 2 + [(True, True, 68.0)] * 2 + [(True, False, 68.0)] * 2)
+        assert seen == [0.0, 5.0, 10.0, 15.0, 0.0, 5.0]
+
+    def test_an_export_keeps_the_count_with_each_strip_run(self):
+        """Compressor from 05:00, setpoint raised at 06:00, strips 30 minutes after that."""
+        lines = [HEADER]
+        t = datetime.fromisoformat("2026-01-15")
+        for i in range(288):
+            ts = (t + timedelta(minutes=5 * i)).strftime("%Y-%m-%d %H:%M:%S")
+            on, aux = 60 <= i < 90, 78 <= i < 90
+            lines.append(
+                f'"{ts}",{300 if on else 0},0,{"heat" if on else "off"},{300 if aux else 0},0,0,0,off,heat,'
+                f"62,50,20,70,,Home,74,{64 if i < 72 else 68}"
+            )
+        run = parse_beestat_csv(io.StringIO("\n".join(lines)), UTC)[0].aux_runs[0]
+        assert run[3] == 90.0 and run[5] == 30.0  # 90 minutes of compressor, 30 on the count
+        fit = TwinFit(40.0, -80.0)
+        fit.add_day(parse_beestat_csv(io.StringIO("\n".join(lines)), UTC)[0])
+        assert fit.aux_starts == [[90.0, 20.0, None, 30.0]]
+
+    def test_a_live_day_keeps_it_too(self):
+        led = TwinLedger("UTC", 40.0, -80.0)
+        for i in range(20):
+            led.record_cycle(
+                T0 + timedelta(minutes=5 * i),
+                indoor_temp=62.0,
+                outdoor_temp=20.0,
+                hvac_mode="heat",
+                target_temp=64.0 if i < 6 else 68.0,
+                hvac_action="heating",
+                aux_active=i >= 12,
+            )
+        run = led._open.finish().aux_runs[0]
+        assert run[3] == 60.0 and run[5] == 30.0
+        assert TwinLedger.from_dict(led.to_dict(), "UTC").staged_minutes == led.staged_minutes > 0
+        assert led.strips_running and TwinLedger.from_dict(led.to_dict(), "UTC").strips_running
+
+
+class TestRuleAsksOnce:
+    def _starts(self, counts, outdoor=20.0):
+        return [[c, outdoor, None, c] for c in counts]
+
+    def test_starts_at_the_mark_make_a_thermostat_that_asks_once(self):
+        rule = learn_aux_rule(self._starts([30.0] * 18 + [35.0, 120.0]))
+        assert rule["once"] is True and rule["runtime_min"] == 30.0 and "again_f" not in rule
+
+    def test_starts_all_through_the_run_make_one_that_keeps_asking(self):
+        assert learn_aux_rule(self._starts([30.0, 45.0, 60.0, 90.0, 120.0] * 4))["once"] is False
+
+    def test_the_count_is_taken_from_what_restarted_it(self):
+        """Strips 30 minutes after a raised setpoint, hours into the compressor's run."""
+        rule = learn_aux_rule([[240.0, 20.0, None, 30.0]] * 20)
+        assert rule["runtime_min"] == 30.0 and rule["once"] is True
+
+    def test_starts_recorded_without_a_count_say_nothing_of_it(self):
+        assert "once" not in learn_aux_rule([[30.0, 20.0, None]] * 20)
+        assert "once" not in learn_aux_rule([[30.0, 20.0, None, None]] * 20)
+
+    def test_late_starts_in_the_deep_cold_are_where_it_asks_again(self):
+        starts = self._starts([30.0] * 30) + self._starts([90.0] * 6, outdoor=8.0)
+        rule = learn_aux_rule(starts)
+        assert rule["once"] is True and rule["again_f"] == 8.0 and rule["again_gap_f"] <= rule["start_gap_f"]
 
 
 class TestRunTracker:
@@ -741,4 +882,3 @@ def test_the_panel_shows_the_thermostat_setting_over_the_learned_threshold():
     assert _Dash({"aux_max_outdoor_f": 28.0})._aux_threshold_shown({})["aux_threshold_learned"] is True
     shown = _Dash({})._aux_threshold_shown(learned)
     assert shown == {"aux_threshold": 30.6, "aux_threshold_learned": True, "aux_threshold_source": "learned"}
-
