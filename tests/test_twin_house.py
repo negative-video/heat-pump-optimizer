@@ -292,13 +292,37 @@ class TestTwinFit:
         fit = TwinFit(LAT, LON)
         fit.add_day(d)
         # Rows recorded before the gap was kept have none.
-        assert fit.aux_starts == [[30.0, 18.0, None, None]]
+        assert fit.aux_starts == [[30.0, 18.0, None, None, "2026-01-10"]]
+
+    def test_a_history_imported_again_brings_the_count_to_starts_held_without_one(self):
+        """An updated home held 218 starts with no count, imported its history, and still had none."""
+        ledger = TwinLedger("UTC", LAT, LON)
+        ledger.fit.aux_starts = [[30.0, 18.0, None]] * 12  # as an earlier version kept them
+        first = [
+            _blank_day(f"2026-01-{d:02d}", [20.0] * 24, aux_runs=[[300, 330, 18.0, 240.0, None, 30.0]])
+            for d in range(1, 9)
+        ]
+        second = [
+            _blank_day(f"2026-02-{d:02d}", [20.0] * 24, aux_runs=[[300, 330, 18.0, 30.0, None, 30.0]])
+            for d in range(1, 9)
+        ]
+        ledger.add_imported(first)
+        ledger.add_imported(second)  # a second file adds to the first, and a file read twice adds nothing
+        ledger.add_imported(first)
+        starts = ledger.fit.aux_starts
+        assert len(starts) == 16 and all(s[3] == 30.0 for s in starts)
+        assert learn_aux_rule(starts)["once"] is True
+
+    def test_an_import_with_no_counts_leaves_the_starts_alone(self):
+        fit = TwinFit(LAT, LON)
+        fit.aux_starts = [[30.0, 18.0, None]] * 3
+        assert fit.renew_strip_starts([_blank_day("2026-01-10", [20.0] * 24, aux_runs=[[300, 330, 18.0, 30.0]])]) == 3
 
     def test_aux_starts_keep_the_setpoint_gap(self):
         d = _blank_day("2026-01-10", [20.0] * 24, aux_runs=[[300, 330, 18.0, 2.0, 3.5]])
         fit = TwinFit(LAT, LON)
         fit.add_day(d)
-        assert fit.aux_starts == [[2.0, 18.0, 3.5, None]]
+        assert fit.aux_starts == [[2.0, 18.0, 3.5, None, "2026-01-10"]]
 
 
 def _noisy(days: list[DayInputs], source: str, seed: int = 3, spread: float = 0.15) -> list[DayInputs]:

@@ -955,6 +955,19 @@ async def run(integration: Path, config: Path, report: Report, older: Path | Non
             )
             loaded = (config / "custom_components" / DOMAIN / "manifest.json").read_text()
             report.check("the update is in place", loaded == (integration / "manifest.json").read_text())
+            # What the panel then asks of the owner: the same history, imported again. It has to bring
+            # what the older version did not keep. 0.17.0 kept a house's old strip starts through this.
+            again = await hass.action(DOMAIN, "import_thermostat_history", {"path": str(export)}, response=True)
+            await wait_for_replay(hass, report)
+            await hass.cycle(1)
+            learned = ((await hass.ws(f"{DOMAIN}/dashboard")).get("twin") or {}).get("model") or {}
+            starts, counted = learned.get("strip_starts") or (0, 0)
+            report.check(
+                "the history imported again is learned from",
+                not learned.get("before_stored_heat") and starts > 0 and starts == counted,
+                f"{again}; summed before stored heat: {learned.get('before_stored_heat')}; "
+                f"{counted} of {starts} strip starts have the thermostat's count",
+            )
             stopped = False
             return
         await check_features(hass, report)

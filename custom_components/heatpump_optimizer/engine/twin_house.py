@@ -1281,10 +1281,7 @@ class TwinFit:
             return False
         self._note_date(inputs.date)
         self.owed.discard(inputs.date)
-        for run in inputs.aux_runs:
-            if len(run) >= 4 and run[3] is not None:
-                self.aux_starts.append([float(run[3]), run[2], *(list(run[4:6]) + [None, None])[:2]])
-        self.aux_starts = self.aux_starts[-TWIN_AUX_MAX_STARTS:]
+        self.aux_starts = (self.aux_starts + self._starts_of(inputs))[-TWIN_AUX_MAX_STARTS:]
         if not fit_valid(inputs):
             return False
 
@@ -1497,6 +1494,34 @@ class TwinFit:
                 given = [f for mode in FITTED for f in learned.get(mode, {}).get("f", [0.0] * N_TAUS)]
             self._air[imported] = (learned or None, given)
         return self._air[imported]
+
+    @staticmethod
+    def _starts_of(inputs: DayInputs) -> list[list]:
+        """``[comp_before_min, mean_outdoor, gap_f, staged_min, date]`` for the day's strip runs."""
+        return [
+            [float(run[3]), run[2], *(list(run[4:6]) + [None, None])[:2], inputs.date]
+            for run in inputs.aux_runs
+            if len(run) >= 4 and run[3] is not None
+        ]
+
+    def renew_strip_starts(self, days: Iterable[DayInputs]) -> int:
+        """Take the strip starts of ``days`` over the ones held for them. Returns how many it holds after.
+
+        A history imported again brings what an earlier version did not keep
+        with each start: the thermostat's count toward it. Starts held from
+        before they carried a date cannot be matched to a day, and go once the
+        history gives counted ones. A house updated to the version that learns
+        from the count kept its old starts through the import and never
+        learned from it.
+        """
+        days = sorted(days, key=lambda d: d.date)
+        rows = [s for d in days for s in self._starts_of(d)]
+        if not any(s[3] is not None for s in rows):
+            return len(self.aux_starts)
+        dates = {d.date for d in days}
+        kept = [s for s in self.aux_starts if len(s) >= 5 and s[4] not in dates]
+        self.aux_starts = sorted(kept + rows, key=lambda s: s[4])[-TWIN_AUX_MAX_STARTS:]
+        return len(self.aux_starts)
 
     def note_frost_days(self, days: Iterable[DayInputs]) -> int:
         """``note_frost`` for days in date order, each linked to the next."""

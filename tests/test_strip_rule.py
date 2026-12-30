@@ -315,7 +315,7 @@ class TestStageClock:
         assert run[3] == 90.0 and run[5] == 30.0  # 90 minutes of compressor, 30 on the count
         fit = TwinFit(40.0, -80.0)
         fit.add_day(parse_beestat_csv(io.StringIO("\n".join(lines)), UTC)[0])
-        assert fit.aux_starts == [[90.0, 20.0, None, 30.0]]
+        assert fit.aux_starts == [[90.0, 20.0, None, 30.0, "2026-01-15"]]
 
     def test_a_live_day_keeps_it_too(self):
         led = TwinLedger("UTC", 40.0, -80.0)

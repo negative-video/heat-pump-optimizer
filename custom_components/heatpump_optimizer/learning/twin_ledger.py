@@ -1365,6 +1365,11 @@ class TwinLedger:
         # Frost hours come from every day of the export, the ones merged
         # before included: an older import kept no humidity.
         self.fit.note_frost_days([d for d in house_days if self.in_era(d.date)])
+        # So do strip starts: an older import kept no count with them.
+        era = {d.date: d for d in house_days if self.in_era(d.date)}
+        self.fit.renew_strip_starts(
+            [*era.values(), *(i for d, i in self.inputs.items() if self.in_era(d) and d not in era)]
+        )
         model_aux = getattr(base_model, "aux_power_watts", 10000.0) if base_model is not None else 10000.0
         simulated = 0
         prev: DayInputs | None = None
