@@ -263,6 +263,9 @@ function buildBase(scenario) {
     plan: {
       recovery: [{ mode: "heat", start: stamp(rec), deadline: stamp(rec + 1.5 * H), night_floor: 66, day_floor: 68, strip_minutes: 15, energy_kwh: 24.2, configured_night_floor: 64, configured_strip_minutes: 45, configured_energy_kwh: 26.0 }],
       controlling: mature, monitor_only: !mature, forecast_basis: mature ? "plan" : "thermostat",
+      // Heating already on the mature install, so nothing starts next there.
+      next_start: mature ? null : { mode: "heat", earliest: iso(NOW + 1.2 * H), likely: iso(NOW + 2 * H), latest: iso(NOW + 4 * H) },
+      next_start_record: mature ? { count: 100, within: 81, typical_off_min: 25 } : null,
     },
     twin,
     meter_check: mature

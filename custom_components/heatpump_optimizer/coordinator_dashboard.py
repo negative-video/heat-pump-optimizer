@@ -314,6 +314,9 @@ class DashboardMixin:
             "monitor_only": bool(self._monitor_only),
             "forecast_basis": getattr(self, "_forecast_basis", "plan"),
             "forecast_model": getattr(self, "_forecast_model", "tables"),
+            # When heating or cooling starts next, and how past ranges did (engine/start_timing.py).
+            "next_start": self._next_start_data(),
+            "next_start_record": self.twin_ledger.starts.score(),
         }
         try:
             payload["twin"] = self.twin_payload()

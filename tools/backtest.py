@@ -97,7 +97,10 @@ def worse(released: dict[str, float], checkout: dict[str, float]) -> list[str]:
     found = []
     for name, label in SCORES.items():
         was, now = released.get(name), checkout.get(name)
-        if was is None:
+        limit = forecast_backtest.LIMITS.get(name)
+        if limit is not None and now is not None and now > limit:
+            found.append(f"{label}: {now:.3g}, no version may pass {limit:.3g}")
+        if was is None or (name in forecast_backtest.UNJUDGED and now is not None):
             continue  # nothing in this history to score it on
         if now is None:
             found.append(f"{label}: no longer scored, released version {was:.3g}")
@@ -150,8 +153,9 @@ def main() -> int:
             ours.kill()
             theirs.kill()
     for name, label in SCORES.items():
-        if name in checkout and name in released:
-            print(f"  {label}: {checkout[name]:.3g} (released {released[name]:.3g})")
+        if name in checkout:
+            before = f"released {released[name]:.3g}" if name in released else "new"
+            print(f"  {label}: {checkout[name]:.3g} ({before})")
     for name, label in forecast_backtest.REFERENCE.items():
         if name in checkout:
             print(f"  for comparison, {label}: {checkout[name]:.3g}")

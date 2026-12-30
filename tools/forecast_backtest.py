@@ -75,10 +75,20 @@ SCORES = {
     "rooms_house": "room sensors: house told when the equipment ran, F off",
     "rooms_lean": "room sensors: house leans warm or cold, F",
     "rooms_next_start": "room sensors: next start, min off",
+    "start_missed": "real starts outside the range given for them, share",
+    "start_width": "width of that range, h",
+    "rooms_start_missed": "room sensors: real starts outside the range, share",
     "unphysical": "steady weather the final model leaves physical bounds in",
 }
 # Right to within this is right: a lean near nothing can double and still be nothing.
 ENOUGH = {"lean_heating": 0.1, "lean_cooling": 0.1, "lean_mild": 0.1, "rooms_lean": 0.1}
+
+# What no version may do worse than, whatever the released one did. The range
+# claims four starts in five; the rooms' few weeks may stray further by chance.
+LIMITS = {"start_missed": 0.25, "rooms_start_missed": 0.35}
+# A range that misses less because it says less is no better, and one that
+# misses more within the limit is no worse.
+UNJUDGED = {"start_missed", "rooms_start_missed"}
 
 # What a forecast of no change at all would score. Shown, not judged.
 REFERENCE = {
@@ -329,6 +339,8 @@ class House:
         c.indoor_signal = kit.IndoorSignal(TZ)
         c.twin_ledger = ledger or kit.TwinLedger(TZ, *location)
         c.twin_ledger.thermostat = c._twin_thermostat()
+        c._forecast_basis = "thermostat"
+        self.next_start = None  # the range that came with the last published forecast, where the version has one
         c._aux_heat_type = "electric_strip"
         # Running each finished day again for the savings is half the work and no part of the forecast.
         c.twin_ledger._simulate = lambda inputs, *_a, **_k: {"date": inputs.date, "simulated": False, "arms": {}}
@@ -406,6 +418,10 @@ class House:
             if how == "told":
                 module.ThermalSimulator = _told(usual[1], ahead)
             path = c._thermostat_schedule_simulation(now.when, ahead[-1].when, state, weather, c._get_active_model())
+            if how == "published" and hasattr(c, "_next_start_search"):
+                search = c._next_start_search(now.when, state, weather, c._get_active_model())
+                self.next_start = search() if search is not None else None
+                c.twin_ledger.starts.hold(self.next_start)
         finally:
             module.expected_entries, module.ThermalSimulator = usual
         if not path or len(path) < len(ahead):
@@ -499,6 +515,17 @@ def _simulated(path: list) -> list[str | None]:
     return [p.hvac_mode if p.hvac_running else None for p in path]
 
 
+def _range_score(tally: Tally, day: date, expected, started: datetime | None) -> None:
+    """Whether the start came inside the range given for it, and how wide that was."""
+    end = expected.latest or expected.until
+    if started is None or started > expected.until:
+        missed = expected.latest is not None
+    else:
+        missed = not expected.earliest - STEP <= started <= end + STEP
+    tally.add("start_missed", day, float(missed))
+    tally.add("start_width", day, (end - expected.earliest) / timedelta(hours=1))
+
+
 def _whole(ahead: list[Row], shown: list) -> bool:
     return all(r.outdoor is not None and v is not None for r, v in zip(ahead, shown, strict=True)) and (
         ahead[-1].when - ahead[0].when == STEP * (len(ahead) - 1)
@@ -528,9 +555,10 @@ def run(house: House, rows: list[Row], every: int, warm_up: int) -> Tally:
             if len(ahead) < length or not _whole(ahead, [0] * length):
                 continue
             hows = ("published", "setpoints", "told") if kind == "ahead" else ("setpoints",)
-            made.append((kind, i, {how: house.forecast(shown[-1], ahead, how) for how in hows}))
+            paths = {how: house.forecast(shown[-1], ahead, how) for how in hows}
+            made.append((kind, i, paths, house.next_start if kind == "ahead" else None))
 
-    for kind, i, paths in made:
+    for kind, i, paths, expected in made:
         ahead = rows[i : i + (DAY if kind == "ahead" else START_WINDOW) + 1]
         truth = shown[i : i + len(ahead)]
         if any(v is None for v in truth):
@@ -539,6 +567,9 @@ def run(house: House, rows: list[Row], every: int, warm_up: int) -> Tally:
         off = {how: [p.indoor_temp - t for p, t in zip(path, truth, strict=False)] for how, path in paths.items()}
         ran = [r.ran for r in ahead]
         path = _simulated(paths["setpoints"])
+        if kind == "ahead" and expected is not None:
+            started = next((r.when for r in ahead[1:] if r.action in ("heating", "cooling")), None)
+            _range_score(tally, day, expected, started)
         if kind == "ahead":
             for h in LEADS:
                 tally.add(f"forecast_{h}h", day, off["published"][12 * h])
@@ -599,6 +630,8 @@ def score(repo: Path, exports: list[str], folder: Path) -> dict[str, float]:
         runs = ledger.fit.heat_runs
         for kind in [k for k in runs if k.startswith("air_")]:
             runs[f"{kind}:import"] = runs.pop(kind)
+        if hasattr(ledger, "starts"):
+            ledger.starts = type(ledger.starts)()  # the live house has settled none yet
         lived = House(kit, about.get("options"), location, ledger=ledger, own=own)
         # Hourly while there is little, thinner as the archive grows; odd, to reach every time of day.
         found = run(lived, rooms, every=max(13, len(rooms) // 300 | 1), warm_up=3 * DAY)
@@ -606,5 +639,6 @@ def score(repo: Path, exports: list[str], folder: Path) -> dict[str, float]:
         out["rooms_house"] = found.mean("house")
         out["rooms_lean"] = found.mean("lean")
         out["rooms_next_start"] = found.mean("next_start")
+        out["rooms_start_missed"] = found.mean("start_missed")
         out["rooms_still"] = found.mean("still")
     return {k: v for k, v in out.items() if v is not None}

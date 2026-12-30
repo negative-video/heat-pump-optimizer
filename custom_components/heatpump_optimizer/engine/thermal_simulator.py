@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from .data_types import ForecastPoint, ScheduleEntry, SimulationPoint
 from .moving_air import MovingAir
 from .performance_model import PerformanceModel
+from .start_timing import gap_left, spread
 
 # Floor on the simulated thermostat differential.  A zero differential
 # degenerates into a stateless predicate and reintroduces the ride-at-target
@@ -97,6 +98,8 @@ SETTLED_MIN = 120.0  # a run of unknown length has moved the air as far as it go
 #     ``on_f``, ``off_f``  it starts the compressor when it reads this far
 #                        below the setpoint and stops this far above it (in
 #                        place of the symmetric differential).
+#     ``cool_on_f``, ``cool_off_f``  the same for cooling: above the setpoint
+#                        and below it.
 #     ``release_f``      strips go off once the house is within this of the
 #                        setpoint. Absent, they stay until the call ends.
 #
@@ -114,6 +117,7 @@ class ThermalSimulator:
         offset: Callable[[datetime], float] | None = None,
         preheat: bool = False,
         early_pace: float | None = None,
+        lean: float = 0.0,
     ):
         self.model = model
         # b(t): what the thermostat reads above the house at time t.
@@ -126,6 +130,10 @@ class ThermalSimulator:
         # start, learned from its recent ones (``twin.early_pace``). None: the
         # rate the model expects in the weather.
         self.early_pace = early_pace
+        # How many usual misses (``start_timing.spread``) nearer to starting the
+        # house is taken to be than expected, up to the first start.
+        self.lean = float(lean)
+        self._slack = 0.0
         self._run_model: PerformanceModel | None = None
         # The stored heat the last run ended with, where the model has any.
         self.end_stored: float | None = None
@@ -149,6 +157,7 @@ class ThermalSimulator:
         initial_mode: str | None = None,
         initial_run_minutes: float | None = None,
         initial_air: dict[str, list[float]] | None = None,
+        initial_gap: float = 0.0,
     ) -> list[SimulationPoint]:
         """Simulate indoor temp over the schedule period.
 
@@ -169,6 +178,9 @@ class ThermalSimulator:
             initial_air: What earlier runs have done to the air the sensors
                 read, at the start (``MovingAir.units``). If None, what the run
                 in progress has done, or still air.
+            initial_gap: What the thermostat reads now above the scale given
+                in. It decides on that reading, and the gap fades
+                (``start_timing.gap_left``). The points stay on the scale.
 
         Returns:
             List of SimulationPoints at each time step
@@ -224,22 +236,27 @@ class ThermalSimulator:
             if reading is not None and reading.get("on_f") is not None
             else None
         )
+        self._cool_band = (reading.get("cool_on_f"), reading.get("cool_off_f")) if reading is not None else None
         release = reading.get("release_f") if reading is not None else None
         steps = self._comfort_steps(schedule) if self.preheat and not passive_only else []
         recovering: tuple[datetime, str, float] | None = None  # the step being started early for
         if steps and hvac_on:
             entry = self._get_schedule_entry(start_time, schedule)
-            observed = house_temp + self._offset_at(start_time) + air.apart(learned_air)
+            observed = house_temp + self._offset_at(start_time) + air.apart(learned_air) + initial_gap
             recovering = self._preheat_underway(steps, start_time, entry, observed, active_mode)
 
+        started = hvac_on
         while current_time <= end_time:
+            minutes_in = (current_time - start_time).total_seconds() / 60.0
+            self._slack = 0.0 if started or not self.lean else self.lean * spread(minutes_in)
             if begin_step is not None:
                 begin_step(current_time)
             outdoor_temp = self._interpolate_forecast(current_time, forecast)
             entry = self._get_schedule_entry(current_time, schedule)
             indoor_temp = house_temp  # what the model's rates are read at
             # What the sensors show and the thermostat compares.
-            observed = house_temp + self._offset_at(current_time) + air.apart(learned_air)
+            shown = house_temp + self._offset_at(current_time) + air.apart(learned_air)
+            observed = shown + (initial_gap * gap_left(minutes_in) if initial_gap else 0.0)
 
             # Solar condition for this time step (from forecast cloud cover)
             solar_cond = self._interpolate_solar_condition(current_time, forecast)
@@ -317,6 +334,7 @@ class ThermalSimulator:
                     hvac_on = False
                     rate = self._house.passive_drift(outdoor_temp, indoor_temp, solar_condition=solar_cond)
 
+            started = started or hvac_on
             if not compressor_heating:
                 heat_run_minutes = 0.0
             aux_on = aux_running and compressor_heating
@@ -324,7 +342,7 @@ class ThermalSimulator:
             results.append(
                 SimulationPoint(
                     time=current_time,
-                    indoor_temp=round(observed, 2),
+                    indoor_temp=round(shown, 2),
                     outdoor_temp=outdoor_temp,
                     hvac_running=hvac_on,
                     cumulative_runtime_minutes=cumulative_runtime,
@@ -394,11 +412,11 @@ class ThermalSimulator:
             if minutes > PREHEAT_MAX_LEAD_MIN:
                 return None
             if mode == "heat":
-                gap = target - observed
+                gap = target - observed + self._slack
                 rate = self.early_pace or self._house.heating_delta(outdoor_temp, indoor_temp) + frost_adj
                 slack = max(self._house.heat_differential, MIN_DIFFERENTIAL_F) / 2
             else:
-                gap = observed - target
+                gap = observed - target + self._slack
                 rate = -self._house.cooling_delta(outdoor_temp, indoor_temp)
                 slack = max(self._house.cool_differential, MIN_DIFFERENTIAL_F) / 2
             if gap <= slack:
@@ -506,10 +524,9 @@ class ThermalSimulator:
         which is the conservative reading and matches the historical
         stateless behavior.
         """
-        diff = max(self._house.cool_differential, MIN_DIFFERENTIAL_F)
-        if currently_on:
-            return indoor_temp > target_temp - diff / 2
-        return indoor_temp > target_temp + diff / 2
+        half = max(self._house.cool_differential, MIN_DIFFERENTIAL_F) / 2
+        on, off = (half if v is None else float(v) for v in getattr(self, "_cool_band", None) or (None, None))
+        return indoor_temp > (target_temp - off if currently_on else target_temp + on - self._slack)
 
     def _should_heat(
         self,
@@ -520,11 +537,11 @@ class ThermalSimulator:
         """Stateful heating thermostat decision (mirror of _should_cool)."""
         band = getattr(self, "_heat_band", None)
         if band is not None:
-            return indoor_temp < target_temp + (band[1] if currently_on else -band[0])
+            return indoor_temp < target_temp + (band[1] if currently_on else self._slack - band[0])
         diff = max(self._house.heat_differential, MIN_DIFFERENTIAL_F)
         if currently_on:
             return indoor_temp < target_temp + diff / 2
-        return indoor_temp < target_temp - diff / 2
+        return indoor_temp < target_temp - diff / 2 + self._slack
 
     def _aux_engaged(
         self,

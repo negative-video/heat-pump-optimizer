@@ -66,14 +66,31 @@ right way. Change since just before the start, thermostat's own reading:
 
 ## When the thermostat starts
 
-- Real starts come at 1.0 to 1.3°F below the setpoint on the thermostat's own
-  reading, but anywhere from 0.6 to 1.6 on the house average plus its usual
-  offset. Half of the first-hour miss falls in the 39% of hours where heat
-  starts or stops.
-- Carrying the present gap between thermostat and house forward is worse than
-  the usual gap for that hour (0.64 against 0.52°F after an hour).
-- Repeating the forecast with noise and publishing the spread is not honest yet:
-  the 90% range held only 40 to 60% of what happened.
+- Heat starts 1.0 to 1.2°F below the setpoint on the thermostat's own reading
+  (half of 277 starts), but 0.75 to 1.35 on the house average plus its usual
+  offset. Cooling starts 0.7 to 0.9 above. It had been taken to start at 0.5.
+- **The gap between thermostat and house fades.** Kept whole it is worse than
+  the usual gap for that hour (0.64 against 0.52°F after an hour), and so is
+  dropping it. After an hour 60 to 85% is left (depending on how it is read),
+  after two 50 to 65%, after three 40%.
+- **The likely start is not where the line crosses.** Any wobble sets the
+  thermostat off, so the expected line crosses late: 57 minutes on average for
+  heat. Taking the house half a usual miss nearer the start took the miss on
+  the next start from 55 to 45 minutes, more than anything else did. On the
+  month of room sensors it makes no difference (50 and 51).
+- **How sure a start is depends on the slope.** With nothing running the
+  forecast is off by 0.6°F eight times in ten after an hour, 0.85 after two,
+  1.0 after three, much the same in heating, cooling and on the room sensors. A
+  house levelling off by the start point turns that into hours, one cooling fast
+  into minutes.
+- **A temperature spread alone makes a poor range.** About 40% of the starts it
+  missed followed a setpoint changed by hand, which no spread in temperature
+  stands for. A smaller spread with minutes on either side holds 80% with a
+  narrower range.
+- **Cooling stops at two places.** Most runs end at the setpoint. The long ones,
+  drying the house, go on 1.5°F past it. The usual stop is neither, and a
+  forecast does best with the mean of the two. Indoor humidity would tell them
+  apart: not tried.
 
 ## One model for forecast, plan and savings
 
@@ -82,16 +99,22 @@ Since the review the forecast and the plan run on the twin's fit
 only carry a new home's first two weeks, and modes the house has hardly used.
 Against v0.15.4 on the same history:
 
-| Miss | v0.15.4 | One model |
-|---|---|---|
-| Forecast 1 / 3 / 6 / 12 / 24 h ahead, °F | 0.68 / 1.11 / 1.38 / 1.63 / 1.81 | 0.63 / 0.97 / 1.25 / 1.45 / 1.51 |
-| House alone, heating / cooling / other days, °F | 1.41 / 2.02 / 1.50 | 1.09 / 0.94 / 0.84 |
-| First 40 min of heat / cooling / fan, °F | 0.52 / 0.69 / 0.29 | 0.42 / 0.58 / 0.23 |
-| Length of a run, min | 27 | 20 |
-| Heat pump energy, in all | 3.8% | 2.8% |
+| Miss | v0.15.4 | One model | And start timing |
+|---|---|---|---|
+| Forecast 1 / 3 / 6 / 12 / 24 h ahead, °F | 0.68 / 1.11 / 1.38 / 1.63 / 1.81 | 0.63 / 0.97 / 1.25 / 1.45 / 1.51 | 0.62 / 0.99 / 1.24 / 1.44 / 1.53 |
+| House alone, heating / cooling / other days, °F | 1.41 / 2.02 / 1.50 | 1.09 / 0.94 / 0.84 | the same |
+| First 40 min of heat / cooling / fan, °F | 0.52 / 0.69 / 0.29 | 0.42 / 0.58 / 0.23 | 0.41 / 0.60 / 0.22 |
+| Next start, min | 55 | 51 | 45 |
+| Length of a run, min | 27 | 20 | 19 |
+| Heat pump energy, in all | 3.8% | 2.8% | 2.5% |
 
 A day ahead is still no better than "no change" (1.49). What is left there is
-mostly the thermostat: its schedule and when it starts.
+mostly the thermostat's schedule: better start times did not move it.
+
+The published range for the next start is meant to miss 20% of them. It missed
+20% over the 20 months and 12% on the room sensors, at an average width of
+4.1 h (12 h where the house may never get there). The backtest refuses more than
+25% and 35%.
 
 What building it taught:
 

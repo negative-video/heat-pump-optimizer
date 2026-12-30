@@ -1090,6 +1090,8 @@ class HeatPumpOptimizerCoordinator(
 
         self._update_outlooks(now, thermo_state, outdoor_temp, new_forecast or self._last_good_forecast)
 
+        await self._async_refresh_next_start(now, thermo_state, new_forecast or self._last_good_forecast)
+
         # ── Hourly record for the whole-home meter power fit ──────
 
         try:

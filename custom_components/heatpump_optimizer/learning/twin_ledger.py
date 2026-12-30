@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 from ..dashboard_archive import fit_runtime_to_weather
 from ..engine.moving_air import AirTracker, MovingAir, blown
+from ..engine.start_timing import StartWatch
 from ..engine.twin import (
     DEFAULT_REFERENCE_COOL_F,
     DEFAULT_REFERENCE_HEAT_F,
@@ -36,7 +37,7 @@ from ..engine.twin import (
     STEP_MINUTES,
     DayInputs,
     DayResult,
-    HeatRunTracker,
+    RunTracker,
     Watts,
     append_row,
     arm_schedules,
@@ -222,7 +223,7 @@ class _LiveDay:
         self.watt = {"heat_wh": 0.0, "heat_h": 0.0, "cool_wh": 0.0, "cool_h": 0.0}
         self.aux_runs: list[list] = []
         self.run: list | None = None  # [start, end, out_sum, out_n, comp_before, gap]
-        self.runs = HeatRunTracker()
+        self.runs = RunTracker()
         self.air = AirTracker()
 
     def add(
@@ -294,9 +295,11 @@ class _LiveDay:
         self.runs.note(
             dt,
             heating=action == "heating",
+            cooling=action == "cooling",
             aux=aux_active,
             reading=None if indoor is None else indoor + (offset or 0.0),
-            setpoint=heat_sp if mode in ("heat", "heat_cool") else None,
+            heat_sp=heat_sp if mode in ("heat", "heat_cool") else None,
+            cool_sp=cool_sp if mode in ("cool", "heat_cool") else None,
             outdoor=outdoor,
         )
         self.air.note(dt, action=action, aux=aux_active, reading=indoor, outdoor=outdoor)
@@ -409,7 +412,7 @@ class _LiveDay:
             if k in ("date", "start", "hours"):
                 continue
             if k == "runs":
-                out.runs = HeatRunTracker.from_dict(v)
+                out.runs = RunTracker.from_dict(v)
                 continue
             if k == "air":
                 out.air = AirTracker.from_dict(v)
@@ -633,6 +636,7 @@ class TwinLedger:
         self._open: _LiveDay | None = None
         self._last_sample: datetime | None = None
         self._heat_run_min = 0.0
+        self.starts = StartWatch()  # how the published start times have done
         self.air = MovingAir()  # how far blown air has the sensors reading from the house
         self._blowing: str | None = None
         self._today_cache: tuple[str, dict] | None = None
@@ -984,6 +988,7 @@ class TwinLedger:
         self._last_sample = now
 
         mode = hvac_mode if hvac_mode in ("heat", "cool", "heat_cool", "off") else "off"
+        self.starts.note(now, hvac_action, mode)
         if mode == "heat_cool":
             heat_sp, cool_sp = target_low, target_high
         elif mode == "cool":
@@ -1453,6 +1458,8 @@ class TwinLedger:
         learned = ""
         if reading is not None:
             half = [reading.get(k) for k in ("on_f", "off_f", "release_f")]
+            if reading.get("cool_on_f") is not None:
+                half.extend((reading["cool_on_f"], reading.get("cool_off_f")))
             learned = "/".join("" if v is None else f"{round(v * 2) / 2:g}" for v in half)
         return (
             f"{RULE_VERSION}|"
@@ -2495,6 +2502,7 @@ class TwinLedger:
             "heat_run_min": self._heat_run_min,
             "air": {k: [round(u, 3) for u in v] for k, v in self.air.units.items()},
             "blowing": self._blowing,
+            "starts": self.starts.to_dict(),
             "metered_backfilled": self.metered_backfilled,
             "degree_step": self.degree_step,
             "typical": self.typical,
@@ -2539,6 +2547,10 @@ class TwinLedger:
                 out._last_sample = None
         out._heat_run_min = float(data.get("heat_run_min", 0.0))
         out.air = MovingAir(data.get("air"))
+        try:
+            out.starts = StartWatch.from_dict(data.get("starts"))
+        except (KeyError, ValueError, TypeError, AttributeError):
+            _LOGGER.warning("The record of past start times could not be read; it starts over", exc_info=True)
         out._blowing = data.get("blowing") or None
         out.metered_backfilled = bool(data.get("metered_backfilled", False))
         out.degree_step = float(data.get("degree_step", 1.0) or 1.0)

@@ -127,6 +127,7 @@ class Hass:
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._ws_id = 0
         self._token = ""
+        self.anchor: datetime | None = None  # where the pretend house's history begins
 
     async def start(self) -> None:
         log = self.config / f"run{len(self.logs) + 1}.log"
@@ -641,6 +642,7 @@ async def check_features(hass: Hass, report: Report) -> None:
         f"{imported} imported days, {own} of its own, fitted on {fitted}",
     )
     report.note(f"twin: {imported} imported days, {own} of its own, fitted on {fitted}")
+    await check_next_start(hass, report, entity("next_action")["attributes"])
     # One model of the house behind the forecast, the plan and the savings, not the lookup tables beside it.
     runs_on = (payload.get("plan") or {}).get("forecast_model")
     report.check("the forecast runs on the twin's house model", runs_on == "house", f"runs on {runs_on}")
@@ -653,6 +655,28 @@ async def check_features(hass: Hass, report: Report) -> None:
         # What an older version summed cannot be put right without the days themselves.
         off = accuracy["attributes"].get("daily_error_pct")
         report.check("the twin follows the pretend house", off is not None and off <= 15, f"{off}% off a day")
+
+
+async def check_next_start(hass: Hass, report: Report, published: dict) -> None:
+    """The heat's next start, against when the pretend thermostat really starts it."""
+    payload = await hass.ws(f"{DOMAIN}/dashboard")
+    start = (payload.get("plan") or {}).get("next_start")
+    now = datetime.now(model.TZ)
+    ahead = [r for r in model.simulate(hass.anchor, now + timedelta(hours=11)) if r.when > now - timedelta(minutes=10)]
+    # The row before this one, this one and the next: the last cycle ran a moment ago.
+    if any(r.action != "idle" for r in ahead[:3]):
+        report.note(f"the heat is on or about to be, no next start to check: {start}")
+        return
+    really = next((r.when for r in ahead if r.action == "heating"), None)
+    report.check("the next start is published", start or really is None, f"nothing, the heat starts at {really}")
+    if not start or really is None:
+        return
+    slack = timedelta(hours=1)
+    low = datetime.fromisoformat(start["earliest"]) - slack
+    high = datetime.fromisoformat(start["latest"]) + slack if start["latest"] else really
+    report.check("the heat starts when expected", low <= really <= high, f"starts at {really}, expected {start}")
+    shown = published.get("next_start_earliest")
+    report.check("next start on the entity", shown, f"nothing there, the panel has {start}")
 
 
 RATE_PLAN = {
@@ -862,6 +886,7 @@ async def run(integration: Path, config: Path, report: Report, older: Path | Non
     write_thermostat_export(export, rows)
 
     hass = Hass(config)
+    hass.anchor = anchor
     stopped = True
     judged = 0  # logs before this one are the older version's
     whole, report = report, Report() if older else report

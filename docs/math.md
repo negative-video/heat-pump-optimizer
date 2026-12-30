@@ -217,6 +217,24 @@ u_i' = -u_i / tau_i        otherwise
 
 `f` is learned per mode (heat, cool, fan alone) from the last 60 starts that followed 30 minutes of still air, by how far the reading had moved 5, 10, 20, 30 and 40 minutes in, less what the machine and the drift had really done. It needs 10 starts. Strips warm the air the compressor alone leaves cool, so minutes with strips count as still air. An imported export reads the house with other sensors, so its starts are learned from separately and used only for imported days.
 
+### The next start
+
+The compressor starts when the thermostat's reading is `on` short of its setpoint and stops `off` past it. Both are learned from this thermostat's own runs, for heating and cooling apart, once there are 20 (1°F apart in all until then). `on` is the median. So is `off` for heating. For cooling it is the mean, because some runs end at the setpoint and others go on past it to dry the house.
+
+The forecast starts from the house on the thermostat's scale, `H + b`. What the thermostat reads beyond that now, `r`, fades: at `m` minutes it still decides on `H + b + r * exp(-m / 120)`.
+
+With nothing running the forecast is off by about `s(m) = 0.47 * sqrt(m / 60)` °F after `m` minutes. The first start is looked for with the house `z * s(m)` nearer to it:
+
+| Run | `z` |
+|---|---|
+| Soonest | 1.6 |
+| Likely, which the published forecast uses | 0.5 |
+| Latest | -0.4 |
+
+`z` is above 0 for the likely start because any wobble toward the start sets it off, so half of all starts come before the expected line gets there.
+
+The range runs from the soonest less a margin to the latest plus a margin. The margins stand for what no simulation knows, such as a setpoint changed by hand. They are 45 and 60 minutes until 20 ranges have been held against the start that came. From then on each is what 9 in 10 of the last 100 starts needed, between 5 minutes and 3 hours. The range looks 12 hours ahead. It is worked out again every half hour, and when the setpoints, the mode or who is in charge change.
+
 ### The fit
 
 Each usable stretch of two hours gives one row, the one across midnight included:

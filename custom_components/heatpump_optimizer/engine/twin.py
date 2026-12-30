@@ -1506,6 +1506,63 @@ class HeatRunTracker:
         return out
 
 
+class RunTracker:
+    """The thermostat's heating runs and, seen in a mirror, its cooling runs.
+
+    Cooling starts above its setpoint and stops below, so the same tracker
+    follows it on readings and setpoints with their sign turned. Its ``starts``
+    and ``stops`` are kept as ``cool_starts`` and ``cool_stops``.
+    """
+
+    COOL = {"starts": "cool_starts", "stops": "cool_stops"}
+
+    def __init__(self) -> None:
+        self.heat = HeatRunTracker()
+        self.cool = HeatRunTracker()
+
+    def note(
+        self,
+        dt: float,
+        *,
+        heating: bool,
+        cooling: bool,
+        aux: bool,
+        reading: float | None,
+        heat_sp: float | None,
+        cool_sp: float | None,
+        outdoor: float | None,
+    ) -> None:
+        """One sample; the setpoints are None in a mode that does not use them."""
+        self.heat.note(dt, heating=heating, aux=aux, reading=reading, setpoint=heat_sp, outdoor=outdoor)
+        self.cool.note(
+            dt,
+            heating=cooling,
+            aux=False,
+            reading=None if reading is None else -reading,
+            setpoint=None if cool_sp is None else -cool_sp,
+            outdoor=outdoor,
+        )
+
+    def _both(self, heat: dict[str, list[list]], cool: dict[str, list[list]]) -> dict[str, list[list]]:
+        return heat | {self.COOL[k]: v for k, v in cool.items() if k in self.COOL}
+
+    def snapshot(self) -> dict[str, list[list]]:
+        return self._both(self.heat.snapshot(), self.cool.snapshot())
+
+    def finish(self) -> dict[str, list[list]]:
+        return self._both(self.heat.finish(), self.cool.finish())
+
+    def to_dict(self) -> dict:
+        return {**self.heat.to_dict(), "cool": self.cool.to_dict()}
+
+    @classmethod
+    def from_dict(cls, data: dict | None) -> RunTracker:
+        out = cls()
+        out.heat = HeatRunTracker.from_dict(data)
+        out.cool = HeatRunTracker.from_dict((data or {}).get("cool"))
+        return out
+
+
 class _DayBuilder:
     """Accumulates 5-minute rows of one local day into a ``DayInputs``.
 
@@ -1547,7 +1604,7 @@ class _DayBuilder:
         # across midnight by the parser when rows are contiguous.
         self.heat_run_min = 0.0
         self.last_utc: datetime | None = None
-        self.runs = HeatRunTracker()
+        self.runs = RunTracker()
         self.air = AirTracker()
         self.moved = MovingAir()  # carried across midnight like ``heat_run_min``
         self.air_top: list[list[float] | None] = [None] * n
@@ -1630,9 +1687,11 @@ class _DayBuilder:
         self.runs.note(
             STEP_MINUTES,
             heating=heating,
+            cooling=comp_mode == "cool" and comp > 0,
             aux=aux > 0,
             reading=thermostat,
-            setpoint=self._heat_sp if sys_mode in ("heat", "heat_cool") else None,
+            heat_sp=self._heat_sp if sys_mode in ("heat", "heat_cool") else None,
+            cool_sp=self._cool_sp if sys_mode in ("cool", "heat_cool") else None,
             outdoor=outdoor,
         )
         single = self._cool_sp if sys_mode == "cool" else self._heat_sp

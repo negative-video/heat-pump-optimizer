@@ -351,3 +351,32 @@ def test_an_updated_home_is_told_to_import_its_history_again():
     )
     assert "Import your thermostat history again" in old
     assert "Import your thermostat history again" not in new
+
+
+def test_the_next_start_says_only_what_is_known():
+    """A range, or how little can be said; nothing at all while running or once it has passed."""
+
+    def tile(earliest, likely, latest, mode="heat"):
+        times = ", ".join(
+            f"{k}: {'null' if h is None else f'new Date(Date.now() + {h} * 3600e3).toISOString()'}"
+            for k, h in (("earliest", earliest), ("likely", likely), ("latest", latest))
+        )
+        return _node_eval(f"U = context({_hass('°F')}); startTile({{plan: {{next_start: {{mode: '{mode}', {times}}}}}}})")
+
+    known = tile(1, 2, 4)
+    assert "Heat starts next" in known and "between" in known and "between now" not in known
+    assert "between now and" in tile(0, 1, 2)
+    assert "could be any time from" in tile(1, 2, None)
+    assert "After" in tile(1, None, None) and "or not at all" in tile(1, None, None)
+    assert "Any time" in tile(0, None, None)
+    assert "Cooling starts next" in tile(1, 2, 4, "cool")
+    assert tile(-3, -2, -1) == ""
+    assert _node_eval("startTile({plan: {next_start: null}})") == ""
+
+
+def test_past_start_ranges_are_scored_in_the_drawer():
+    text = _node_eval(
+        f"U = context({_hass('°F')}); startRecord({{plan: {{next_start_record: {{count: 100, within: 81, typical_off_min: 25}}}}}})"
+    )
+    assert "right 81 of the last 100 times" in text and "25 minutes from the likely time" in text
+    assert _node_eval("startRecord({plan: {}})") == ""

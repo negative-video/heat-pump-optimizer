@@ -234,7 +234,13 @@ class NextActionSensor(OptimizerBaseSensor):
     @property
     def extra_state_attributes(self) -> dict:
         data = self.coordinator.data or {}
+        start = data.get("next_start") or {}
         return {
+            # When heating or cooling starts next. All None while it runs, or with no start in sight.
+            "next_start_mode": start.get("mode"),
+            "next_start_earliest": start.get("earliest"),
+            "next_start_likely": start.get("likely"),
+            "next_start_latest": start.get("latest"),
             "plan": data.get("plan_label"),
             # The plan's runtime against holding the comfort-band edge.
             "projected_savings_pct": data.get("savings_pct"),

@@ -74,6 +74,8 @@ Before there are two days to read a schedule from, the thermostat's current setp
 
 Every forecast starts from H + b now. Right after a restart or a saved settings change, before the first five-minute update has run, H is built from the current room readings and b comes from the stored hourly profile. With no room sensors it is the thermostat's own reading.
 
+The Today tab also says when heating or cooling starts next: the likely time and a range. The range is meant to hold 8 starts in 10. It is narrow just before a scheduled step and wide when the house is levelling off near the point where the thermostat starts. The integration checks each range against the start that came and adjusts the next ones, so a home that is often changed by hand gets wider ranges. How they have done is under **Details** on the same tab.
+
 The `forecast_basis` attribute of the **Status** and **Next change** entities says which schedule is in use: `thermostat`, `plan`, or `passive` (drift only, when control is on but the model is still learning).
 
 ## The plan

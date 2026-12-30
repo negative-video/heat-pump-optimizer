@@ -1206,6 +1206,29 @@ function renderHome(d, L, ctl) {
 
 // ── Today ────────────────────────────────────────────────────────────
 
+/** When heating or cooling starts next: the likely time, and the range it is sure of. */
+function startTile(d) {
+  const s = (d.plan || {}).next_start;
+  if (!s) return "";
+  const now = Date.now();
+  // To five minutes, the ends outwards: closer than that is not known.
+  const [lo, at, hi] = [[s.earliest, Math.floor], [s.likely, Math.round], [s.latest, Math.ceil]].map(([v, to]) => (v ? to(Date.parse(v) / 300e3) * 300e3 : NaN));
+  if (hi < now) return "";
+  const name = s.mode === "cool" ? "Cooling starts next" : "Heat starts next";
+  const from = lo <= now + 5 * 60e3 ? "now" : clock(lo);
+  if (!Number.isFinite(at)) return tile(name, from === "now" ? "Any time" : `After ${from}`, { sub: "or not at all in the next 12 hours" });
+  if (!Number.isFinite(hi)) return tile(name, clock(Math.max(at, now)), { sub: `could be any time from ${from}` });
+  return tile(name, clock(Math.max(at, now)), { sub: `between ${from} and ${clock(hi)}` });
+}
+
+/** How the ranges given for past starts did, for the drawer. */
+function startRecord(d) {
+  const r = (d.plan || {}).next_start_record;
+  if (!r) return "";
+  const off = num(r.typical_off_min) != null ? ` The start was typically ${plural(r.typical_off_min, "minute", "minutes")} from the likely time.` : "";
+  return note(`The range for the next start is meant to be right 8 times in 10. It was right ${fmt(r.within, 0)} of the last ${fmt(r.count, 0)} times.${off}`);
+}
+
 function todayTiles(d) {
   const N = d.now || {};
   const now = Date.now();
@@ -1225,6 +1248,7 @@ function todayTiles(d) {
     nx
       ? tile("Next change", clock(nx.t), { sub: `to ${setpoint(nx.v)}` })
       : tile("Lowest indoor ahead", inLow ? temp(inLow.in) : NONE, { sub: inLow ? `at ${clock(inLow.t)}, forecast` : "" }),
+    startTile(d),
   ]);
 }
 
@@ -1634,7 +1658,7 @@ function renderToday(d, L) {
       meta: tl.asPlan ? "forecast if the plan were applied" : basis === "thermostat" ? "forecast uses the thermostat's schedule" : basis === "passive" ? "forecast with the system off" : "",
       help: "Indoor is the temperature the thermostat compares with its setpoint. Dashed lines are forecasts. The grey band is the comfort range and the blue band is where 9 in 10 readings landed at that lead time and hour of day. With rates that change through the day, the hours that cost most are shaded.",
     })}
-    ${card("Details", details("today-planner", "What the planner weighed", plannerPreview(d)) + details("today-plan", "Plan, hour by hour", planTable(d)) + details("today-inputs", "Inputs", inputsTable(d)) + (weatherServices(d) ? details("today-weather", "Weather services compared", weatherServices(d)) : ""), { cls: "details-card" })}`;
+    ${card("Details", details("today-planner", "What the planner weighed", plannerPreview(d)) + details("today-plan", "Plan, hour by hour", planTable(d)) + (startRecord(d) ? details("today-starts", "How sure the next start is", startRecord(d)) : "") + details("today-inputs", "Inputs", inputsTable(d)) + (weatherServices(d) ? details("today-weather", "Weather services compared", weatherServices(d)) : ""), { cls: "details-card" })}`;
 }
 
 // ── House ────────────────────────────────────────────────────────────

@@ -276,7 +276,7 @@ class TestForecastSimulation:
         simulation = self._simulate()
         assert simulation[0].time == self.NOW
         assert self._temp_at(simulation, 6) < 61.0  # still set back at 06:00
-        assert self._temp_at(simulation, 9) > 63.0  # recovered well before 09:00
+        assert self._temp_at(simulation, 9) > 62.4  # recovered well before 09:00, and cycling at 63
 
     def test_against_a_plan_that_recovers_later(self):
         # The plan this replaced: hold 59 until 09:00. At 08:00 the two

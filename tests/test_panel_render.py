@@ -138,6 +138,12 @@ def test_a_new_install_says_what_is_missing(report):
     ):
         assert text in home, text
     assert "Cost" not in home.split("Savings")[0]  # no cost tile without a rate
+
+
+def test_when_the_heat_starts_next(report):
+    today = report["fresh-1280"]["tabs"]["today"]["text"]
+    assert "Heat starts next" in today and "between 3:30 PM and 6:20 PM" in today
+    assert "starts next" not in report["light-1280"]["tabs"]["today"]["text"]  # it is running
     assert home.count("The twin needs about 14 more days of data.") == 1  # said once
     assert "Meter check" in report["fresh-1280"]["tabs"]["energy"]["text"]  # in the drawer until it has a result
     assert "Since " not in home  # no checkpoint, no card

@@ -57,7 +57,7 @@ from .data_types import ForecastPoint
 from .moving_air import FITTED, IMPORTED, N_TAUS, learn_air
 from .moving_air import MODES as AIR_KINDS
 from .performance_model import MIN_DRIFT_SLOPE, PerformanceModel
-from .twin import STEP_MINUTES, STEPS_PER_HOUR, DayInputs
+from .twin import STEP_MINUTES, STEPS_PER_HOUR, DayInputs, RunTracker
 
 # ── Tunables ──────────────────────────────────────────────────────────
 
@@ -916,8 +916,17 @@ def _median(values: list[float]) -> float:
     return values[len(values) // 2]
 
 
+def _usual_start(rows: list[list] | None) -> tuple[float, int] | None:
+    """How far short of the setpoint the compressor usually starts, F, and from how many starts."""
+    gaps = [float(r[0]) for r in rows or [] if r and r[0] is not None and 0.0 < float(r[0]) < 3.0]
+    if len(gaps) < READING_MIN_RUNS:
+        return None
+    lo, hi = READING_GAP_RANGE_F
+    return round(min(max(_median(gaps), lo), hi), 2), len(gaps)
+
+
 def learn_reading(events: dict[str, list[list]] | None) -> dict | None:
-    """How this thermostat runs its heating, from ``HeatRunTracker`` events, or None.
+    """How this thermostat runs its equipment, from ``RunTracker`` events, or None.
 
     Each part is learned when there is enough of its own evidence and left
     out otherwise, so the simulator keeps its default for that part:
@@ -925,16 +934,19 @@ def learn_reading(events: dict[str, list[list]] | None) -> dict | None:
     * ``on_f``, ``off_f`` (with ``runs``): the compressor starts at the usual
       gap below the setpoint and stops at the usual point. The stop is read off the last sample of a run, moved on by half
       of what the reading was gaining per sample.
+    * ``cool_on_f``, ``cool_off_f``: where it starts cooling, above that
+      setpoint, and stops, below it. The stop is the mean and not the usual
+      one: some cooling runs end at the setpoint and some, drying the house,
+      1.5°F past it, and a forecast does best in between.
     * ``release_f``: set when its strips usually go off ahead of the
       compressor, to the gap they go off at. Absent, strips stay until the
       call for heat ends.
     """
     events = events or {}
     out: dict = {}
-    starts = [r for r in events.get("starts") or [] if r and r[0] is not None and 0.0 < float(r[0]) < 3.0]
-    if len(starts) >= READING_MIN_RUNS:
-        lo, hi = READING_GAP_RANGE_F
-        out["on_f"] = round(min(max(_median([float(r[0]) for r in starts]), lo), hi), 2)
+    heat = _usual_start(events.get("starts"))
+    if heat is not None:
+        out["on_f"], out["runs"] = heat
         stops = [
             -float(r[0]) + 0.5 * max(float(r[1]), 0.0)
             for r in events.get("stops") or []
@@ -944,7 +956,18 @@ def learn_reading(events: dict[str, list[list]] | None) -> dict | None:
         out["off_f"] = round(min(max(_median(stops), lo), hi), 1) if len(stops) >= READING_MIN_RUNS else 0.0
         # It cannot stop below where it starts.
         out["off_f"] = max(out["off_f"], round(0.2 - out["on_f"], 2))
-        out["runs"] = len(starts)
+    cool = _usual_start(events.get("cool_starts"))
+    if cool is not None:
+        out["cool_on_f"] = cool[0]
+        stops = [
+            0.5 * max(float(r[1]), 0.0) - float(r[0])
+            for r in events.get("cool_stops") or []
+            if len(r) > 1 and r[0] is not None and r[1] is not None and -2.5 < float(r[0]) < 1.5
+        ]
+        if len(stops) >= READING_MIN_RUNS:
+            lo, hi = READING_OFF_RANGE_F
+            off = round(min(max(sum(stops) / len(stops), lo), hi), 1)
+            out["cool_off_f"] = max(off, round(0.2 - cool[0], 2))
     ends = [r for r in events.get("strips") or [] if len(r) > 1 and r[0] is not None]
     staged = [max(float(r[0]), 0.0) for r in ends if r[1]]
     if len(ends) >= READING_MIN_STRIP_ENDS and len(staged) * 2 > len(ends):
@@ -1124,11 +1147,20 @@ class TwinFit:
     def note_runs(self, inputs: DayInputs) -> bool:
         """Keep the day's thermostat runs. Like frost hours, apart from the
         fit: a day the fit already holds still gives its runs once."""
-        if inputs.date in self.run_dates or not inputs.heat_runs:
+        found = inputs.heat_runs
+        if inputs.date in self.run_dates:
+            # Kept before cooling runs were: a day given again adds those.
+            found = {
+                k: v
+                for k, v in found.items()
+                if k in RunTracker.COOL.values() and all(r[0] != inputs.date for r in self.heat_runs.get(k) or [])
+            }
+        if not found:
             return False
-        self.run_dates.append(inputs.date)
+        if inputs.date not in self.run_dates:
+            self.run_dates.append(inputs.date)
         self._air = {}
-        for kind, rows in inputs.heat_runs.items():
+        for kind, rows in found.items():
             if kind in AIR_KINDS.values() and inputs.source == "import":
                 kind += IMPORTED
             kept = self.heat_runs.setdefault(kind, [])

@@ -108,15 +108,15 @@ class TestBacktest:
         spec = importlib.util.spec_from_file_location("backtest", REPO / "tools" / "backtest.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        self.names = list(module.SCORES)
+        self.scores = dict.fromkeys(module.SCORES, 1.0) | dict.fromkeys(module.forecast_backtest.LIMITS, 0.1)
         return module.worse
 
     def test_worse_on_one_score_is_enough(self, worse):
-        released = dict.fromkeys(self.names, 1.0)
+        released = self.scores
         assert worse(released, {**released, "schedule_recent": 1.05})
         assert not worse(released, {**released, "schedule_recent": 1.01, "twin_indoor": 0.5})
 
     def test_a_total_that_is_right_stays_right(self, worse):
-        released = {**dict.fromkeys(self.names, 1.0), "twin_gain": 0.001}
+        released = {**self.scores, "twin_gain": 0.001}
         assert not worse(released, {**released, "twin_gain": 0.01})
         assert worse(released, {**released, "twin_gain": 0.08})

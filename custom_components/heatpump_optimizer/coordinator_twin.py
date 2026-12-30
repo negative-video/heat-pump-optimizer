@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.util import dt as dt_util
@@ -24,6 +26,8 @@ from .const import (
     CONF_TWIN_REFERENCE_HEAT_F,
     DEFAULT_TWIN_REFERENCE_F,
 )
+from .engine.data_types import ScheduleEntry
+from .engine.start_timing import HORIZON, MIDDLE, REFRESH, RUNNING, SAMPLE, NextStart, next_start
 from .engine.thermal_simulator import ThermalSimulator
 from .engine.thermostat_schedule import expected_entries
 from .engine.twin import parse_beestat_csv, plan_row, setpoint_row
@@ -48,6 +52,15 @@ def twin_location(hass: Any) -> tuple[str, float | None, float | None]:
         float(lat) if isinstance(lat, (int, float)) else None,
         float(lon) if isinstance(lon, (int, float)) else None,
     )
+
+
+def _between(entries: list[ScheduleEntry], start: datetime, end: datetime) -> list[ScheduleEntry]:
+    """The part of ``entries`` from ``start`` to ``end``."""
+    return [
+        replace(e, start_time=max(e.start_time, start), end_time=min(e.end_time, end))
+        for e in entries
+        if e.end_time > start and e.start_time < end
+    ]
 
 
 class TwinMixin:
@@ -261,6 +274,89 @@ class TwinMixin:
 
     # -- forecast under the thermostat's own schedule -----------------------
 
+    def _thermostat_gap(self, now: datetime) -> float:
+        """What the thermostat reads now beyond what it usually does at this hour, F."""
+        signal = getattr(self, "indoor_signal", None)
+        step = signal.last if signal is not None else None
+        if step is None or step.offset is None:
+            return 0.0
+        return step.offset - signal.offset_at(now)
+
+    # -- when the equipment starts next --------------------------------------
+
+    def _next_start_search(
+        self, now: datetime, thermo_state: Any, forecast: list | None, model: Any
+    ) -> Callable[[], NextStart | None] | None:
+        """The search for the next start, ready to run in any thread. None when there is nothing to look for."""
+        mode = getattr(thermo_state, "hvac_mode", None)
+        if (
+            getattr(thermo_state, "indoor_temp", None) is None
+            or mode not in ("heat", "cool", "heat_cool")
+            or getattr(thermo_state, "hvac_action", None) in RUNNING
+            or not forecast
+        ):
+            return None
+        until = min(now + HORIZON, forecast[-1].time)
+        if until - now < timedelta(hours=1):
+            return None
+        basis = "thermostat" if getattr(self, "_forecast_basis", "plan") == "thermostat" else "plan"
+        if basis == "thermostat":
+            current = setpoint_row(
+                mode, thermo_state.target_temp, thermo_state.target_temp_low, thermo_state.target_temp_high
+            )
+            entries = expected_entries(self.twin_ledger.inputs.values(), now, until, self.twin_ledger.tz, current)
+        else:
+            schedule = self.strategic.schedule
+            entries = _between(schedule.entries if schedule else [], now, until)
+        if not entries:
+            return None
+        run = self._simulation_from(now, thermo_state, forecast, model, entries, own=basis == "thermostat")
+        margins = self.twin_ledger.starts.margins
+        return lambda: next_start(now, until, basis, run, margins)
+
+    async def _async_refresh_next_start(self, now: datetime, thermo_state: Any, forecast: list | None) -> None:
+        """Work out the next start again when it is half an hour old or something it rests on changed."""
+        rests_on = (
+            getattr(self, "_forecast_basis", "plan"),
+            getattr(thermo_state, "hvac_mode", None),
+            getattr(thermo_state, "hvac_action", None) in RUNNING,
+            getattr(thermo_state, "target_temp", None),
+            getattr(thermo_state, "target_temp_low", None),
+            getattr(thermo_state, "target_temp_high", None),
+        )
+        last = getattr(self, "_next_start_from", None)
+        if last is not None and last[1] == rests_on and now - last[0] < REFRESH:
+            found = self._next_start
+            # Its likely time can pass with nothing started: look again from here.
+            if found is None or found.at is None or now < found.at + SAMPLE:
+                return
+        try:
+            search = self._next_start_search(now, thermo_state, forecast, self._get_active_model())
+            self._next_start = await self.hass.async_add_executor_job(search) if search is not None else None
+            clear_fault(self, "next_start")
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError, ZeroDivisionError):
+            note_fault(_LOGGER, self, "next_start", "Working out the next start failed")
+            self._next_start = None
+        self._next_start_from = (now, rests_on)
+        self._hold_next_start()
+
+    def _hold_next_start(self) -> None:
+        """Have the ledger in place now, whatever a background job made of it, settle this range."""
+        if self._next_start is not None:
+            self.twin_ledger.starts.hold(self._next_start)
+
+    def _next_start_data(self) -> dict[str, Any] | None:
+        """The next start for the sensor and the panel, None while running or with none in sight."""
+        found = getattr(self, "_next_start", None)
+        if found is None:
+            return None
+        return {
+            "mode": found.mode,
+            "earliest": found.earliest.isoformat(),
+            "likely": found.at.isoformat() if found.at is not None else None,
+            "latest": found.latest.isoformat() if found.latest is not None else None,
+        }
+
     def _thermostat_schedule_simulation(
         self,
         now: datetime,
@@ -290,21 +386,35 @@ class TwinMixin:
         if not entries:
             return None
         self._own_schedule_entries = entries
-        action = getattr(thermo_state, "hvac_action", None)
-        running = {"heating": "heat", "cooling": "cool"}.get(action)
-        offset = getattr(self, "_thermostat_offset_at", None)
-        # A thermostat that starts early for its schedule is forecast doing so.
+        return self._simulation_from(now, thermo_state, forecast, model, entries, own=True)(MIDDLE)
+
+    def _simulation_from(
+        self, now: datetime, thermo_state: Any, forecast: list, model: Any, entries: list, own: bool
+    ) -> Callable[[float], list]:
+        """``run(lean)``: the house from now on, with the thermostat holding ``entries``.
+
+        ``own`` is its own program, which it may start early for. ``lean`` is
+        how much nearer its next start the house is taken to be
+        (``engine/start_timing.py``). ``run`` changes nothing of the
+        coordinator's, so it can go to another thread.
+        """
         ledger = self.twin_ledger
-        simulator = ThermalSimulator(model, offset=offset, preheat=ledger.preheat, early_pace=ledger.early_pace_on())
-        return simulator.simulate(
-            indoor,
-            forecast,
-            entries,
-            initial_hvac_on=running is not None,
-            initial_mode=running,
-            initial_run_minutes=ledger.heat_run_minutes if running == "heat" else None,
-            initial_air=ledger.air.units,
-        )
+        running = {"heating": "heat", "cooling": "cool"}.get(getattr(thermo_state, "hvac_action", None))
+        offset = getattr(self, "_thermostat_offset_at", None)
+        preheat, pace = (ledger.preheat, ledger.early_pace_on()) if own else (False, None)
+        start = {
+            "initial_hvac_on": running is not None,
+            "initial_mode": running,
+            "initial_run_minutes": ledger.heat_run_minutes if running == "heat" else None,
+            "initial_air": {k: list(v) for k, v in ledger.air.units.items()},
+            "initial_gap": self._thermostat_gap(now),
+        }
+
+        def run(lean: float) -> list:
+            simulator = ThermalSimulator(model, offset=offset, preheat=preheat, early_pace=pace, lean=lean)
+            return simulator.simulate(thermo_state.indoor_temp, forecast, entries, **start)
+
+        return run
 
     # -- sensors -----------------------------------------------------------
 
@@ -584,6 +694,8 @@ class TwinMixin:
             tmp._last_sample = live._last_sample
             tmp._heat_run_min = live._heat_run_min
             tmp.air, tmp._blowing = live.air, live._blowing
+        tmp.starts = live.starts  # only the live cycle settles these
+        self._next_start_from = None  # what the job learned may move the next one
         tmp.metered_backfilled = tmp.metered_backfilled or live.metered_backfilled
         tmp.prune()
         tmp.share_recent()

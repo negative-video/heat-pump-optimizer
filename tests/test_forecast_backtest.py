@@ -184,21 +184,34 @@ class TestScoring:
         assert "no longer runs when it is told to" in done.stderr
 
 
+ALIKE = dict.fromkeys(backtest.SCORES, 1.0) | dict.fromkeys(forecast_backtest.LIMITS, 0.1)
+
+
 class TestVerdict:
     def test_a_score_that_vanishes_is_worse(self):
-        released = dict.fromkeys(backtest.SCORES, 1.0)
+        released = ALIKE
         checkout = {k: v for k, v in released.items() if k != "forecast_6h"}
         assert any("no longer scored" in p for p in backtest.worse(released, checkout))
 
     def test_history_without_rooms_is_not(self):
-        both = {k: 1.0 for k in backtest.SCORES if not k.startswith("rooms_")}
+        both = {k: v for k, v in ALIKE.items() if not k.startswith("rooms_")}
         assert not backtest.worse(both, dict(both))
 
     def test_little_history_has_to_be_worse_by_more(self):
-        released = dict.fromkeys(backtest.SCORES, 1.0)
+        released = ALIKE
         assert not backtest.worse(released, {**released, "rooms_forecast": 1.06})
         assert backtest.worse(released, {**released, "rooms_forecast": 1.12})
         assert backtest.worse(released, {**released, "forecast_6h": 1.06})
+
+    def test_a_range_that_misses_too_much_fails_whatever_it_replaces(self):
+        """The first ranges held 40 to 60% of what came and were called 90%."""
+        new = {k: v for k, v in ALIKE.items() if k not in ("start_missed", "start_width")}
+        assert not backtest.worse(new, {**ALIKE, "start_missed": 0.2, "start_width": 4.0})
+        assert backtest.worse(new, {**ALIKE, "start_missed": 0.4})
+        assert backtest.worse({**ALIKE, "start_missed": 0.5}, {**ALIKE, "start_missed": 0.4})
+        # More misses within the limit buy a narrower range; a wider one is worse.
+        assert not backtest.worse(ALIKE, {**ALIKE, "start_missed": 0.2})
+        assert backtest.worse(ALIKE, {**ALIKE, "start_width": 1.1})
 
 
 class TestArchive:

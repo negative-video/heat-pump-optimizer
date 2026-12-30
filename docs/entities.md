@@ -58,7 +58,7 @@ Attributes:
 
 | Entity | Attributes |
 |--------|------------|
-| **Next change** | `plan` (the plan's label), `projected_savings_pct` (the plan's runtime against holding the comfort-band edge), `forecast_basis` |
+| **Next change** | `plan` (the plan's label), `projected_savings_pct` (the plan's runtime against holding the comfort-band edge), `forecast_basis`. When heating or cooling starts next: `next_start_mode`, `next_start_earliest`, `next_start_likely`, `next_start_latest`, all empty while it runs |
 | **Indoor temperature** | `house_temperature` (H), `thermostat_temperature`, `thermostat_offset` (this cycle's thermostat minus H), `room_average` (the plain average of the room sensors), `entities`, `thermostat_entities` (room sensors on the thermostat's own device) |
 | **Feels-like temperature** | `indoor_humidity` |
 | **Optimizer savings (30 days)** | `cost`, `co2_g`, `days`, `arm` (`schedule` or `plan`), `band_pct` (the twin's uncertainty), `grade` |

@@ -210,6 +210,7 @@ class DataBuilderMixin:
             # Schedule
             "target_setpoint": self._target_setpoint(thermo_state, current_entry),
             "next_action": self._describe_next_action(next_entry),
+            "next_start": self._next_start_data(),
             "schedule_entries": len(schedule.entries) if schedule else 0,
             "savings_pct": schedule.savings_pct if schedule else None,
             "baseline_runtime": schedule.baseline_runtime_minutes if schedule else None,
