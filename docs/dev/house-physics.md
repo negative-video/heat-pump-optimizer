@@ -99,6 +99,10 @@ What building it taught:
   was learned as cooling of the house and then added to the reading again.
 - **Strips hide the dip.** Runs they had joined, treated as ordinary ones, made
   strips look a third weaker (3.7 to 2.4°F/h) and run a quarter too long.
+- **Strips heating alone are not compressor heat.** Below the thermostat's limit
+  the compressor is off, but those hours counted as its heat too. In the test
+  house strips came out at 1.4°F/h instead of 3.3, and the twin read 23% high in
+  a cold spell, 2 to 5% once they were told apart. GitHub's test house found it.
 - **Other sensors, other habits.** What an export's sensors do at a start is not
   what the rooms do. Learned apart, or the rooms inherit it.
 - **The hours across midnight count.** Left out, the hours after an evening

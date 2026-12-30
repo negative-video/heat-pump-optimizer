@@ -226,7 +226,7 @@ y = (H_top(h+2) - H_top(h)) / 2               change from the top of one hour to
 x = [f_h, f_h*T_out, f_c, f_c*T_out, f_a, T_out - H_mean, 1, sun_1..sun_5, T_stored - H_mean]
 ```
 
-where `f_h`, `f_c`, `f_a` are the fractions of the time the compressor heated, cooled, and the strips ran. What moving air did to the readings at either end is taken out of `y`. The 13 coefficients are solved by least squares with a tiny scale-free ridge, from running sums of `XᵀX` and `Xᵀy`.
+where `f_h`, `f_c`, `f_a` are the fractions of the time the compressor heated, cooled, and the strips ran. Hours too cold for the compressor, with the strips heating alone, count in `f_a` and not in `f_h`. What moving air did to the readings at either end is taken out of `y`. The 13 coefficients are solved by least squares with a tiny scale-free ridge, from running sums of `XᵀX` and `Xᵀy`.
 
 - Days are split into two folds by day parity. Each day is simulated by the fold that does not contain it.
 - The sums decay with a one-year half-life, so winter coefficients are still available after a summer.

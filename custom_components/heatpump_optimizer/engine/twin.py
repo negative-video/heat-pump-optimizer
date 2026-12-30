@@ -175,6 +175,9 @@ class DayInputs:
     # How far blown air had moved the reading at each top of the hour and at
     # the day's end (``MovingAir.top``). Empty where it was not kept.
     air_top: list[list[float] | None] = field(default_factory=list)
+    # Hourly minutes the strips heated alone, too cold for the compressor. They
+    # are in ``heat_min`` too. Empty where there were none, or it was not kept.
+    alone_min: list[float] = field(default_factory=list)
     # The heat the house held as the day began (``twin_house.stored_at_start``), carried from day to day.
     stored_start: float | None = None
 
@@ -209,6 +212,7 @@ class DayInputs:
             heat_min=list(data.get("heat_min", zeros)),
             cool_min=list(data.get("cool_min", zeros)),
             aux_min=list(data.get("aux_min", zeros)),
+            alone_min=list(data.get("alone_min") or []),
             aux_runs=[list(r) for r in data.get("aux_runs", [])],
             controlled=float(data.get("controlled", 0.0)),
             covered_min=float(data.get("covered_min", 0.0)),
@@ -1531,6 +1535,7 @@ class _DayBuilder:
         self.heat = [0.0] * n
         self.cool = [0.0] * n
         self.aux = [0.0] * n
+        self.alone = [0.0] * n
         self.setpoints: list[list] = []
         self.rows = 0
         self.room_rows = 0
@@ -1589,9 +1594,11 @@ class _DayBuilder:
             self.cool[h] += comp
         elif comp_mode == "heat":
             self.heat[h] += max(comp, aux)
+            self.alone[h] += max(aux - comp, 0.0)
         elif aux > 0:
             # Aux without compressor heating still counts as heating (3.1).
             self.heat[h] += aux
+            self.alone[h] += aux
         self.aux[h] += aux
 
         if aux > 0:
@@ -1659,6 +1666,7 @@ class _DayBuilder:
             heat_min=[round(v, 3) for v in self.heat],
             cool_min=[round(v, 3) for v in self.cool],
             aux_min=[round(v, 3) for v in self.aux],
+            alone_min=[round(v, 3) for v in self.alone] if any(self.alone) else [],
             aux_runs=self.aux_runs,
             controlled=0.0,
             covered_min=float(self.rows * STEP_MINUTES),

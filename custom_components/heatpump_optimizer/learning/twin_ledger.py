@@ -210,6 +210,7 @@ class _LiveDay:
         self.heat = [0.0] * n
         self.cool = [0.0] * n
         self.aux = [0.0] * n
+        self.alone = [0.0] * n
         self.setpoints: list[list] = []
         self.plan: list[list] = []
         self.indoor_start: float | None = None
@@ -248,6 +249,7 @@ class _LiveDay:
         heat_run_min: float,
         humidity: float | None = None,
         air_top: list[float] | None = None,
+        locked_out: bool = False,
     ) -> None:
         minute = (now - self.start).total_seconds() / 60.0
         h = int(minute // 60)
@@ -304,6 +306,8 @@ class _LiveDay:
             self.cool[h] += dt
         if aux_active:
             self.aux[h] += dt
+            if locked_out and heating:
+                self.alone[h] += dt
             if self.run is not None and minute - self.run[1] <= dt + 1e-6:
                 self.run[1] = minute + dt
             else:
@@ -369,6 +373,7 @@ class _LiveDay:
             heat_min=[round(v, 2) for v in self.heat[:n]],
             cool_min=[round(v, 2) for v in self.cool[:n]],
             aux_min=[round(v, 2) for v in self.aux[:n]],
+            alone_min=[round(v, 2) for v in self.alone[:n]] if any(self.alone[:n]) else [],
             aux_runs=[r for r in runs if r[0] < minutes],
             controlled=round(self.controlled / self.covered, 3) if self.covered else 0.0,
             covered_min=round(self.covered, 1),
@@ -1007,6 +1012,7 @@ class TwinLedger:
             heat_run_min=self._heat_run_min,
             humidity=outdoor_humidity,
             air_top=self.air.top(),
+            locked_out=self._locked_out(outdoor_temp, sun_elevation),
         )
         self._heat_run_min = self._heat_run_min + dt if hvac_action == "heating" else 0.0
         if finished is None:
@@ -1014,6 +1020,15 @@ class TwinLedger:
         minute = (now - self._open.start).total_seconds() / 60.0
         next_top = indoor_temp if minute < STEP_MINUTES else None
         return finished, next_top
+
+    def _locked_out(self, outdoor: float | None, sun_elevation: float | None) -> bool:
+        """Whether the thermostat's own setting keeps the compressor off in this cold."""
+        t = self.thermostat or {}
+        limit = t.get("comp_min_outdoor_f")
+        if limit is None or outdoor is None:
+            return False
+        dark = sun_elevation is not None and sun_elevation <= 0
+        return outdoor - (float(t.get("outdoor_night_offset_f") or 0.0) if dark else 0.0) < float(limit)
 
     # -- day close ---------------------------------------------------------
 

@@ -434,6 +434,9 @@ def _hour_row(day: DayInputs, h: int, sun: list[tuple], before: float, after: fl
         return None
     lit = [sum(s[j] for s in sun) / len(sun) for j in range(N_SUN)]
     fh, fc, fa = (min(ran[h], 60.0) / 60.0 for ran in (day.heat_min, day.cool_min, day.aux_min))
+    if h < len(day.alone_min):
+        # Too cold for the compressor: heating, but none of it the compressor's.
+        fh = max(fh - day.alone_min[h] / 60.0, 0.0)
     return [fh, fh * tout, fc, fc * tout, fa, tout - tin, 1.0, *lit, (before + after) / 2 - tin]
 
 

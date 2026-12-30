@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,7 @@ import pytest
 from custom_components.heatpump_optimizer.engine.data_types import ForecastPoint, ScheduleEntry
 from custom_components.heatpump_optimizer.engine.performance_model import PerformanceModel
 from custom_components.heatpump_optimizer.engine.thermal_simulator import ThermalSimulator
-from custom_components.heatpump_optimizer.engine.twin import DayInputs
+from custom_components.heatpump_optimizer.engine.twin import DayInputs, parse_beestat_csv
 from custom_components.heatpump_optimizer.engine.twin_house import (
     N_COEF,
     N_COEF_BEFORE_STORED,
@@ -244,3 +245,53 @@ class TestLedger:
         led = TwinLedger("UTC", LAT, LON)
         led.fit = fit
         assert led.live_model(PerformanceModel.from_defaults()) is None
+
+
+class TestTooColdForTheCompressor:
+    """The strips heat alone. Counted as compressor heat too, strips came out under half as strong."""
+
+    def test_none_of_those_hours_heat_is_the_compressors(self):
+        day = _blank_day("2026-01-05", [10.0] * 24)
+        day.heat_min, day.aux_min = [60.0] * 24, [60.0] * 24
+        day.indoor_top = day.indoor_top or [70.0] * 24
+        sun = sun_series(day, None, LAT, LON, 270)
+        assert {x[0] for x, _ in fit_rows(day, sun)} == {1.0}
+        day.alone_min = [60.0] * 24
+        rows = fit_rows(DayInputs.from_dict(day.to_dict()), sun)
+        assert rows and {(x[0], x[1], x[4]) for x, _ in rows} == {(0.0, 0.0, 1.0)}
+
+    def _live(self, outdoor, thermostat, sun=None):
+        led = TwinLedger("UTC", LAT, LON)
+        led.thermostat = thermostat
+        for i in range(24):
+            led.record_cycle(
+                NOW + timedelta(minutes=5 * i),
+                indoor_temp=66.0,
+                outdoor_temp=outdoor,
+                hvac_mode="heat",
+                target_temp=68.0,
+                hvac_action="heating",
+                aux_active=True,
+                sun_elevation=sun,
+            )
+        return sum(led._open.finish().alone_min)
+
+    def test_live_days_go_by_the_thermostats_own_limit(self):
+        limit = {"comp_min_outdoor_f": 15.0, "outdoor_night_offset_f": 3.0}
+        assert self._live(12.0, limit) == 120.0
+        assert self._live(16.0, limit) == 0.0
+        assert self._live(16.0, limit, sun=-10.0) == 120.0  # it reads lower after dark
+        assert self._live(12.0, {}) == 0.0
+
+    def test_an_export_says_so_itself(self):
+        head = (
+            "Timestamp,Compressor 1,Compressor 2,Compressor Mode,Auxiliary Heat 1,Auxiliary Heat 2,Fan,System Mode,"
+            "Indoor Temperature,Outdoor Temperature,Setpoint Cool,Setpoint Heat,Hall - Temperature"
+        )
+        rows = [
+            f"2026-01-15 {i // 12:02d}:{i % 12 * 5:02d}:00,{0 if i < 12 else 300},0,{'off' if i < 12 else 'heat'},"
+            f"300,0,300,heat,66,10,76,68,66"
+            for i in range(288)
+        ]
+        day = parse_beestat_csv(io.StringIO("\n".join([head, *rows])), UTC)[0]
+        assert day.heat_min[:2] == [60.0, 60.0] and day.alone_min[:2] == [60.0, 0.0]

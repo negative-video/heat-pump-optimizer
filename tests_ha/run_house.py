@@ -649,6 +649,10 @@ async def check_features(hass: Hass, report: Report) -> None:
     report.note(f"stored heat {held}, summed before it was learned: {learned.get('before_stored_heat')}")
     accuracy = entity("twin_accuracy")
     report.note(f"twin accuracy: {accuracy['state']} {str(accuracy['attributes'])[:300]}")
+    if not learned.get("before_stored_heat"):
+        # What an older version summed cannot be put right without the days themselves.
+        off = accuracy["attributes"].get("daily_error_pct")
+        report.check("the twin follows the pretend house", off is not None and off <= 15, f"{off}% off a day")
 
 
 RATE_PLAN = {
