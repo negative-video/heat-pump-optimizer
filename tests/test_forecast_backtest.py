@@ -14,6 +14,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -69,6 +70,20 @@ def history(tmp_path_factory) -> Path:
             )
     _archive(folder / "rooms.db", datetime(2026, 2, 2), ROOM_DAYS)
     return folder
+
+
+def _add_hours(path: Path, start: datetime, days: int) -> None:
+    """The hourly means from before an archive's rows."""
+    rows, made = list(_house(start, days)), []
+    for i in range(0, len(rows), 12):
+        hour = rows[i : i + 12]
+        when = (hour[0][0] + timedelta(hours=5)).replace(tzinfo=UTC).isoformat()
+        made.append((when, *(sum(r[k] for r in hour) / 12 for k in (1, 2)), None, 5.0 * sum(r[4] for r in hour), 0, 0))
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE hourly (start, indoor, outdoor, attic, heat_min, cool_min, aux_min)")
+    db.executemany("INSERT INTO hourly VALUES (?,?,?,?,?,?,?)", made)
+    db.commit()
+    db.close()
 
 
 def _archive(path: Path, start: datetime, days: int, roles: dict | None = None) -> None:
@@ -127,7 +142,18 @@ if change == "deaf":
             self._thermostat_step = lambda entry, observed, on, mode: ("off", observed, False)
             return super().simulate(*a, **k)
     kit.coordinator_twin.ThermalSimulator = Deaf
+if change == "earlier":
+    seen = []
+    usual_run = f.run
+    def run(house, rows, *a, **k):
+        fit = house.coordinator.twin_ledger.fit
+        held = sorted(d for d in house.coordinator.twin_ledger.inputs if d >= "2026-01-28")
+        seen.append([held, len(fit._recent_days), house.coordinator.profiler.total_observations])
+        return usual_run(house, rows, *a, **k)
+    f.run = run
 print(json.dumps(f.score(repo, sorted(str(p) for p in folder.glob("Beestat*.csv")), folder)))
+if change == "earlier":
+    print(json.dumps(seen[-1]))
 if change == "which model":
     print(json.dumps([type(m).__name__ for m in seen]))
 """
@@ -182,6 +208,51 @@ class TestScoring:
         done = _score(history, "deaf")
         assert done.returncode != 0
         assert "no longer runs when it is told to" in done.stderr
+
+
+class TestEarlierDays:
+    """The house had weeks with its rooms before the archive's rows. A replay
+    that starts without them judges a house nobody has: its room lean was a
+    third too high."""
+
+    def test_both_learners_have_them_before_the_rooms_begin(self, history, tmp_path):
+        for name in history.iterdir():
+            (tmp_path / name.name).write_bytes(name.read_bytes())
+        found = {}
+        for days in (0, 4):
+            if days:
+                _add_hours(tmp_path / "rooms.db", datetime(2026, 1, 29), days)
+            done = _score(tmp_path, "earlier")
+            assert done.returncode == 0, done.stderr[-2000:]
+            found[days] = json.loads(done.stdout.splitlines()[-1])
+        # The first and last day have no hour beside them on one side; they still count.
+        given = ["2026-01-29", "2026-01-30", "2026-01-31", "2026-02-01"]
+        assert found[4][0] == sorted({*found[0][0], *given})
+        assert found[4][1] == 4  # the rooms' own, and none of the export's
+        assert found[0][2] == 0 and found[4][2] > 100
+
+    def test_an_hour_the_heat_ran_for_part_of_teaches_the_profiler_nothing(self):
+        kit = SimpleNamespace(
+            elevation=lambda *_a: 0.0,
+            twin=SimpleNamespace(DayInputs=None),
+        )
+        noted = []
+        house = object.__new__(forecast_backtest.House)
+        house.kit, house.location = kit, (40.0, -83.0)
+        profiler = SimpleNamespace(record_observation=lambda **k: noted.append((k["hvac_action"], k["now"])))
+        house.coordinator = SimpleNamespace(profiler=profiler)
+        at = datetime(2026, 1, 5, 12, tzinfo=UTC)
+        ran = [0.0, 0.0, 30.0, 60.0, 60.0, 0.0]
+        hours = [
+            forecast_backtest.Hour(at + timedelta(hours=i), 65.0 + i, 30.0, None, minutes, 0.0, 0.0)
+            for i, minutes in enumerate(ran)
+        ]
+        assert house.lived(hours) == 0  # no whole day here
+        assert {(action, when.hour) for action, when in noted if when.minute} == {
+            ("idle", 13),
+            ("heating", 15),
+            ("heating", 16),
+        }
 
 
 ALIKE = dict.fromkeys(backtest.SCORES, 1.0) | dict.fromkeys(forecast_backtest.LIMITS, 0.1)

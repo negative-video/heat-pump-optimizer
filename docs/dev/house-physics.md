@@ -156,5 +156,18 @@ What building it taught:
   worse over 20 months.
 - **Compare like with like.** A rate with the house's losses in it (net) and one
   without (gross) differ by the whole heat loss.
+- **Start the replay with what the house had.** Judged on 11 days of room
+  sensors and an export read by others, the model leaned 0.37°F warm. With the
+  19 days its rooms had been read before those, 0.24, and 27 days of hourly
+  means show no lean (+0.0015°F/h, give or take 0.015). The archive's `hourly`
+  table holds such days, and both versions learn from them.
+- **A fix that moves a lean has not found it.** Trusting recent days more took
+  the rooms' lean to 0.3 and put 0.08°F on the heating days of 20 months.
+- **Watch a run stop as well as start.** While it runs, warm air and a strong
+  machine look the same. After it stops only the air is left: the rooms drop
+  0.25°F more in an hour than they go on cooling, as their own learned figure
+  says. The export's says a rise. Its lean was smaller for the wrong reason.
+- Not solved: the model runs warm from about 21:00 to 01:00 (0.2°F/h) and cool
+  from 03:00 to 05:00 and 09:00 to 10:00. Wind does not explain its misses.
 - Home Assistant forgets its history after about ten days. `replay_check.py`
   adds each pull to a private archive, so keep running it.

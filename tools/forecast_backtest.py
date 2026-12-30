@@ -174,6 +174,19 @@ def load_integration(repo: Path) -> SimpleNamespace:
 
 
 @dataclass
+class Hour:
+    """An hour of the house from before the archive's five-minute rows."""
+
+    start: datetime  # UTC
+    indoor: float | None  # means
+    outdoor: float | None
+    attic: float | None
+    heat_min: float
+    cool_min: float
+    aux_min: float
+
+
+@dataclass
 class Row:
     """Five minutes of the house."""
 
@@ -297,6 +310,25 @@ def room_rows(path: Path) -> tuple[list[Row], dict]:
     return rows, meta
 
 
+def earlier_hours(path: Path) -> list[Hour]:
+    """The hours the house had lived with these sensors when the archive's rows begin, oldest first.
+
+    Home Assistant forgets states after ten days but keeps hourly means. Table
+    ``hourly(start, indoor, outdoor, attic, heat_min, cool_min, aux_min)``,
+    optional; ``indoor`` is the mean of the room sensors.
+    """
+    db = sqlite3.connect(path)
+    try:
+        if not db.execute("select 1 from sqlite_master where type = 'table' and name = 'hourly'").fetchone():
+            return []
+        found = db.execute(
+            "select start, indoor, outdoor, attic, heat_min, cool_min, aux_min from hourly order by start"
+        ).fetchall()
+    finally:
+        db.close()
+    return [Hour(datetime.fromisoformat(s).astimezone(UTC), *rest) for s, *rest in found]
+
+
 def keep(archive: Path, pulled: Path) -> int:
     """Add a fresh pull to the archive, and say how many rows were new.
 
@@ -383,6 +415,73 @@ class House:
             c.twin_ledger.close_day(day, base_model=c._get_active_model(), next_top=next_top)
         return c.indoor_signal.model_temperature(step, row.when)
 
+    def lived(self, hours: list[Hour]) -> int:
+        """Learn from ``hours``, as the house had before its rows begin. Returns the days taken in.
+
+        Both things a version can forecast from get them: the twin ledger, as
+        finished days, and the profiler. An hour cannot say how fast the house
+        warmed while the heat was on for part of it, so the profiler gets only
+        the hours the equipment ran all through or not at all.
+        """
+        c, zone = self.coordinator, ZoneInfo(TZ)
+        by_start = {h.start: h for h in hours}
+
+        def top(when: datetime) -> float | None:
+            pair = [by_start.get(when - timedelta(hours=1)), by_start.get(when)]
+            values = [h.indoor for h in pair if h is not None and h.indoor is not None]
+            return sum(values) / 2 if len(values) == 2 else None
+
+        for h in hours:
+            a, b = top(h.start), top(h.start + timedelta(hours=1))
+            ran = {"heating": h.heat_min, "cooling": h.cool_min, "idle": 60.0 - h.heat_min - h.cool_min}
+            action = max(ran, key=ran.get)
+            if a is None or b is None or h.outdoor is None or ran[action] < 59.0 or 1.0 < h.aux_min < 59.0:
+                continue
+            c.profiler._previous_indoor_temp = c.profiler._previous_timestamp = None
+            for k in range(13):
+                when = h.start + STEP * k
+                c.profiler.record_observation(
+                    indoor_temp=a + (b - a) * k / 12,
+                    outdoor_temp=h.outdoor,
+                    hvac_action=action,
+                    hvac_mode="heat_cool",
+                    aux_heat_active=h.aux_min >= 59.0,
+                    now=when,
+                    attic_temp=h.attic,
+                    sun_elevation=self.kit.elevation(*self.location, when),
+                )
+        c.profiler._previous_indoor_temp = c.profiler._previous_timestamp = None
+
+        taken = 0
+        for day in sorted({h.start.astimezone(zone).date() for h in hours}):
+            midnight, after = (
+                datetime(d.year, d.month, d.day, tzinfo=zone).astimezone(UTC) for d in (day, day + timedelta(days=1))
+            )
+            starts = [midnight + timedelta(hours=i) for i in range(round((after - midnight) / timedelta(hours=1)))]
+            found = [by_start.get(s) for s in starts]
+            if any(h is None or h.indoor is None or h.outdoor is None for h in found):
+                continue
+            inputs = self.kit.twin.DayInputs.from_dict(
+                {
+                    "date": day.isoformat(),
+                    "start_utc": midnight.isoformat(),
+                    "hours": len(found),
+                    "outdoor": [h.outdoor for h in found],
+                    "cloud": [_cloud(h) for h in found],
+                    "indoor_start": top(midnight),
+                    "indoor": [h.indoor for h in found],
+                    "indoor_top": [top(s) for s in starts],
+                    "heat_min": [h.heat_min for h in found],
+                    "cool_min": [h.cool_min for h in found],
+                    "aux_min": [h.aux_min for h in found],
+                    "covered_min": 60.0 * len(found),
+                    "source": "recorder",
+                }
+            )
+            c.twin_ledger.close_day(inputs, base_model=c._get_active_model(), next_top=top(after))
+            taken += 1
+        return taken
+
     def weather(self, rows: list[Row]) -> list:
         """The hours ahead as a forecast would give them, had it been right."""
         out = []
@@ -440,7 +539,7 @@ class House:
         return twin.schedule_entries(rows, ahead[0].when, 5 * (len(ahead) - 1))
 
 
-def _cloud(row: Row) -> float | None:
+def _cloud(row: Row | Hour) -> float | None:
     """Cloud cover as the attic tells it: well above the outdoors, it has the sun on it."""
     if row.attic is None or row.outdoor is None:
         return None
@@ -621,7 +720,7 @@ def score(repo: Path, exports: list[str], folder: Path) -> dict[str, float]:
     out["unphysical"] = len(scenario_failures(house.coordinator._get_active_model()))
     out.update({f"still_{h}h": whole.mean(f"still_{h}h") for h in LEADS})
     if rooms:
-        # What the house had when these began: the exports imported, and nothing learned from the rooms yet.
+        # What the house had when these began: the exports imported, then the days its rooms were read before them.
         own = meta["roles"].get("thermostat_own") or ()
         ledger = house.coordinator.twin_ledger
         ledger._open = None  # its last day would end among the rooms' own
@@ -633,6 +732,7 @@ def score(repo: Path, exports: list[str], folder: Path) -> dict[str, float]:
         if hasattr(ledger, "starts"):
             ledger.starts = type(ledger.starts)()  # the live house has settled none yet
         lived = House(kit, about.get("options"), location, ledger=ledger, own=own)
+        lived.lived(earlier_hours(archives[-1]))
         # Hourly while there is little, thinner as the archive grows; odd, to reach every time of day.
         found = run(lived, rooms, every=max(13, len(rooms) // 300 | 1), warm_up=3 * DAY)
         out["rooms_forecast"] = found.mean("published")
