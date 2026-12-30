@@ -1838,7 +1838,7 @@ function renderHouse(d, L) {
     : "No forecast scores yet.";
   // Days an earlier version summed do not say how much heat the house holds.
   const again = ((d.twin || {}).model || {}).before_stored_heat
-    ? " The model was learned before it could tell how much heat your house holds. Import your thermostat history again to add that."
+    ? " The model was learned before it could tell how much heat your house holds. Import your thermostat history again to add that, every file you used before."
     : "";
   return `${tiles([
     tile("Time constant", fmt(M.time_constant_h, 0), { unit: "h", sub: "drift toward outdoors" }),

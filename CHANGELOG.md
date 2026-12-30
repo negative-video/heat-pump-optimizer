@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.1
+
+### Fixed
+
+- **Importing your history again when it came in more than one file.** In 0.16.0 the first file replaced everything learned from earlier imports, and days in the other files were skipped. On the development house that would have dropped half the history and nearly all of the cooling. Import every file you used before, in any order: nothing is replaced until they cover at least half of what was learned, in heating, cooling and backup heat alike, and days in later files are added. If you already imported several files on 0.16.0, restore a backup from before that import, then update and import them all.
+
 ## 0.16.0
 
 **After updating, import your thermostat history again** (the same Beestat file). What earlier versions learned does not say how much heat your house holds, or where your thermostat starts cooling. The forecast improves without it, and more with it. The House tab says so until it is done.

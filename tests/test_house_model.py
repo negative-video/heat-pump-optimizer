@@ -211,6 +211,37 @@ class TestFromAnOlderVersion:
         assert not back.fit.before_stored_heat
         assert back.fit.coefficients(None, recent=False)[STORED] == pytest.approx(TRUE_BETA[STORED], abs=0.02)
 
+    @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+    def test_a_history_in_two_files_is_kept_whole(self, fit, days, order):
+        """0.16.0 let the first file replace everything and skipped the second:
+        its days were on record already. A real house lost half its history."""
+        again = [DayInputs.from_dict({**d.to_dict(), "source": "import"}) for d in days]
+        files = [again[:24], again[24:]]
+        data = self._ledger(fit, [])
+        data["records"] = {d.date: {"date": d.date, "source": "import", "arms": {}} for d in days}
+        led = TwinLedger.from_dict(data, "UTC")
+        for i in order:
+            led.add_imported(files[i])
+            led = TwinLedger.from_dict(json.loads(json.dumps(led.to_dict())), "UTC")
+        assert not led.fit.before_stored_heat and not led.fit.owed
+        assert led.fit.days == pytest.approx(fit.days)
+        for mode in ("heat", "cool"):
+            for fold in (0, 1):
+                assert led.fit.mode_hours(fold, mode) == pytest.approx(fit.mode_hours(fold, mode), rel=0.02)
+        assert led.fit.coefficients(None, recent=False)[STORED] == pytest.approx(TRUE_BETA[STORED], abs=0.02)
+
+    def test_a_winter_alone_does_not_cost_the_cooling(self, fit, days):
+        """More than half the days, none of the summer."""
+        winter = []
+        for d in days[:30]:
+            day = {**d.to_dict(), "source": "import", "cool_min": [0.0] * d.hours}
+            winter.append(DayInputs.from_dict(day))
+        led = TwinLedger.from_dict(self._ledger(fit, []), "UTC")
+        led.add_imported(winter)
+        assert led.fit.before_stored_heat
+        assert led.fit.days == pytest.approx(fit.days)
+        assert led.fit.mode_hours(0, "cool") == pytest.approx(fit.mode_hours(0, "cool"))
+
 
 class TestLedger:
     def _ledger(self, fit, minutes=95):

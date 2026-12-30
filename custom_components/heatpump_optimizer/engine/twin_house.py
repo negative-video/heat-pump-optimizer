@@ -1067,6 +1067,10 @@ class TwinFit:
         # Set when the sums were kept by a version without stored heat. Days
         # added since know it, and an export imported again replaces them (``relearn``).
         self.before_stored_heat = False
+        # Their replacement while it holds too little to take over, and the
+        # days it still lacked when it did (``relearn``).
+        self._renewing: TwinFit | None = None
+        self.owed: set[str] = set()
 
     # -- accumulation ------------------------------------------------------
 
@@ -1090,6 +1094,7 @@ class TwinFit:
         if inputs.date in self.dates:
             return False
         self._note_date(inputs.date)
+        self.owed.discard(inputs.date)
         for run in inputs.aux_runs:
             if len(run) >= 4 and run[3] is not None:
                 self.aux_starts.append([float(run[3]), run[2], run[4] if len(run) >= 5 else None])
@@ -1240,17 +1245,38 @@ class TwinFit:
         return n
 
     def relearn(self, days: Iterable[DayInputs]) -> int:
-        """Replace sums kept without stored heat with ones made from ``days``. Returns how many it took."""
-        fresh = TwinFit(self.lat, self.lon)
+        """Replace sums kept without stored heat with ones made from ``days``. Returns how many it took.
+
+        A history can come in several files. Each adds to the replacement,
+        which takes over once it holds enough (``_covers``). One winter's file
+        that took over on its own cost a house its other year and all its cooling.
+        """
+        fresh = self._renewing or TwinFit(self.lat, self.lon)
         n = fresh.add_days(days)
-        if n < sum(self.days) / 2:
-            return 0  # less history than the old sums hold: no trade
+        if not fresh._covers(self):
+            self._renewing = fresh
+            return 0
         self.sums, self.days, self.last_date = fresh.sums, fresh.days, fresh.last_date
-        self.dates = sorted({*self.dates, *fresh.dates})[-TWIN_FIT_MAX_DATES:]
-        self._wall_az = self._recent = None
+        self.owed = {*self.dates} - {*fresh.dates}
+        self.dates = fresh.dates
+        self._wall_az = self._recent = self._renewing = None
         self._air = {}
         self.before_stored_heat = False
         return n
+
+    def _covers(self, old: TwinFit) -> bool:
+        """Half the days ``old`` holds, and half its hours of each mode it knows."""
+        gap = 0
+        if old.last_date and self.last_date:
+            gap = max((date.fromisoformat(old.last_date) - date.fromisoformat(self.last_date)).days, 0)
+        aged = self._decay() ** gap
+        if sum(self.days) * aged < sum(old.days) / 2:
+            return False
+        for i, enough in ((_I_HEAT, TWIN_FIT_MIN_MODE_H), (_I_COOL, TWIN_FIT_MIN_MODE_H), (_I_AUX, LIVE_MIN_AUX_H)):
+            had, has = (sum(fold[WALL_AZIMUTHS[0]].mode_hours(i) for fold in f.sums) for f in (old, self))
+            if had >= enough and has * aged < had / 2:
+                return False
+        return True
 
     # -- reading -----------------------------------------------------------
 
@@ -1468,6 +1494,14 @@ class TwinFit:
 
     # -- persistence -------------------------------------------------------
 
+    def _totals(self) -> dict:
+        return {
+            "sums": [{str(az): s.to_dict() for az, s in fold.items()} for fold in self.sums],
+            "days": list(self.days),
+            "dates": list(self.dates),
+            "last_date": self.last_date,
+        }
+
     def to_dict(self) -> dict:
         # The ledger keeps the recent days themselves and hands them over again.
         # Their sums are stored for a fit frozen at a checkpoint, whose days go.
@@ -1477,12 +1511,11 @@ class TwinFit:
             if weight < 1.0
             else None,
             "before_stored_heat": self.before_stored_heat,
+            "renewing": self._renewing._totals() if self._renewing is not None else None,
+            "owed": sorted(self.owed),
             "lat": self.lat,
             "lon": self.lon,
-            "sums": [{str(az): s.to_dict() for az, s in fold.items()} for fold in self.sums],
-            "days": list(self.days),
-            "dates": list(self.dates),
-            "last_date": self.last_date,
+            **self._totals(),
             "aux_starts": [list(s) for s in self.aux_starts],
             "frost_hours": [list(r) for r in self.frost_hours],
             "frost_dates": list(self.frost_dates),
@@ -1509,6 +1542,9 @@ class TwinFit:
         out.days = [float(v) for v in (days + [0.0, 0.0])[:2]]
         out.dates = [str(d) for d in data.get("dates", [])]
         out.last_date = data.get("last_date")
+        out.owed = {str(d) for d in data.get("owed") or []}
+        if data.get("renewing"):
+            out._renewing = cls.from_dict(data["renewing"], lat=out.lat, lon=out.lon)
         out.aux_starts = [list(s) for s in data.get("aux_starts", [])][-TWIN_AUX_MAX_STARTS:]
         out.frost_hours = [list(r) for r in data.get("frost_hours", [])][-FROST_MAX_ROWS:]
         out.frost_dates = [str(d) for d in data.get("frost_dates", [])]

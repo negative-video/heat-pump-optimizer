@@ -133,6 +133,7 @@ How the export is read:
 - With a whole-home energy statistic set, every day's runtime and strip minutes also go to the power draw fit, and the meter is read back to the first imported day. The response counts the hours added as `power_hours`. The thermostat's strip minutes are trusted as they are. Importing two overlapping exports, one after the other, covers more than a year.
 - Only days with at least 20 hours of rows are kept.
 - The thermostat's own heating runs and the outdoor humidity are read from every day in the file, including days the twin already has. They teach the twin [how your thermostat behaves](configuration.md#what-is-learned-about-your-thermostat). Exports imported before 0.13.0 kept neither, so import them once more.
+- After an update that has you import again, import every file you used before, in any order. What was learned stays in use until the files cover at least half of it in heating, cooling and backup heat. Days in a later file are added then.
 
 The response has these keys:
 

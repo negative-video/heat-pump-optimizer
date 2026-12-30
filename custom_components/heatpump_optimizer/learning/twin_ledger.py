@@ -1347,7 +1347,10 @@ class TwinLedger:
                 [d for d in house_days if self.in_era(d.date) and d.date not in self.inputs]
                 + [i for d, i in self.inputs.items() if self.in_era(d)]
             )
-        self.fit.add_days([d for d in new if self.in_era(d.date)])
+        # Days on record from before that were not in the file that replaced
+        # them are taken from the file they are in.
+        lacking = {d.date for d in new} | self.fit.owed
+        self.fit.add_days([d for d in house_days if d.date in lacking and self.in_era(d.date)])
         # Frost hours come from every day of the export, the ones merged
         # before included: an older import kept no humidity.
         self.fit.note_frost_days([d for d in house_days if self.in_era(d.date)])
