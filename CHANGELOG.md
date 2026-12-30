@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.16.0
+
+**After updating, import your thermostat history again** (the same Beestat file). What earlier versions learned does not say how much heat your house holds, or where your thermostat starts cooling. The forecast improves without it, and more with it. The House tab says so until it is done.
+
+### Added
+
+- **When heating or cooling starts next.** A tile on the Today tab, and attributes on **Next change**, give the likely time and a range meant to be right 8 times in 10. The range is checked against each real start and adjusts to your home. How past ones did is under Details.
+- **Heat stored in the house.** Walls, floors and furniture take up heat and give it back hours later. The forecast, the plan and the savings all know this now.
+- **Moving air at the start of a run.** When heat, cooling or the fan comes on, the air around the sensors can move the reading the wrong way first. This is learned from your own starts and no longer mistaken for the house changing.
+
+### Changed
+
+- **One model of the house.** The forecast and the plan ran on lookup tables while the savings used the twin's own model. All of them use the twin's now. The tables carry a new home's first two weeks.
+- On 20 months of the development house's history the forecast missed by 0.62°F an hour ahead (0.68 in 0.15.4), 1.24°F at 6 hours (1.38) and 1.53°F at 24 hours (1.81). The next start was 45 minutes off instead of 55.
+- **The simulated thermostat** starts and stops cooling where yours does, and goes by the thermostat's own reading where that differs from the rooms.
+
+### Fixed
+
+- **Backup heat on very cold days.** Hours too cold for the compressor counted as compressor heat, so backup heat was learned at under half its strength and expected to run too long.
+
 ## 0.15.4
 
 ### Fixed
