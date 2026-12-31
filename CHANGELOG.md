@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.0
 
 The setup, the options, the entities and the panel were gone through with one rule: the first view answers a question about the house, and how the software knows is one click down. No option changed its key, so nothing needs entering again.
 
