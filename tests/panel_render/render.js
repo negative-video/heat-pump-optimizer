@@ -2,9 +2,9 @@
 //
 //   node render.js <panel.js> [screenshot dir]
 //
-// Each run renders every tab and records page errors, console errors, the
+// Each run renders every view of the page and records page errors, console errors, the
 // visible text and whether the page scrolls sideways. With a directory, a
-// full-page screenshot of every tab is saved there. When Playwright cannot
+// full-page screenshot of every view is saved there. When Playwright cannot
 // start a browser the report is {"skip": reason}.
 const fs = require("fs");
 const path = require("path");
@@ -12,7 +12,17 @@ const { build, hass, NOW, TZ } = require("./fake.js");
 
 const PANEL = process.argv[2];
 const OUT = process.argv[3] || null;
-const TABS = ["home", "today", "house", "energy", "savings"];
+// Every state of the one page: the default, each range and view, and every drawer open.
+const VIEWS = [
+  ["page", {}],
+  ["weeks", { state: { _range: "weeks" } }],
+  ["months", { state: { _range: "months" } }],
+  ["plan", { state: { _view: "plan" } }],
+  ["hours", { state: { _lens: "hours", _recent: true } }],
+  ["rates", { state: { _lens: "rates" } }],
+  ["power", { state: { _lens: "power" } }],
+  ["open", { open: true }],
+];
 
 const THEMES = {
   light: `--primary-color:#03a9f4; --primary-background-color:#fafafa; --secondary-background-color:#e5e5e5; --card-background-color:#ffffff;
@@ -94,34 +104,65 @@ async function run(browser, src, r) {
     const m = window.__el.shadowRoot.querySelector("main");
     return m && m.querySelector(".card") && !m.textContent.includes("Loading");
   });
-  const report = { name: r.name, tabs: {}, errors };
-  report.defaultTab = await root.locator('button.tab[aria-selected="true"]').getAttribute("data-tab");
+  const report = { name: r.name, views: {}, errors };
   report.title = await root.locator(".toolbar h1").textContent();
   report.menu = await root.locator("ha-menu-button").getAttribute("data-got");
   report.ws = await pg.evaluate(() => window.__ws);
-  for (const tab of TABS) {
-    await root.locator(`button.tab[data-tab="${tab}"]`).click();
-    await pg.waitForTimeout(120);
+  report.sections = await pg.evaluate(() => [...window.__el.shadowRoot.querySelectorAll("main section[id]")].map((e) => e.id));
+  for (const [view, set] of VIEWS) {
+    await pg.evaluate((set) => {
+      const el = window.__el;
+      Object.assign(el, { _range: "days", _lens: "cost", _recent: false, _view: "own" }, set.state || {});
+      el._open.clear();
+      el._render();
+      if (set.open) {
+        // Drawers are drawn when opened: open every one, then draw them.
+        for (const dt of el.shadowRoot.querySelectorAll("main details[data-key]")) el._open.add(dt.dataset.key);
+        el._render();
+      }
+    }, set);
+    await pg.waitForTimeout(60);
     const info = await pg.evaluate(() => {
       const main = window.__el.shadowRoot.querySelector("main");
+      const sec = (id) => (main.querySelector("#sec-" + id) || { innerText: "" }).innerText;
       return {
         text: main.innerText,
+        now: (main.querySelector(".now") || { innerText: "" }).innerText,
+        time: sec("time"),
+        house: sec("house"),
+        bill: sec("bill"),
+        proof: sec("proof"),
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         charts: main.querySelectorAll("svg.chart").length,
-        crosshairs: main.querySelectorAll("svg[data-chart]").length,
+        crosshairs: [...main.querySelectorAll("svg[data-chart]")].map((e) => e.dataset.chart),
         smallest: Math.min(...[...window.__el.shadowRoot.querySelectorAll("main *")].filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())).map((e) => parseFloat(getComputedStyle(e).fontSize))),
       };
     });
-    if (OUT) await pg.screenshot({ path: path.join(OUT, `${r.name}-${tab}.png`), fullPage: true });
-    report.tabs[tab] = info;
+    if (OUT) await pg.screenshot({ path: path.join(OUT, `${r.name}-${view}.png`), fullPage: true });
+    report.views[view] = info;
   }
   if (r.name === "light-1280") {
-    // Keyboard: arrows move between tabs and along a chart.
-    await root.locator('button.tab[data-tab="today"]').click();
-    await root.locator('button.tab[data-tab="today"]').press("ArrowRight");
-    report.arrowTab = await root.locator('button.tab[aria-selected="true"]').getAttribute("data-tab");
-    report.arrowFocus = await pg.evaluate(() => window.__el.shadowRoot.activeElement && window.__el.shadowRoot.activeElement.dataset.tab);
-    await root.locator('button.tab[data-tab="today"]').click();
+    await pg.evaluate(() => {
+      const el = window.__el;
+      Object.assign(el, { _range: "days", _lens: "cost" });
+      el._open.clear();
+      el._render();
+    });
+    // The range and the view are buttons that say which is pressed, and the choice is remembered.
+    await root.locator('button[data-range="weeks"]').click();
+    report.rangePressed = await root.locator('button[data-range="weeks"]').getAttribute("aria-pressed");
+    report.storedRange = await pg.evaluate(() => localStorage.getItem("hpo.range"));
+    await root.locator('button[data-lens="rates"]').click();
+    report.lensPressed = await root.locator('button[data-lens="rates"]').getAttribute("aria-pressed");
+    report.storedLens = await pg.evaluate(() => localStorage.getItem("hpo.lens"));
+    await root.locator('button[data-range="days"]').click();
+    // A drawer is empty until it is opened.
+    const drawer = root.locator('details[data-key="today-plan"]');
+    report.drawerBefore = await drawer.locator(".details-body").count();
+    await drawer.locator("summary").click();
+    await pg.waitForTimeout(120);
+    report.drawerAfter = await root.locator('details[data-key="today-plan"] .details-body').count();
+    // Keyboard: arrows move along a chart.
     const chart = root.locator('svg[data-chart="today"]');
     const before = await root.locator("#ro-today").textContent();
     await chart.focus();
@@ -132,12 +173,12 @@ async function run(browser, src, r) {
     // A re-render keeps the chart focused.
     await pg.evaluate(() => window.__el._render());
     report.focusKept = await pg.evaluate(() => (window.__el.shadowRoot.activeElement || {}).dataset?.chart || null);
+    // A section link scrolls to its section.
+    await root.locator('button[data-jump="bill"]').click();
+    report.jumped = await pg.evaluate(() => Math.round(window.__el.shadowRoot.getElementById("sec-bill").getBoundingClientRect().top));
     // The control toggle calls the switch service.
-    await root.locator('button.tab[data-tab="home"]').click();
     await root.locator("button[data-control]").click();
     report.service = await pg.evaluate(() => window.__service);
-    // The tab is remembered.
-    report.stored = await pg.evaluate(() => localStorage.getItem("hpo.tab"));
   }
   await ctx.close();
   return report;

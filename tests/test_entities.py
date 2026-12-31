@@ -17,6 +17,7 @@ from custom_components.heatpump_optimizer.coordinator_dashboard import Dashboard
 
 sys.modules.setdefault("custom_components.heatpump_optimizer.coordinator", MagicMock())
 sensor_mod = load_module("custom_components.heatpump_optimizer.sensor", os.path.join(CC, "sensor.py"))
+binary_mod = load_module("custom_components.heatpump_optimizer.binary_sensor", os.path.join(CC, "binary_sensor.py"))
 _loop = asyncio.new_event_loop()
 
 
@@ -75,7 +76,7 @@ class TestWhatIsCreated:
             "OccupancyForecastSensor",
             "OccupiedRoomsSensor",
             "ApplianceThermalLoadSensor",
-            "AuxHeatThresholdSensor",
+            "StripEnergySensor",
         ):
             assert unconfigured not in names
 
@@ -101,8 +102,7 @@ class TestWhatIsCreated:
             "PreconditioningStatusSensor",
             "OccupiedRoomsSensor",
             "ApplianceThermalLoadSensor",
-            "AuxHeatThresholdSensor",
-            "AuxHeatKwhTodaySensor",
+            "StripEnergySensor",
         ):
             assert name in names
 
@@ -116,17 +116,50 @@ class TestWhatIsCreated:
     def test_strings_and_translations_match(self):
         assert open(os.path.join(CC, "strings.json")).read() == open(os.path.join(CC, "translations", "en.json")).read()
 
-    def test_noisy_entities_are_off_by_default(self):
-        for cls in (sensor_mod.PredictionErrorSensor, sensor_mod.ScheduleSensor, sensor_mod.ProfilerStatusSensor):
+    def test_model_facts_are_off_by_default(self):
+        """What a new install sees is about the house. The model's own figures are there to turn on."""
+        for cls in (
+            sensor_mod.ScheduleSensor,
+            sensor_mod.PredictedTempSensor,
+            sensor_mod.EffectiveCoolingCapacitySensor,
+            sensor_mod.EffectiveHeatingCapacitySensor,
+            sensor_mod.ABTrialSensor,
+            sensor_mod.TwinAccuracySensor,
+        ):
             assert cls._attr_entity_registry_enabled_default is False
+
+    def test_a_bare_install_stays_small(self):
+        """A thermostat and a weather source: this many sensors, and fewer of them switched on.
+
+        Raise a number only with a reason. A new figure usually belongs on an
+        entity that is already there, as an attribute.
+        """
+        _, added = _setup(_coordinator())
+        on = [e for e in added if getattr(e, "_attr_entity_registry_enabled_default", True)]
+        assert len(added) <= 20
+        assert len(on) <= 14
+
+    def test_one_figure_one_entity(self):
+        """Nothing is published twice: no entity for today beside the total, one degree figure, one unit."""
+        everything = _coordinator(rooms=["a"], rate_entity="r", power="p", aux="unknown", calendar=1, area=1, appliances=[1])
+        for coordinator, degree in ((everything, "degree_cost"), (_coordinator(), "cost_of_a_degree")):
+            keys = [e._attr_translation_key for e in _setup(coordinator)[1]]
+            assert len(keys) == len(set(keys))
+            assert not [k for k in keys if k.endswith("_today")]
+            assert [k for k in keys if k in ("degree_cost", "cost_of_a_degree")] == [degree]
+
+    def test_backup_heat_has_one_name(self):
+        """Entity names say backup heat, never aux or strip heat, which are the same thing."""
+        strings = json.load(open(os.path.join(CC, "strings.json")))["entity"]
+        names = [v["name"] for platform in strings.values() for v in platform.values()]
+        assert not [n for n in names if re.search(r"\b(aux|auxiliary|strip)\b", n, re.I)]
+        assert [n for n in names if n.startswith("Backup heat")]
 
     def test_energy_class_only_for_consumption(self):
         _, added = _setup(_coordinator(aux="electric_strip"))
         energy = {e._attr_translation_key for e in added if getattr(e, "_attr_device_class", None) == "energy"}
         assert energy == {
             "hvac_energy_cumulative",
-            "hvac_energy_today",
-            "aux_heat_kwh_today",
             # The lifetime meter split in two, for the Energy dashboard.
             "compressor_energy_cumulative",
             "strip_energy_cumulative",
@@ -134,6 +167,9 @@ class TestWhatIsCreated:
 
     def test_obsolete_keys_cover_what_was_removed(self):
         for key in ("current_phase", "model_confidence", "weighted_indoor_temp", "measured_savings_30d", "savings_kwh_today"):
+            assert key in sensor_mod.OBSOLETE_SENSOR_KEYS
+        # Merged into another entity as attributes.
+        for key in ("hvac_energy_today", "optimizer_savings_total", "aux_heat_threshold", "active_appliances"):
             assert key in sensor_mod.OBSOLETE_SENSOR_KEYS
 
 
@@ -163,7 +199,9 @@ class TestWhatIsCreated:
 
 
 class TestBackupHeatThreshold:
-    def _sensor(self, options, learned=30.6):
+    """The temperature backup heat is expected below rides on Backup heat expected."""
+
+    def _attrs(self, options, learned=30.6):
         class House(DashboardMixin):
             def _twin_thermostat(self):
                 return options
@@ -171,18 +209,50 @@ class TestBackupHeatThreshold:
         c = _coordinator()
         shown = House()._aux_threshold_shown({"aux_heat_threshold_f": learned, "aux_heat_threshold_learned": True})
         c.data = {"aux_heat_threshold_f": learned, "aux_heat_threshold_learned": True, "aux_threshold_shown": shown}
-        return sensor_mod.AuxHeatThresholdSensor(c, _entry())
+        return binary_mod.StripHeatExpectedSensor(c, _entry()).extra_state_attributes
 
     def test_the_entered_setting_comes_first(self):
-        sensor = self._sensor({"aux_max_outdoor_f": 28.0})
-        assert sensor.native_value == 28.0
-        assert sensor.extra_state_attributes["source"] == "thermostat"
-        assert sensor.extra_state_attributes["learned_f"] == 30.6
+        attrs = self._attrs({"aux_max_outdoor_f": 28.0})
+        assert attrs["below_f"] == 28.0
+        assert attrs["below_source"] == "thermostat"
+        assert attrs["below_learned_f"] == 30.6
 
     def test_learned_when_none_is_entered(self):
-        sensor = self._sensor({})
-        assert sensor.native_value == 30.6
-        assert sensor.extra_state_attributes["source"] == "learned"
+        attrs = self._attrs({})
+        assert attrs["below_f"] == 30.6
+        assert attrs["below_source"] == "learned"
+
+
+class TestMergedFigures:
+    """What used to be an entity of its own is still published, on the entity it belongs to."""
+
+    def test_today_rides_on_the_total(self):
+        c = _coordinator()
+        c.data = {"actual_kwh_cumulative": 500.0, "actual_kwh_today": 12.5, "strip_kwh_cumulative": 17.0, "aux_heat_kwh_today": 1.5}
+        assert sensor_mod.HvacEnergyCumulativeSensor(c, _entry()).extra_state_attributes["today_kwh"] == 12.5
+        assert sensor_mod.StripEnergySensor(c, _entry()).extra_state_attributes["today_kwh"] == 1.5
+
+    def test_savings_carry_the_total_and_the_reference(self):
+        c = _coordinator()
+        c.data = {"twin_effect_kwh": 4.3, "twin_lifetime": {"kwh": 30.0, "cost": 5.1, "days": 28}, "twin_reference_kwh": 104.7, "twin_reference_pct": 17}
+        attrs = sensor_mod.TwinPlanEffect30dSensor(c, _entry()).extra_state_attributes
+        assert (attrs["total_kwh"], attrs["total_days"], attrs["reference_kwh"], attrs["reference_pct"]) == (30.0, 28, 104.7, 17)
+
+    def test_forecast_error_carries_the_error_now(self):
+        c = _coordinator()
+        c.data = {"model_accuracy_mae": 0.34, "prediction_error": -0.5}
+        assert sensor_mod.ModelAccuracySensor(c, _entry()).extra_state_attributes["error_now"] == -0.5
+
+    def test_appliance_heat_names_what_is_on(self):
+        c = _coordinator()
+        c.data = {"appliance_thermal_load_btu": 830.0, "appliance_diagnostics": {"configured_count": 2, "appliances": [{"name": "Fish Tank", "active": True}, {"name": "Oven", "active": False}]}}
+        assert sensor_mod.ApplianceThermalLoadSensor(c, _entry()).extra_state_attributes["active"] == ["Fish Tank"]
+
+    def test_meter_check_carries_its_baseline(self):
+        c = _coordinator()
+        c.data = {"energy_baseline_source": "measured", "energy_baseline_days": 40, "energy_baseline_kwh_per_hdd": 1.38}
+        attrs = sensor_mod.MeterCheck30dSensor(c, _entry()).extra_state_attributes
+        assert (attrs["baseline_source"], attrs["baseline_days"], attrs["kwh_per_heating_degree_day"]) == ("measured", 40, 1.38)
 
 
 class TestStatusAndProgress:

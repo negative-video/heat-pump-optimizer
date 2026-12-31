@@ -90,7 +90,7 @@ def test_too_few_days_says_how_many_more():
 
 def test_weather_the_old_house_never_saw_gives_no_figure():
     name, value, sub = _run(_payload(_era(settled=False, days=0, outside_range=9, pct=None)), "eraFigure(d, 'heat')")
-    assert value == "–" and "never seen in" in sub
+    assert value == "–" and "never saw" in sub
 
 
 def test_an_unchecked_old_model_gives_no_figure():
@@ -150,11 +150,11 @@ def test_house_card_says_what_is_still_being_learned():
 
 def test_the_drawer_carries_every_unit_and_the_meter_cross_check():
     key, title, body = _run(_payload(), "checkpointProof(d)")
-    assert key == "house-checkpoint" and title == "Since new windows: how it is measured"
+    assert key == "house-checkpoint" and title == "Since new windows: method"
     assert "820 kWh" in body and "592 kWh" in body and "kg CO₂" not in body  # no carbon figure configured
     assert "±6%" in body
-    assert "That model was within 8% of your meter." in body
-    assert "The meter alone reads 28% less per degree-day." in body
+    assert "Earlier model: within 8% of your meter." in body
+    assert "Meter alone: 28% less per degree-day." in body
     assert "35 / 23" in body
     assert "remove_checkpoint" in body
 
@@ -163,7 +163,7 @@ def test_the_drawer_is_plain_about_a_meter_that_cannot_say():
     meter = {"heat": {"days_before": 2, "days_after": 23}}
     _, _, body = _run(_payload(meter=meter), "checkpointProof(d)")
     assert "not enough days in the same weather" in body
-    assert "The meter alone reads" not in body
+    assert "Meter alone: " not in body
     meter = {"heat": {"days_before": 30, "days_after": 23, "before": 1.4, "after": 1.37, "pct": 0.02, "settled": False}}
     _, _, body = _run(_payload(meter=meter), "checkpointProof(d)")
     assert "within day-to-day scatter" in body

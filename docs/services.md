@@ -116,7 +116,7 @@ data:
 
 ### `heatpump_optimizer.import_thermostat_history`
 
-Imports a [Beestat](https://beestat.io/) 5-minute CSV export, which gives the twin, the Energy tab and the [power draw fit](configuration.md#learning-the-power-draw-from-a-whole-home-meter) earlier seasons. An import does not replace a day that is already recorded. The file's folder must be listed under `allowlist_external_dirs` in `configuration.yaml`.
+Imports a [Beestat](https://beestat.io/) 5-minute CSV export, which gives the twin, the panel's house chart and the [power draw fit](configuration.md#learning-the-power-draw-from-a-whole-home-meter) earlier seasons. An import does not replace a day that is already recorded. The file's folder must be listed under `allowlist_external_dirs` in `configuration.yaml`.
 
 ```yaml
 service: heatpump_optimizer.import_thermostat_history
@@ -127,7 +127,7 @@ data:
 How the export is read:
 
 - Each `<name> - Temperature` column is a room. The house temperature (H) is built from the room columns with the same code the live cycle uses. Ecobee's own `Indoor Temperature` column, which it compared with its setpoints, becomes the thermostat offset (b).
-- Beestat keeps about three months of sensor data and about a year of thermostat data. A day counts as a house day when at least 80% of its rows carry room readings. The other days go to the Energy tab's runtime views and stay out of the twin. The response counts them as `runtime_only`.
+- Beestat keeps about three months of sensor data and about a year of thermostat data. A day counts as a house day when at least 80% of its rows carry room readings. The other days go to the panel's history and house chart and stay out of the twin. The response counts them as `runtime_only`.
 - Stage 1 and stage 2 runtime are added together, for the compressor and for the strips (Beestat stores stage 1 as the time only stage 1 ran). Emergency heat (`auxiliary_heat`) counts as heating on strips.
 - Celsius exports are converted.
 - With a whole-home energy statistic set, every day's runtime and strip minutes also go to the power draw fit, and the meter is read back to the first imported day. The response counts the hours added as `power_hours`. The thermostat's strip minutes are trusted as they are. Importing two overlapping exports, one after the other, covers more than a year.
@@ -144,13 +144,13 @@ The response has these keys:
 | `skipped` | House days the twin already had |
 | `simulated` | Merged days the twin could simulate |
 | `runtime_only` | Days without room sensor data: runtime views only |
-| `archive_days` | Days merged into the Energy tab's history |
+| `archive_days` | Days merged into the panel's history |
 
 Imported days are used to fit the twin to your house. The twin's 30-day figures and its grade use only the days the integration recorded itself.
 
 ### `heatpump_optimizer.add_checkpoint` / `remove_checkpoint`
 
-Records that the house or its equipment changed, so the model relearns from that day and the panel compares before with after. See [When the house changes](../README.md#when-the-house-changes-checkpoints) for what is relearned and how the change is measured.
+Records that the house or its equipment changed, so the model relearns from that day and the panel compares before with after. See [When the house changes](checkpoints.md) for what is relearned and how the change is measured.
 
 ```yaml
 service: heatpump_optimizer.add_checkpoint
@@ -185,7 +185,7 @@ After a checkpoint, `reset_model` and `rebootstrap` also replay history only fro
 
 ### `heatpump_optimizer.compare_rate_plan` / `clear_rate_plan`
 
-Prices the energy the house really used, hour by hour, under your current rates and under another plan. The panel's Savings tab has the same thing as a form. It returns both totals, and the plan stays on the Savings tab until `clear_rate_plan` removes it. Nothing about the thermostat changes.
+Prices the energy the house really used, hour by hour, under your current rates and under another plan. The panel has the same thing as a form, under Savings, **Compare rate plans**. It returns both totals, and the plan stays in the panel until `clear_rate_plan` removes it. Nothing about the thermostat changes.
 
 ```yaml
 service: heatpump_optimizer.compare_rate_plan
@@ -212,7 +212,7 @@ response_variable: plans
 | `fixed_monthly`, `current_fixed_monthly` | Each plan's fixed charge per month. Leave both out when they are the same. |
 | `days` | How far back to price. Default 365, or as much as is on record. |
 
-Your current rates are the flat rate and any windows under **Configure → Time-of-use rates**. The response has `current` and `other` (each with `total`, `per_month`, `energy_cost`, `fixed_cost`, `avg_rate` and the energy in each window), `difference` (negative when the other plan costs less), `difference_per_month`, `difference_pct`, `days`, and `scope` (`home` for the whole-home meter, `hvac` for the heat pump alone). It fails with a reason when no flat rate is set or fewer than 14 days of hourly energy are on record. See [Rate plans](how-it-works.md#rate-plans).
+Your current rates are the flat rate and any windows under **Configure → Data sources → Time-of-use rates**. The response has `current` and `other` (each with `total`, `per_month`, `energy_cost`, `fixed_cost`, `avg_rate` and the energy in each window), `difference` (negative when the other plan costs less), `difference_per_month`, `difference_pct`, `days`, and `scope` (`home` for the whole-home meter, `hvac` for the heat pump alone). It fails with a reason when no flat rate is set or fewer than 14 days of hourly energy are on record. See [Rate plans](how-it-works.md#rate-plans).
 
 ## Events
 
@@ -243,7 +243,7 @@ Two automations come as blueprints in the repository's `blueprints/automation/he
 
 | Blueprint | What it does |
 |-----------|--------------|
-| `backup_heat_warning.yaml` | One notification each evening (8 PM by default) when the **Backup heat expected** sensor is on: when strip heat starts, for how long, and what it costs. |
+| `backup_heat_warning.yaml` | One notification each evening (8 PM by default) when the **Backup heat expected** sensor is on: when backup heat starts, for how long, and what it costs. |
 | `cooler_outside.yaml` | A notification when the **Cooler outside** sensor turns on, and optionally when it turns off, within the hours you allow. |
 
 ```text

@@ -100,15 +100,14 @@ def test_the_switch_needs_a_thermostat_forecast_and_a_plan():
 
 def test_matching_setpoints_are_said_plainly():
     text = _run(_payload(), "planDifference(d)")
-    assert text.startswith("The plan asks for the same setpoints as your schedule.")
-    assert "It runs 1.5 h against 1.0 h." in text
+    assert text.startswith("Same setpoints as your schedule.")
+    assert "Runs 1.5 h instead of 1.0 h." in text
     assert "kWh" not in text
 
 
 def test_a_different_plan_names_the_first_hour_it_differs():
     text = _run(_payload(plan_setpoints=(63, 61, 61, 63), own_setpoints=(63, 59, 59, 63)), "planDifference(d)")
-    assert "The plan differs for 2 hours, first at" in text
-    assert "61° against your 59°" in text
+    assert "61° instead of 59° from " in text and "2 hours differ." in text
 
 
 def test_each_view_draws_its_own_future():

@@ -241,7 +241,7 @@ remove_checkpoint:
 compare_rate_plan:
   name: Compare rate plan
   description: >-
-    Prices the energy this house really used, hour by hour, under your current rates and under another plan, and returns both totals. The plan stays on the Savings tab until it is cleared. Nothing about the thermostat changes.
+    Prices the energy this house really used, hour by hour, under your current rates and under another plan, and returns both totals. The plan stays in the panel until it is cleared. Nothing about the thermostat changes.
   fields:
     name:
       name: Plan name
@@ -359,4 +359,4 @@ compare_rate_plan:
 clear_rate_plan:
   name: Clear compared rate plan
   description: >-
-    Takes the compared rate plan off the Savings tab.
+    Takes the compared rate plan off the panel.

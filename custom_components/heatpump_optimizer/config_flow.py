@@ -57,9 +57,7 @@ from .const import (
     CONF_INDOOR_HUMIDITY_ENTITIES,
     CONF_INDOOR_TEMP_ENTITIES,
     CONF_INDOOR_WEIGHTING_MODE,
-    CONF_INITIALIZATION_MODE,
     CONF_MAX_SETPOINT_CHANGE_PER_HOUR,
-    CONF_MODEL_IMPORT_DATA,
     CONF_MONITOR_ONLY,
     CONF_MORNING_HOLD_TEMP,
     CONF_MORNING_RECOVERY_MODE,
@@ -158,8 +156,6 @@ from .const import (
     DEFAULT_SUN_ENTITY,
     DEFAULT_TWIN_REFERENCE_F,
     DOMAIN,
-    INIT_MODE_IMPORT,
-    INIT_MODE_LEARNING,
     MORNING_RECOVERY_AT_SLEEP_END,
     MORNING_RECOVERY_WAIT_FOR_WARMTH,
     MORNING_RECOVERY_WARM_BY,
@@ -180,7 +176,6 @@ from .config_flow_helpers import (  # noqa: E402
     _convert_comfort_input_to_f,
     _f_to_display,
     _validate_comfort_ranges,
-    _validate_model_import,
     merge_step_answers,
     threshold_for_form,
     threshold_from_form,
@@ -224,7 +219,10 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
             if weather_entities:
                 user_input[CONF_WEATHER_ENTITY] = weather_entities[0]
             self._config_data.update(user_input)
-            return await self.async_step_hvac_specs()
+            # A new install watches and learns. Control is the Control switch,
+            # turned on once there is something to judge it by.
+            self._config_data[CONF_MONITOR_ONLY] = True
+            return await self.async_step_air_sensors()
 
         # Auto-discover entities for smart defaults
         discovery = EntityDiscovery(self.hass)
@@ -265,8 +263,6 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
             schema[vol.Required(CONF_WEATHER_ENTITIES)] = selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="weather", multiple=True),
             )
-
-        schema[vol.Optional(CONF_MONITOR_ONLY, default=True)] = selector.BooleanSelector()
 
         return self.async_show_form(
             step_id="user",
@@ -310,10 +306,10 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
         )
 
-    # ── Step 2: HVAC System Specs ────────────────────────────────────
+    # ── Step 3: the house and its equipment ──────────────────────────
 
     async def async_step_hvac_specs(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Step 2: Optional system specs — improves cold-start accuracy.
+        """Step 3: Optional system specs — improves cold-start accuracy.
 
         All fields are optional.  Skipping this step leaves the thermal model
         at generic defaults; filling it in gives the model a better start and produces
@@ -329,7 +325,7 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
             # Strip empty / zero / placeholder values so they don't shadow defaults
             cleaned = {k: v for k, v in user_input.items() if v is not None and v != "" and v != 0 and v != "unknown"}
             self._config_data.update(cleaned)
-            return await self.async_step_air_sensors()
+            return self.async_create_entry(title="Heat Pump Optimizer", data=self._config_data)
 
         existing = self._config_data
         tonnage_options = ["1.5", "2.0", "2.5", "3.0", "3.5", "4.0", "5.0", "unknown"]
@@ -384,14 +380,22 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(schema),
         )
 
-    # ── Step 3: Air Sensors ─────────────────────────────────────────
+    # ── Step 2: Data sources ────────────────────────────────────────
 
     async def async_step_air_sensors(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Step 2: Optional indoor/outdoor air sensors (recommended)."""
+        """Step 2: what the house is measured with: room and outdoor sensors, the meter, the price.
+
+        All optional, and each one adds something the panel can then show.
+        The step id is from when this asked for air sensors only.
+        """
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            user_input = {k: v for k, v in user_input.items() if v != "" and v != []}
+            user_input = {k: v for k, v in user_input.items() if v not in ("", [], None)}
+            if not user_input.get(CONF_ELECTRICITY_FLAT_RATE):
+                user_input.pop(CONF_ELECTRICITY_FLAT_RATE, None)
+            if CONF_WHOLE_HOME_ENERGY_STAT in user_input:
+                user_input[CONF_WHOLE_HOME_ENERGY_STAT] = str(user_input[CONF_WHOLE_HOME_ENERGY_STAT]).strip()
 
             # Prevent same sensor from being used as both indoor and outdoor
             outdoor_temps = set(user_input.get(CONF_OUTDOOR_TEMP_ENTITIES, []))
@@ -403,7 +407,7 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
 
             if not errors:
                 self._config_data.update(user_input)
-                return await self.async_step_presence_setup()
+                return await self.async_step_hvac_specs()
 
         # Auto-discover sensors for smart defaults
         discovery = EntityDiscovery(self.hass)
@@ -423,6 +427,8 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
         outdoor_humidity_default = _suggest(
             CONF_OUTDOOR_HUMIDITY_ENTITIES, discovery.discover_humidity_sensors(outdoor=True)
         )
+        rates = discovery.discover_electricity_rate_sensors()
+        rate_default = self._config_data.get(CONF_ELECTRICITY_RATE_ENTITY) or (rates[0].entity_id if rates else None)
 
         return self.async_show_form(
             step_id="air_sensors",
@@ -469,162 +475,28 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
                             multiple=True,
                         ),
                     ),
-                }
-            ),
-        )
-
-    # ── Step 3: Presence ──────────────────────────────────────────────
-
-    async def async_step_presence_setup(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Step 3: Optional presence/person entities for home/away (recommended)."""
-        if user_input is not None:
-            user_input = {k: v for k, v in user_input.items() if v != "" and v != []}
-            self._config_data.update(user_input)
-            return await self.async_step_thermal_profile()
-
-        # Auto-discover person entities
-        discovery = EntityDiscovery(self.hass)
-        person_suggestions = discovery.discover_person_entities()
-        occupancy_default = [s.entity_id for s in person_suggestions if s.confidence == "high"]
-
-        return self.async_show_form(
-            step_id="presence_setup",
-            data_schema=vol.Schema(
-                {
                     vol.Optional(
-                        CONF_OCCUPANCY_ENTITIES,
-                        default=occupancy_default,
+                        CONF_WHOLE_HOME_ENERGY_STAT,
+                        description={"suggested_value": self._config_data.get(CONF_WHOLE_HOME_ENERGY_STAT)},
+                    ): selector.TextSelector(),
+                    vol.Optional(
+                        CONF_ELECTRICITY_RATE_ENTITY,
+                        description={"suggested_value": rate_default},
                     ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain=[
-                                "person",
-                                "binary_sensor",
-                                "input_select",
-                                "device_tracker",
-                            ],
-                            multiple=True,
+                        selector.EntitySelectorConfig(domain=["sensor", "input_number"]),
+                    ),
+                    vol.Optional(
+                        CONF_ELECTRICITY_FLAT_RATE,
+                        description={"suggested_value": self._config_data.get(CONF_ELECTRICITY_FLAT_RATE)},
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0.0,
+                            max=2.0,
+                            step="any",
+                            unit_of_measurement="$/kWh",
+                            mode=selector.NumberSelectorMode.BOX,
                         ),
                     ),
-                }
-            ),
-        )
-
-    # ── Step 4: Thermal Profile ──────────────────────────────────────
-
-    async def async_step_thermal_profile(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Step 2a: Choose initialization method for the thermal model."""
-        if user_input is not None:
-            mode = user_input.get(CONF_INITIALIZATION_MODE, INIT_MODE_LEARNING)
-            self._config_data[CONF_INITIALIZATION_MODE] = mode
-
-            if mode == INIT_MODE_IMPORT:
-                return await self.async_step_thermal_profile_import()
-            # Learning mode — no extra fields needed
-            return await self.async_step_comfort()
-
-        return self.async_show_form(
-            step_id="thermal_profile",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_INITIALIZATION_MODE, default=INIT_MODE_LEARNING): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=[
-                                selector.SelectOptionDict(
-                                    value=INIT_MODE_LEARNING,
-                                    label="Learn automatically",
-                                ),
-                                selector.SelectOptionDict(
-                                    value=INIT_MODE_IMPORT,
-                                    label="Restore exported model",
-                                ),
-                            ],
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        ),
-                    ),
-                }
-            ),
-        )
-
-    async def async_step_thermal_profile_import(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Step 2c: Paste exported model JSON data."""
-        errors: dict[str, str] = {}
-
-        if user_input is not None:
-            model_data_str = user_input.get(CONF_MODEL_IMPORT_DATA, "")
-            if not model_data_str:
-                errors[CONF_MODEL_IMPORT_DATA] = "invalid_model_data"
-            else:
-                validation_error = _validate_model_import(model_data_str)
-                if validation_error:
-                    errors[CONF_MODEL_IMPORT_DATA] = "invalid_model_data"
-                    _LOGGER.error("Model import validation failed: %s", validation_error)
-                else:
-                    self._config_data[CONF_MODEL_IMPORT_DATA] = model_data_str
-
-            if not errors:
-                return await self.async_step_comfort()
-
-        return self.async_show_form(
-            step_id="thermal_profile_import",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_MODEL_IMPORT_DATA): selector.TextSelector(
-                        selector.TextSelectorConfig(multiline=True),
-                    ),
-                }
-            ),
-            errors=errors,
-        )
-
-    # ── Step 5: Temperature Boundaries ───────────────────────────────
-
-    async def async_step_comfort(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Step 5: Configure safety limits and optimization range."""
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            # Convert from display units (°C or °F) to internal °F
-            user_input = _convert_comfort_input_to_f(user_input, self.hass)
-            errors = _validate_comfort_ranges(user_input)
-            if not errors:
-                self._config_data.update(user_input)
-                # Monitor-only is the default and is meant to be switched off
-                # later, so it no longer goes into the entry title.
-                return self.async_create_entry(
-                    title="Heat Pump Optimizer",
-                    data=self._config_data,
-                )
-
-        return self.async_show_form(
-            step_id="comfort",
-            errors=errors,
-            data_schema=vol.Schema(
-                {
-                    # Safety limits (absolute guardrails)
-                    vol.Optional(
-                        CONF_SAFETY_HEAT_MIN,
-                        default=_f_to_display(DEFAULT_SAFETY_HEAT_MIN, self.hass),
-                    ): _comfort_selector(self.hass, 35, 65),
-                    vol.Optional(
-                        CONF_SAFETY_COOL_MAX,
-                        default=_f_to_display(DEFAULT_SAFETY_COOL_MAX, self.hass),
-                    ): _comfort_selector(self.hass, 75, 100),
-                    # Optimization range (where the optimizer works when home)
-                    vol.Optional(
-                        CONF_COMFORT_COOL_MIN,
-                        default=_f_to_display(DEFAULT_COMFORT_COOL_MIN, self.hass),
-                    ): _comfort_selector(self.hass, 58, 80),
-                    vol.Optional(
-                        CONF_COMFORT_COOL_MAX,
-                        default=_f_to_display(DEFAULT_COMFORT_COOL_MAX, self.hass),
-                    ): _comfort_selector(self.hass, 70, 88),
-                    vol.Optional(
-                        CONF_COMFORT_HEAT_MIN,
-                        default=_f_to_display(DEFAULT_COMFORT_HEAT_MIN, self.hass),
-                    ): _comfort_selector(self.hass, 45, 72),
-                    vol.Optional(
-                        CONF_COMFORT_HEAT_MAX,
-                        default=_f_to_display(DEFAULT_COMFORT_HEAT_MAX, self.hass),
-                    ): _comfort_selector(self.hass, 55, 78),
                 }
             ),
         )
@@ -633,6 +505,17 @@ class HeatPumpOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
 # ─────────────────────────────────────────────────────────────────────
 # Options Flow — menu-based with 5 focused sub-steps
 # ─────────────────────────────────────────────────────────────────────
+
+
+# Configure, in four areas. An area with one page opens it directly; the
+# others are a menu of their pages. Every page is in exactly one area
+# (tests/test_guards.py).
+OPTION_AREAS: dict[str, list[str]] = {
+    "data_sources": ["indoor_sensing", "outdoor_sensors", "energy", "rates"],
+    "equipment": [],
+    "plan": ["comfort", "sleep_schedule", "presence", "behavior"],
+    "extras": ["schedule", "profile_control", "appliances", "humidity_squelch"],
+}
 
 
 class HeatPumpOptimizerOptionsFlow(OptionsFlow):
@@ -659,33 +542,19 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
             # option edits) so that onboarding values carry over.  Options
             # take precedence when the same key exists in both.
             self._options = {**self.config_entry.data, **self.config_entry.options}
-        return self.async_show_menu(
-            step_id="init",
-            menu_options=[
-                "comfort",
-                "sleep_schedule",
-                "presence",
-                "energy",
-                "rates",
-                "equipment",
-                "advanced",
-            ],
-        )
+        return self.async_show_menu(step_id="init", menu_options=list(OPTION_AREAS))
 
-    async def async_step_advanced(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Show the advanced options menu."""
-        return self.async_show_menu(
-            step_id="advanced",
-            menu_options=[
-                "behavior",
-                "schedule",
-                "indoor_sensing",
-                "outdoor_sensors",
-                "humidity_squelch",
-                "appliances",
-                "profile_control",
-            ],
-        )
+    async def async_step_data_sources(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """What the house is measured with."""
+        return self.async_show_menu(step_id="data_sources", menu_options=OPTION_AREAS["data_sources"])
+
+    async def async_step_plan(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The plan: the range it keeps to and how it moves. Compared on the Today tab even with control off."""
+        return self.async_show_menu(step_id="plan", menu_options=OPTION_AREAS["plan"])
+
+    async def async_step_extras(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """What most houses never need."""
+        return self.async_show_menu(step_id="extras", menu_options=OPTION_AREAS["extras"])
 
     # ── Helpers ──────────────────────────────────────────────────────
 
@@ -990,11 +859,53 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
             step_id="energy",
             data_schema=vol.Schema(
                 {
+                    # What does most comes first: the meter and the price. The
+                    # rated figures are last, used only until the draw is learned.
                     vol.Optional(
-                        CONF_SOLAR_PRODUCTION_ENTITY,
-                        description={"suggested_value": self._options.get(CONF_SOLAR_PRODUCTION_ENTITY)},
+                        CONF_WHOLE_HOME_ENERGY_STAT,
+                        description={"suggested_value": self._options.get(CONF_WHOLE_HOME_ENERGY_STAT)},
+                    ): selector.TextSelector(),
+                    vol.Optional(
+                        CONF_ELECTRICITY_RATE_ENTITY,
+                        description={"suggested_value": rate_default},
                     ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor", exclude_entities=exclude),
+                        selector.EntitySelectorConfig(
+                            domain=["sensor", "input_number"],
+                            exclude_entities=exclude,
+                        ),
+                    ),
+                    vol.Optional(
+                        CONF_ELECTRICITY_FLAT_RATE,
+                        default=self._options.get(CONF_ELECTRICITY_FLAT_RATE, 0.0),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0.0,
+                            max=2.0,
+                            step="any",  # rates run to four decimals; a number here cannot be finer than 0.001
+                            unit_of_measurement="$/kWh",
+                            mode=selector.NumberSelectorMode.BOX,
+                        ),
+                    ),
+                    vol.Optional(
+                        CONF_CO2_ENTITY,
+                        description={"suggested_value": co2_default},
+                    ): selector.EntitySelector(
+                        selector.EntitySelectorConfig(
+                            domain="sensor",
+                            exclude_entities=exclude,
+                        ),
+                    ),
+                    vol.Optional(
+                        CONF_CO2_FIXED_INTENSITY,
+                        description={"suggested_value": self._options.get(CONF_CO2_FIXED_INTENSITY)},
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0,
+                            max=1500,
+                            step=1,
+                            unit_of_measurement="g/kWh",
+                            mode=selector.NumberSelectorMode.BOX,
+                        ),
                     ),
                     vol.Optional(
                         CONF_HVAC_POWER_ENTITY,
@@ -1006,32 +917,10 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                         ),
                     ),
                     vol.Optional(
-                        CONF_WHOLE_HOME_ENERGY_STAT,
-                        description={"suggested_value": self._options.get(CONF_WHOLE_HOME_ENERGY_STAT)},
-                    ): selector.TextSelector(),
-                    vol.Optional(
-                        CONF_HVAC_SEER,
-                        description={"suggested_value": self._options.get(CONF_HVAC_SEER)},
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=8,
-                            max=30,
-                            step=0.5,
-                            unit_of_measurement="SEER1",
-                            mode=selector.NumberSelectorMode.BOX,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_HVAC_POWER_DEFAULT_WATTS,
-                        description={"suggested_value": self._options.get(CONF_HVAC_POWER_DEFAULT_WATTS)},
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=500,
-                            max=20000,
-                            step=100,
-                            unit_of_measurement="W",
-                            mode=selector.NumberSelectorMode.SLIDER,
-                        ),
+                        CONF_SOLAR_PRODUCTION_ENTITY,
+                        description={"suggested_value": self._options.get(CONF_SOLAR_PRODUCTION_ENTITY)},
+                    ): selector.EntitySelector(
+                        selector.EntitySelectorConfig(domain="sensor", exclude_entities=exclude),
                     ),
                     vol.Optional(
                         CONF_COOLING_WATTS,
@@ -1058,44 +947,26 @@ class HeatPumpOptimizerOptionsFlow(OptionsFlow):
                         ),
                     ),
                     vol.Optional(
-                        CONF_CO2_ENTITY,
-                        description={"suggested_value": co2_default},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain="sensor",
-                            exclude_entities=exclude,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_CO2_FIXED_INTENSITY,
-                        description={"suggested_value": self._options.get(CONF_CO2_FIXED_INTENSITY)},
+                        CONF_HVAC_POWER_DEFAULT_WATTS,
+                        description={"suggested_value": self._options.get(CONF_HVAC_POWER_DEFAULT_WATTS)},
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(
-                            min=0,
-                            max=1500,
-                            step=1,
-                            unit_of_measurement="g/kWh",
-                            mode=selector.NumberSelectorMode.BOX,
+                            min=500,
+                            max=20000,
+                            step=100,
+                            unit_of_measurement="W",
+                            mode=selector.NumberSelectorMode.SLIDER,
                         ),
                     ),
                     vol.Optional(
-                        CONF_ELECTRICITY_RATE_ENTITY,
-                        description={"suggested_value": rate_default},
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(
-                            domain=["sensor", "input_number"],
-                            exclude_entities=exclude,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_ELECTRICITY_FLAT_RATE,
-                        default=self._options.get(CONF_ELECTRICITY_FLAT_RATE, 0.0),
+                        CONF_HVAC_SEER,
+                        description={"suggested_value": self._options.get(CONF_HVAC_SEER)},
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(
-                            min=0.0,
-                            max=2.0,
-                            step="any",  # rates run to four decimals; a number here cannot be finer than 0.001
-                            unit_of_measurement="$/kWh",
+                            min=8,
+                            max=30,
+                            step=0.5,
+                            unit_of_measurement="SEER1",
                             mode=selector.NumberSelectorMode.BOX,
                         ),
                     ),

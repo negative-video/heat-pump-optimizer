@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+The setup, the options, the entities and the panel were gone through with one rule: the first view answers a question about the house, and how the software knows is one click down. No option changed its key, so nothing needs entering again.
+
+### Changed
+
+- **Setup is three screens.** Thermostat and weather, then data sources, then the house and its equipment. Setup now asks for your whole-home energy meter and your electricity price, which the energy and cost figures rest on. It no longer asks for comfort limits or presence: control is off after setup, and those are under Configure when you want them.
+- **Configure has four areas**: Data sources, House and equipment, The plan, Extras. The "Advanced settings" menu is gone. Every page is still there under one of the four.
+- **Backup heat has one name.** Entities, options and the panel said strip heat, aux heat and backup heat for the same thing. "Strip heat energy" is now "Backup heat energy" and "Aux heat running" is "Backup heat running". Entity IDs are kept.
+- **The panel is one page.** No tabs. The top line gives indoor, outdoor, today's cost and the next start. Below it: Timeline, By outdoor temperature, Savings, Accuracy.
+- **Timeline has three ranges.** Two days by hour with the forecast, five weeks by day with a mark for what is typical for each day's weather, or every month on record.
+- **Every day on one chart.** Cost of a day against outdoor temperature, one dot a day, with the typical line and where the next 24 hours land. Also as hours run, heating and heat loss rates, and power draw.
+- **Savings shows the model's error.** Each change the twin tried is a bar. A change inside the gray error band reads "too small to tell yet".
+- **Tables and model checks are in drawers**, drawn when opened.
+- **Shorter wording.** Figures and labels in place of sentences.
+- **New colors.** Heating amber, cooling blue, backup heat red and hatched.
+
+### Removed
+
+Nine entities that repeated a figure another entity already had. Each is now an attribute. Automations and dashboards that used one need the new place:
+
+| Removed | Now |
+|---------|-----|
+| HVAC energy today | HVAC energy, `today_kwh` |
+| Strip heat energy today | Backup heat energy, `today_kwh` |
+| Optimizer savings total | Optimizer savings (30 days), `total_kwh`, `total_cost`, `total_days`, `since` |
+| Savings vs reference (30 days) | Optimizer savings (30 days), `reference_kwh`, `reference_cost`, `reference_pct` |
+| Forecast error now | Forecast error, `error_now` |
+| Profiler status | Learning progress, `profiler_status`, `by_mode`, `overrides_30d` |
+| Meter check baseline | Meter check (30 days), `baseline_source`, `baseline_days` and the per degree-day figures |
+| Aux heat threshold | Backup heat expected, `below_f`, `below_source`, `below_learned_f` |
+| Active appliances | Appliance heat, `active`, `appliances` |
+
+With a price set, "One degree, energy today" is removed and "Cost of one degree today" carries the kWh as an attribute. Without a price, only the energy one exists.
+
+Six entities that describe the model are switched off on new installs: Predicted indoor temperature, Cooling rate, Heating rate, Plan, A/B trial, Twin bias. An existing install keeps them as they are.
+
+Restoring an exported model is no longer a setup choice. The `import_model` action does it.
+
 ## 0.16.1
 
 ### Fixed

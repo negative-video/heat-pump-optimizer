@@ -200,7 +200,7 @@ class AdviceMixin:
     async def async_compare_rate_plan(self, fields: dict[str, Any]) -> dict[str, Any]:
         """Compare with a plan given as the service's fields; keep it for the panel."""
         if self._current_rate_plan() is None:
-            raise RatePlanError("set a flat electricity rate first (Configure, Energy, price and carbon)")
+            raise RatePlanError("set a flat electricity rate first (Configure, Data sources, Meter, price and carbon)")
         other = plan_from_fields(
             fields.get("base_rate"),
             peak_rate=fields.get("peak_rate"),

@@ -184,10 +184,10 @@ class TestNowTabJoin:
         assert "const inNow = tA(N.indoor);" in chart
         assert "const fcIn = joinNow(inNow," in chart
 
-    def test_stat_tile_shows_the_value_the_forecast_starts_from(self):
+    def test_now_says_the_value_the_forecast_starts_from(self):
         panel = (ROOT / "frontend" / "panel.js").read_text()
-        tiles = panel[panel.index("function todayTiles(") : panel.index("function todayChart(")]
-        assert 'tile("Indoor", fmt(tA(N.indoor), 1)' in tiles
+        now = panel[panel.index("function nowBlock(") : panel.index("function daysAnswer(")]
+        assert "`<b>${temp(N.indoor, 1)} inside</b>`" in now
 
 
 class TestMonitorOnlyStatus:

@@ -7,13 +7,13 @@
 | Problem | Likely cause | Fix |
 |---------|-------------|-----|
 | Savings figures are empty | The twin is still warming up, or its accuracy grade is poor | Check the `twin_grade` and `twin_days` attributes of **Learning progress**. The twin needs about a month of days. See [why it can be empty](#why-is-optimizer-savings-30-days-empty-or-based-on-the-plan) |
-| Money figures are empty | No electricity rate | Set a rate entity or a flat rate under **Energy, price & carbon** |
+| Money figures are empty | No electricity rate | Set a rate entity or a flat rate under **Configure → Data sources → Meter, price and carbon** |
 | CO₂ figures are empty | No intensity sensor and no fixed intensity, or the sensor's unit is refused | Set **Fixed carbon intensity (g/kWh)**, or use a sensor in g/kWh, kg/kWh, lb/MWh or t/MWh. See [Carbon intensity](configuration.md#carbon-intensity) |
 | Profiler confidence not advancing | Not enough weather variety or HVAC cycling | Needs varied outdoor temperatures and HVAC runtime. The history replay speeds this up |
 | **Learning progress** stuck near 0% | The profiler has not yet seen enough varied weather | Check that recorder history is available and that the outdoor temperature is reporting. Confidence grows fastest across a range of outdoor temperatures |
 | Setpoint not changing | Control off, paused, overridden, or still learning | Check the **Control** switch and the **Status** entity |
 | "Safe mode entered" event | Forecast data stale (over 6 hours) | Check that the weather entity is updating. The `forecast_age_minutes` attribute of **Forecast error (average)** shows how old the forecast is |
-| Override detected repeatedly | Manual thermostat adjustments | Increase **Pause after a manual change (hours)** under **Advanced settings → Control behavior** |
+| Override detected repeatedly | Manual thermostat adjustments | Increase **Pause after a manual change (hours)** under **Configure → The plan → Control behavior** |
 | Dashboard not appearing | Panel registration failed | Restart Home Assistant and check the logs for frontend errors |
 | Entities show "unknown" | The first update has not completed | Wait 5 minutes after restart, then check the integration's logs |
 | **Thermal time constant** is unknown | Too few passive-drift observations, or the fitted slope is outside a credible range (its `source` attribute says `unmeasured`) | Normal early on. Persistent cases usually mean the HVAC rarely turns off, or an open window is being recorded as drift |
@@ -23,16 +23,16 @@
 
 ### Do I need the optional sensors, occupancy tracking and appliance configuration?
 
-No. A thermostat and a weather entity are enough for the forecast, the House and Energy tabs, the twin and control. Without a power sensor, energy is runtime times rated watts: 3,500 W unless you give tonnage, SEER or measured watts.
+No. A thermostat and a weather entity are enough for the forecast, the house chart, the twin and control. Without a power sensor, energy is runtime times rated watts: 3,500 W unless you give tonnage, SEER or measured watts.
 
 | Addition | Without it | With it |
 |----------|------------|---------|
 | Outdoor temperature sensor | The weather forecast's outdoor temperature | A measured value for learning, the twin and the current hour of the forecast |
-| HVAC power sensor | Energy from rated watts × runtime | Metered energy everywhere. The twin uses your measured watts, strip heat energy comes from the learned heat pump draw, and the meter check works on real kWh |
-| Room temperature sensors | The models learn from the thermostat's reading | The models learn from the house average (H), and the thermostat's quirks become the offset (b). See [Room sensors](../README.md#room-sensors) |
+| HVAC power sensor | Energy from rated watts × runtime | Metered energy everywhere. The twin uses your measured watts, backup heat energy comes from the learned heat pump draw, and the meter check works on real kWh |
+| Room temperature sensors | The models learn from the thermostat's reading | The models learn from the house average (H), and the thermostat's quirks become the offset (b). See [Room sensors](what-to-connect.md) |
 | Room occupancy (room-aware sensing) | The feels-like temperature uses the plain room average | The feels-like temperature leans toward occupied rooms. The models never use occupancy weighting |
 | Attic temperature | Daytime observations are not split into sunny and cloudy | Sunny and cloudy daytime rates are learned separately |
-| Wind speed | No wind chill | Wind chill on the outdoor temperature that the **Aux heat threshold** learns from |
+| Wind speed | No wind chill | Wind chill on the outdoor temperature that the backup heat threshold learns from |
 | Calendar / presence | The comfort range stays the same | The range widens when everyone is away, and the house is brought back before the first arrival |
 | Appliances | Their heat is part of the measured drift | Still part of the drift, and two diagnostics show what each appliance is doing |
 | Electricity rate | No money figures | The twin's figures and the cost of a degree in money, priced hour by hour. The plan does not change |
@@ -72,7 +72,7 @@ Yes. Once you turn on the **Control** switch, control starts as soon as the prof
 
 Measuring savings takes longer. The twin needs about a month of days, and it compares control with your household's usual schedule, which is built from days without control. If you turn control on from the first day, the days replayed from the recorder usually cover that. The `baseline_complete` event fires once there is a schedule.
 
-### How much do the system specs (tonnage, square footage, aux heat) help?
+### How much do the system specs (tonnage, square footage, backup heat) help?
 
 The specs do not change what the profiler learns, which is measured directly. They set the energy figures:
 
@@ -80,9 +80,9 @@ The specs do not change what the profiler learns, which is measured directly. Th
 |---|---|
 | Tonnage (and SEER) | Rated watts without a power sensor: `tons × 12,000 / SEER`, or 850 W per ton without SEER. The twin uses it until it has measured watts |
 | Home size | The thermal mass behind the envelope conductance reported with **Thermal time constant** |
-| Aux heat type and capacity | Whether the strip heat entities exist, and the watts strip heat runtime counts at without a power sensor |
+| Backup heat type and capacity | Whether the backup heat entities exist, and the watts backup heat runtime counts at without a power sensor |
 
-Aux heat type and capacity matter most. A 10 kW strip kit running for an hour is 10 kWh, several times what the compressor would use in the same hour.
+Backup heat type and capacity matter most. A 10 kW strip kit running for an hour is 10 kWh, several times what the compressor would use in the same hour.
 
 ### Can control push the temperature outside my comfort range?
 
@@ -92,7 +92,7 @@ No. The setpoint is always inside the comfort range you configure. The safety li
 
 The twin's figures cover its last 30 usable days, so they move as days enter and leave the window.
 
-- Weather: the largest savings come on cold days where strip heat can be avoided. Mild, stable weather produces small figures.
+- Weather: the largest savings come on cold days where backup heat can be avoided. Mild, stable weather produces small figures.
 - Grading: the figures are divided by the twin's gain (how heavy or light its replay runs against your real runtime), and the gain is re-measured as the window moves. If the grade drops to poor, the figures are hidden until it recovers.
 - Your usual schedule: it is rebuilt from recent days without control, and kept per season. A change in your habits changes what control is compared against.
 - The comparison: with control on, the figure compares your usual schedule with what happened. With control off for the whole window, it is what following the plan would have saved.
@@ -135,7 +135,7 @@ When fresh weather data returns, safe mode ends and a re-plan runs. The profiler
 ### My utility bill shows more HVAC energy than the integration reports. Why?
 
 - No power sensor: energy is estimated from rated watts times runtime. If your heat pump draws more, the estimate is low. A clamp meter or smart breaker sensor fixes this.
-- Strip heat: without a power sensor, strip heat counts at the size you entered under **HVAC system**, or a generic fallback if you entered none. Enter the strip kit's kW rating.
+- Backup heat: without a power sensor, backup heat counts at the size you entered under **Configure → House and equipment**, or a generic fallback if you entered none. Enter the strip kit's kW rating.
 - Other HVAC loads: only the configured heat pump circuit is counted. Electric air handlers, supplemental duct heaters or zone equipment on other circuits are not.
 - Standby draw: without a power sensor, idle time counts as 0 W, but the air handler may draw a little all the time.
 
@@ -147,17 +147,17 @@ The number in **Learning progress** is smoothed. It rises with the measurement i
 
 ### I had new windows, insulation or a new heat pump installed. What should I do?
 
-Add a [checkpoint](../README.md#when-the-house-changes-checkpoints) with the `add_checkpoint` action. The model relearns the house from that day, and the Home and House tabs compare the house before and after. Without one, the old and new houses are averaged together and the forecast stays off for weeks.
+Add a [checkpoint](checkpoints.md) with the `add_checkpoint` action. The model relearns the house from that day, and the panel compares the house before and after. Without one, the old and new houses are averaged together and the forecast stays off for weeks.
 
 Use `reset_model` only when the learned model is wrong for some other reason. It discards the model without keeping anything to compare against.
 
 ### The checkpoint card says "Too small to tell yet". Did the work do nothing?
 
-Not necessarily. It means the change so far is smaller than the margin of the comparison, or there are fewer than 14 days. Small jobs, mild weather and short spans all leave less to measure. The drawer on the House tab shows the margin and the meter's own before-and-after.
+Not necessarily. It means the change so far is smaller than the margin of the comparison, or there are fewer than 14 days. Small jobs, mild weather and short spans all leave less to measure. The **how it is measured** drawer under the house chart shows the margin and the meter's own before-and-after.
 
 ### Can I import my Beestat data?
 
-Yes. The [`import_thermostat_history`](services.md#heatpump_optimizerimport_thermostat_history) service reads Beestat's 5-minute export and adds earlier seasons to the twin's fit, to the Energy tab's runtime views and, with a whole-home meter, to the learned power draw. The house temperature is rebuilt from the export's room sensor columns, and days without sensor data feed the runtime views only.
+Yes. The [`import_thermostat_history`](services.md#heatpump_optimizerimport_thermostat_history) service reads Beestat's 5-minute export and adds earlier seasons to the twin's fit, to the panel's history and house chart and, with a whole-home meter, to the learned power draw. The house temperature is rebuilt from the export's room sensor columns, and days without sensor data feed the runtime views only.
 
 A Beestat temperature profile (the summary of how fast the house changes temperature at each outdoor temperature) cannot be imported. A profile combines every heat source and loss into one number per outdoor temperature, so its rates include the sun. The profiler keeps sunny, cloudy and night observations apart.
 

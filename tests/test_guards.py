@@ -120,3 +120,85 @@ class TestBacktest:
         released = {**self.scores, "twin_gain": 0.001}
         assert not worse(released, {**released, "twin_gain": 0.01})
         assert worse(released, {**released, "twin_gain": 0.08})
+
+
+class TestSetupAndConfigure:
+    """0.18: setup asked six screens of a new owner, control limits among them, and never for the meter.
+
+    Setup is the thermostat, what the house is measured with, and the house.
+    Configure is four areas. A page nobody can reach, or one with no text, is
+    caught here: the test house only opens the pages it knows.
+    """
+
+    FLOW = ROOT / "config_flow.py"
+
+    def _steps(self, cls: str) -> set[str]:
+        tree = ast.parse(self.FLOW.read_text())
+        node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
+        return {f.name[len("async_step_") :] for f in node.body if getattr(f, "name", "").startswith("async_step_")}
+
+    def _areas(self) -> dict[str, list[str]]:
+        tree = ast.parse(self.FLOW.read_text())
+        node = next(n for n in tree.body if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", "") == "OPTION_AREAS")
+        return ast.literal_eval(node.value)
+
+    def _strings(self) -> dict:
+        import json
+
+        return json.loads((ROOT / "strings.json").read_text())
+
+    def test_setup_is_three_screens(self):
+        assert self._steps("HeatPumpOptimizerConfigFlow") == {"user", "air_sensors", "hvac_specs", "reconfigure"}
+        assert set(self._strings()["config"]["step"]) == {"user", "air_sensors", "hvac_specs", "reconfigure"}
+
+    def test_a_new_install_only_watches(self):
+        """The first screen no longer asks, and without the key the entry would start in control."""
+        source = self.FLOW.read_text()
+        assert "self._config_data[CONF_MONITOR_ONLY] = True" in source
+        assert "monitor_only" not in self._strings()["config"]["step"]["user"]["data"]
+
+    def test_setup_asks_for_the_meter_and_the_price(self):
+        asked = set(self._strings()["config"]["step"]["air_sensors"]["data"])
+        assert {"whole_home_energy_statistic", "electricity_rate_entity", "electricity_flat_rate"} <= asked
+        # What setup stores reaches the coordinator only through this list.
+        merged = (ROOT / "__init__.py").read_text()
+        merged = merged[merged.index("# Merge onboarding data into opts") : merged.index("comfort_cool = (")]
+        for key in ("CONF_WHOLE_HOME_ENERGY_STAT", "CONF_ELECTRICITY_RATE_ENTITY", "CONF_ELECTRICITY_FLAT_RATE"):
+            assert key in merged, f"{key} is asked at setup and never read"
+
+    def test_every_page_is_in_one_area(self):
+        areas = self._areas()
+        assert list(areas) == ["data_sources", "equipment", "plan", "extras"]
+        pages = [p for listed in areas.values() for p in listed]
+        assert len(pages) == len(set(pages))
+        steps = self._steps("HeatPumpOptimizerOptionsFlow")
+        assert set(areas) | set(pages) <= steps
+        text = self._strings()["options"]["step"]
+        assert list(text["init"]["menu_options"]) == list(areas)
+        for area, listed in areas.items():
+            if listed:
+                assert list(text[area]["menu_options"]) == listed
+        # Every page a menu does not list is reached from one that it does.
+        assert steps - {"init"} == set(text) - {"init"}, "a page without text, or text without a page"
+
+    def test_every_field_shown_has_a_label(self):
+        """A field with no label shows its key, for example whole_home_energy_statistic."""
+        source = self.FLOW.read_text()
+        const = (ROOT / "const.py").read_text()
+        text = self._strings()
+        for flow, cls in (("config", "HeatPumpOptimizerConfigFlow"), ("options", "HeatPumpOptimizerOptionsFlow")):
+            tree = ast.parse(source)
+            node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
+            for f in node.body:
+                step = getattr(f, "name", "")[len("async_step_") :]
+                labels = text[flow]["step"].get(step, {}).get("data")
+                if labels is None:
+                    continue
+                for call in ast.walk(f):
+                    if not (isinstance(call, ast.Call) and getattr(call.func, "attr", "") in ("Optional", "Required")):
+                        continue
+                    name = getattr(call.args[0], "id", None)
+                    if not (call.args and name and name.startswith("CONF_")):
+                        continue
+                    key = const[const.index(f'\n{name} = "') :].split('"')[1]
+                    assert key in labels, f"{flow}.{step}: {key} has no label"

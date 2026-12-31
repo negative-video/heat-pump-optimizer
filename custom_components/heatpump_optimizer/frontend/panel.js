@@ -9,18 +9,15 @@
  */
 
 const DOCS = "https://github.com/negative-video/heat-pump-optimizer/blob/main/docs/how-it-works.md";
-const SETTINGS = "Configure → Energy, price & carbon";
+const SETTINGS = "Configure → Data sources → Meter, price and carbon";
 const HOUR = 3600e3;
 const NONE = "–";
-const TABS = [
-  ["home", "Home"],
-  ["today", "Today"],
-  ["house", "House"],
-  ["energy", "Energy"],
-  ["savings", "Savings"],
+const SECTIONS = [
+  ["time", "Timeline"],
+  ["house", "By temperature"],
+  ["bill", "Savings"],
+  ["proof", "Accuracy"],
 ];
-// Tab keys from before the rename, so a remembered choice still lands.
-const OLD_TABS = { overview: "home", now: "today", model: "house", twin: "savings" };
 const TRUSTED = ["good", "fair"];
 
 // ── Basics ───────────────────────────────────────────────────────────
@@ -392,21 +389,6 @@ function details(key, summary, body, open = false) {
   const on = open ? !OPEN.has("shut-" + key) : OPEN.has(key);
   return `<details data-key="${key}"${open ? ' data-def="open"' : ""}${on ? " open" : ""}><summary>${esc(summary)}</summary><div class="details-body">${body}</div></details>`;
 }
-/** The drawer every tab ends with: one line of evidence, then the proof, closed. */
-function howWeKnow(line, parts) {
-  const xs = parts.filter(Boolean);
-  if (!line && !xs.length) return "";
-  return card("How we know", (line ? `<p class="evidence">${line}</p>` : "") + xs.map(([key, name, body]) => details(key, name, body)).join(""), { cls: "details-card" });
-}
-/** Cards two to a row, the odd one full width. Each maker takes its chart width. */
-function flow(L, makers) {
-  const ms = makers.filter(Boolean);
-  let out = "";
-  for (let i = 0; i < ms.length; i += 2) {
-    out += i + 1 < ms.length ? `<div class="row r2">${ms[i](L.half)}${ms[i + 1](L.half)}</div>` : `<div class="row">${ms[i](L.full)}</div>`;
-  }
-  return out;
-}
 function progress(p) {
   const v = Math.max(0, Math.min(100, num(p) || 0));
   return `<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${v.toFixed(0)}"><i style="width:${v.toFixed(1)}%"></i></span>`;
@@ -527,7 +509,7 @@ function scatter(o) {
     panes: [
       {
         h: o.h || 240, lo: o.y.lo, hi: o.y.hi, unit: o.y.unit, tick: o.y.tick,
-        marks: (sx, sy, p) => (o.under ? o.under(sx, sy, p) : "") + o.points.map((q) => dot(sx(q.x), sy(q.y), q)).join(""),
+        marks: (sx, sy, p) => (o.under ? o.under(sx, sy, p) : "") + o.points.map((q) => dot(sx(q.x), sy(q.y), q)).join("") + (o.over ? o.over(sx, sy, p) : ""),
       },
     ],
   });
@@ -603,14 +585,14 @@ function stackedBars(o) {
   });
 }
 
-// ── Home ─────────────────────────────────────────────────────────────
+// ── Status and learning ────────────────────────────────────────────
 
 const STATUS = {
-  watching: { word: "Watching", tone: "note", line: "Monitoring only. The thermostat is not changed." },
-  learning: { word: "Learning", tone: "note", line: "Control is on. Setpoints start when the model has enough data." },
+  watching: { word: "Watching", tone: "note", line: "The thermostat is not changed." },
+  learning: { word: "Learning", tone: "note", line: "Control is on. Setpoints start once the model has enough data." },
   controlling: { word: "Controlling", tone: "ok", line: "Setting the thermostat within your comfort range." },
   paused: { word: "Paused", tone: "warn", line: "The thermostat is following its own schedule." },
-  overridden: { word: "Overridden", tone: "warn", line: "The thermostat was changed by hand. Control resumes after the grace period." },
+  overridden: { word: "Overridden", tone: "warn", line: "Changed by hand. Control resumes after the grace period." },
 };
 const BASIS = {
   thermostat: "Forecast based on the thermostat's schedule.",
@@ -619,39 +601,14 @@ const BASIS = {
 };
 const ACTION = { heating: "heating", preheating: "preheating", defrosting: "defrosting", cooling: "cooling", idle: "idle", fan: "fan only", off: "off", drying: "drying" };
 
-function statusCard(d, ctl) {
-  const N = d.now || {};
-  const st = STATUS[N.status] || { word: N.status || "Starting", tone: "note", line: "Waiting for data." };
-  const lines = [st.line];
-  if (N.status === "controlling") {
-    const nx = nextChange(d);
-    if (nx) lines.push(`Next: ${setpoint(nx.v)} at ${clock(nx.t)}.`);
-  }
-  const basis = BASIS[(d.schedule || {}).basis];
-  const facts = [];
-  if (num(N.indoor) != null) facts.push(`Inside ${temp(N.indoor)}`);
-  if (num(N.outdoor) != null) facts.push(`outside ${temp(N.outdoor, 0)}`);
-  const sp = num(N.setpoint_low) != null && num(N.setpoint_high) != null ? `${setpoint(N.setpoint_low)} to ${setpoint(N.setpoint_high)}` : num(N.setpoint) != null ? setpoint(N.setpoint) : null;
-  if (sp) facts.push(`thermostat set to ${sp}`);
-  if (ACTION[N.hvac_action]) facts.push(N.aux_active ? `${ACTION[N.hvac_action]} with backup heat` : ACTION[N.hvac_action]);
-  let action = "";
-  if (ctl) {
-    const on = ctl.state === "on";
-    const busy = ctl.state !== "on" && ctl.state !== "off";
-    action = `<div class="status-action">
-      <button class="btn${on ? "" : " primary"}" type="button" data-control="${on ? "off" : "on"}"${busy ? " disabled" : ""}>${on ? "Turn off control" : "Turn on control"}</button>
-      <div class="hint">${on ? "Returns to monitoring only." : "Sets the thermostat within your comfort range."}</div>
-    </div>`;
-  }
-  return `<section class="card status tone-${st.tone}">
-    <div class="status-main">
-      <div class="status-word"><span class="dot" aria-hidden="true"></span>${esc(st.word)}</div>
-      <p class="status-line">${lines.map(esc).join(" ")}</p>
-      ${basis ? `<p class="hint">${esc(basis)}</p>` : ""}
-      ${facts.length ? `<p class="facts">${esc(facts.join(", "))}.</p>` : ""}
-    </div>
-    ${action}
-  </section>`;
+/** What Turn on control would do: the range it keeps to now, from the plan's own comfort band. */
+function wouldKeep(d) {
+  const now = Date.now();
+  const live = ((d.schedule || {}).forecast || []).find((p) => Date.parse(p.time) + HOUR > now);
+  const lo = live && num(live.comfort_min);
+  const hi = live && num(live.comfort_max);
+  if (lo == null || hi == null) return "Holds your comfort range.";
+  return `Would hold ${setpoint(lo)} to ${setpoint(hi)} now. Range: Configure → The plan.`;
 }
 
 function alerts(d) {
@@ -663,27 +620,6 @@ function alerts(d) {
   if (I.outdoor && I.outdoor.stale) out.push(["warn", "The outdoor temperature reading is stale. Using the forecast."]);
   for (const line of outlookLines(d)) out.push(["note", line]);
   return out.map(([tone, text]) => `<div class="alert tone-${tone}" role="status"><span class="dot" aria-hidden="true"></span>${esc(text)}</div>`).join("");
-}
-
-function todaySoFar(d) {
-  const N = d.now || {};
-  const date = (d.generated || "").slice(0, 10);
-  const t = d.today && d.today.d === date ? d.today : null;
-  const h = d.recent && d.recent.hour && String(d.recent.hour[0]).slice(0, 10) === date ? d.recent.hour : null;
-  const heat = (t ? t.heat : 0) + (h ? (num(h[3]) || 0) / 60 : 0);
-  const cool = (t ? t.cool : 0) + (h ? (num(h[4]) || 0) / 60 : 0);
-  const aux = (t ? t.aux : 0) + (h ? (num(h[5]) || 0) / 60 : 0);
-  const energy = num(N.energy_today_kwh);
-  const source = { measured: "metered", mixed: "partly metered", estimated: "estimated from runtime" }[N.energy_source] || "";
-  const rate = num(N.rate);
-  const runSub = aux > 0.05 ? `${fmt(aux, 1)} h backup heat` : heat + cool < 0.05 ? "not yet today" : cool > heat ? "cooling" : "heating";
-  const list = [
-    tile("Ran", fmt(heat + cool, 1), { unit: "h", sub: esc(runSub) }),
-    tile("Energy", fmt(energy, energy != null && energy < 10 ? 1 : 0), { unit: "kWh", sub: esc(source) }),
-    rate != null ? tile("Cost", money(N.cost_today), { sub: `at ${money(rate, 3)} per kWh` }) : "",
-  ];
-  const hint = rate == null ? note(`For cost, add an electricity rate under ${esc(SETTINGS)}.`) : "";
-  return card("Today so far", `<div class="tile-grid">${list.join("")}</div>${hint}`);
 }
 
 function figure(name, value, sub, noteText) {
@@ -724,7 +660,7 @@ function degreeAgrees(deg) {
 function twinEvidence(tw) {
   if (!tw) return "No twin data yet.";
   if (!TRUSTED.includes(tw.grade) || num(tw.gain) == null) return twinReason(tw);
-  return `Modeled. The twin is within ${fmt(Math.abs(tw.gain - 1) * 100, 0)}% of your meter over ${plural(tw.days || 0, "day", "days")}.`;
+  return `Modeled; within ${fmt(Math.abs(tw.gain - 1) * 100, 0)}% of your meter over ${plural(tw.days || 0, "day", "days")}.`;
 }
 
 /** The two savings figures: [name, value, sub] each, shared by Home and Savings. */
@@ -754,16 +690,6 @@ function savingsFigures(d) {
     out.push([effName, amount(eff.kwh, eff.cost, d), text]);
   }
   return out;
-}
-
-function savingsHome(d) {
-  const tw = d.twin;
-  if (!tw) return card("Savings", empty("No twin data yet."));
-  const figs = savingsFigures(d).map(([name, value, sub]) => figure(name, value, "", esc(sub))).join("");
-  const link = `<button class="link" type="button" data-goto="savings" data-open="savings-twin">How we know</button>`;
-  // Until the twin is trusted the figures already say why; the line would say it twice.
-  const line = TRUSTED.includes(tw.grade) && num(tw.gain) != null ? esc(twinEvidence(tw)) + " " : "";
-  return card("Savings", `<div class="figs two">${figs}</div><p class="evidence">${line}${link}</p>`);
 }
 
 function learningCard(d) {
@@ -843,7 +769,7 @@ function learningCard(d) {
   const line = !left.length ? "Learning is complete." : `${fmt(all.length - left.length, 0)} of ${fmt(all.length, 0)} steps done. ${last.text}${last.est ? ` ${last.est[0].toUpperCase()}${last.est.slice(1)}.` : ""}`;
   return card("Learning", details("home-learning", line.replace(/&[a-z]+;/g, ""), `<ol class="stages">${html}</ol>`, !settled), {
     cls: "details-card",
-    help: "Coverage is the share of your outdoor temperature range with enough measurements. The twin needs about a month before it reports savings.",
+    help: "Coverage: share of your outdoor temperature range with enough measurements. Savings need about a month.",
     docs: true,
   });
 }
@@ -872,9 +798,9 @@ function eraFigure(d, key) {
   const name = key === "heat" ? "Heating" : "Cooling";
   const days = plural(r.days || 0, "day", "days");
   if (!era.trusted && num(era.mixed_days) > 7)
-    return [name, NONE, `Entered ${fmt(era.mixed_days, 0)} days after the work, so the old model had already learned the changed house.`];
-  if (!era.trusted) return [name, NONE, "The model of the house before was not checked well enough to compare."];
-  if (!r.days) return [name, NONE, r.outside_range ? "Weather the house before was never seen in. No fair comparison yet." : "No days to compare yet."];
+    return [name, NONE, `Entered ${fmt(era.mixed_days, 0)} days after the work. The old model had already learned the changed house.`];
+  if (!era.trusted) return [name, NONE, "The earlier model was not checked well enough to compare."];
+  if (!r.days) return [name, NONE, r.outside_range ? "No comparison yet: weather the earlier house never saw." : "No days to compare yet."];
   if (!r.settled) return [name, NONE, r.days_needed ? `${plural(r.days_needed, "more day", "more days")} needed.` : `Too small to tell yet, ${days}.`];
   const less = r.saved_kwh >= 0;
   return [name, `${fmt(Math.abs(r.pct) * 100, 0)}% ${less ? "less" : "more"}`, `${amount(Math.abs(r.saved_kwh), r.saved_cost == null ? null : Math.abs(r.saved_cost), d)} ${less ? "saved" : "more"} over ${days}.`];
@@ -889,10 +815,10 @@ function eraEvidence(d) {
   const cp = d.checkpoint || {};
   const era = (d.twin || {}).era || {};
   const g = num(era.prior_gain);
-  const checked = era.trusted && g != null ? ` That model was within ${fmt(Math.abs(g - 1) * 100, 0)}% of your meter.` : "";
+  const checked = era.trusted && g != null ? ` Earlier model: within ${fmt(Math.abs(g - 1) * 100, 0)}% of your meter.` : "";
   const meter = Object.entries(cp.meter || {}).find(([, m]) => m.settled);
-  const cross = meter ? ` The meter alone reads ${fmt(Math.abs(meter[1].pct) * 100, 0)}% ${meter[1].pct >= 0 ? "less" : "more"} per degree-day.` : "";
-  return `The house as it was, modeled on the same days and settings, against what you used.${checked}${cross}`;
+  const cross = meter ? ` Meter alone: ${fmt(Math.abs(meter[1].pct) * 100, 0)}% ${meter[1].pct >= 0 ? "less" : "more"} per degree-day.` : "";
+  return `Earlier house modeled on the same days and settings, against actual use.${checked}${cross}`;
 }
 
 function checkpointWhen(cp) {
@@ -944,7 +870,7 @@ function checkpointCard(d) {
     (figs.length ? `<div class="figs two">${figs.map(([n, v, s]) => figure(n, v, "", esc(s))).join("")}</div>` : "") +
       facts +
       `<p class="evidence">${esc(checkpointWhen(cp))}${relearn.length ? ` Still learning: ${esc(relearn.join("; "))}.` : ""}${esc(combined)}</p>`,
-    { meta: esc(dateLabel(cp.date)), help: "A checkpoint marks a change to the house or its equipment. The figures compare the house as it was with the house as it is, on the same days, weather and settings." },
+    { meta: esc(dateLabel(cp.date)), help: "A checkpoint marks a change to the house or its equipment. Before and after are compared on the same days, weather and settings." },
   );
 }
 
@@ -972,12 +898,12 @@ function checkpointProof(d) {
   const body =
     `<p class="note">${esc(eraEvidence(d))}</p>` +
     (units.length ? table(["", "Days", ["House before", "num"], ["Used", "num"], ["Difference", "num"], ["Cost", "num"], ["CO₂", "num"], ["Margin", "num"]], units) : "") +
-    (skipped ? `<p class="note">${plural(skipped, "day", "days")} left out: weather the house before was never seen in.</p>` : "") +
-    (meter.length ? `<p class="note">The meter alone, per degree-day. It cannot tell a change in settings from a change in the house, so it is the cross-check.</p>` + table(["", "Days before / after", ["Before", "num"], ["After", "num"], ""], meter) : "") +
+    (skipped ? `<p class="note">${plural(skipped, "day", "days")} left out: weather the earlier house never saw.</p>` : "") +
+    (meter.length ? `<p class="note">Meter alone, per degree-day. A cross-check only: it includes any change in settings.</p>` + table(["", "Days before / after", ["Before", "num"], ["After", "num"], ""], meter) : "") +
     (cp.note ? `<p class="note">Note: ${esc(cp.note)}</p>` : "") +
     (earlier.length ? `<p class="note">Earlier: ${earlier.join("; ")}.</p>` : "") +
-    `<p class="note">${cp.can_undo ? "Recorded by mistake? The remove_checkpoint action takes it back and restores the earlier model." : "Add another under Changed the house, below."}</p>`;
-  return ["house-checkpoint", `Since ${cp.label}: how it is measured`, body];
+    `<p class="note">${cp.can_undo ? "To undo: the remove_checkpoint action restores the earlier model." : "Add another under Record a change to the house."}</p>`;
+  return ["house-checkpoint", `Since ${cp.label}: method`, body];
 }
 
 // ── What is coming, what to change, which rate plan ─────────────────
@@ -1003,7 +929,7 @@ function outlookLines(d) {
   const w = O.windows;
   if (w && w.on) {
     const hours = num(w.hours) ? ` for about the next ${plural(w.hours, "hour", "hours")}` : "";
-    out.push(`It is ${tempDiff(w.gap_f, 0)} cooler outside${hours}. Open windows would cool the house for nothing.`);
+    out.push(`It is ${tempDiff(w.gap_f, 0)} cooler outside${hours}. Open windows would cool the house for free.`);
   }
   return out;
 }
@@ -1034,25 +960,6 @@ function adviceText(i, d) {
   }
 }
 
-function adviceCard(d) {
-  const A = d.advice;
-  const tw = d.twin;
-  // One degree alone is already a tile on the Savings tab.
-  if (!A || !tw || !(A.items || []).some((i) => i.key !== "degree")) return "";
-  const rows = A.items
-    .map((i) => {
-      const [what, cost] = adviceText(i, d);
-      return `<li><div><div class="adv-what">${esc(what)}</div>${cost ? `<div class="adv-cost">${esc(cost)}</div>` : ""}</div><div class="adv-value">${amount(i.saved_kwh, i.saved_cost, d)}</div></li>`;
-    })
-    .join("");
-  const link = `<button class="link" type="button" data-goto="savings" data-open="savings-advice">How we know</button>`;
-  const days = Math.max(...A.items.map((i) => num(i.days) || 0));
-  return card("What would save most", `<ol class="advice">${rows}</ol><p class="evidence">Modeled: your last ${plural(days, "day", "days")} run again with one thing changed. ${link}</p>`, {
-    meta: "a month of recent weather",
-    help: "Each line is the twin running your last few weeks again with one thing changed, against the same days as they were. A saving smaller than the twin can tell over those days is left out.",
-  });
-}
-
 /** Every change the twin tried, for the drawer. */
 function adviceTable(d) {
   const A = d.advice;
@@ -1064,30 +971,9 @@ function adviceTable(d) {
   const rows = [...(A.items || []).map((i) => row(i, "saves")), ...(A.small || []).map((i) => row(i, i.unchecked ? "backup heat not checked yet" : "too small to tell yet")), ...(A.costs || []).map((i) => row(i, i.real ? "uses more" : "too small to tell yet"))];
   if (!rows.length) return empty("No changes tried yet.");
   return (
-    `<p class="note">One month of the recent weather. A change counts when it moves the energy by at least ${fmt((num(A.miss) || 0) * 100, 1)}%. Below that, the twin's day to day error can flip the answer.</p>` +
+    `<p class="note">One month of recent weather. A change counts at ${fmt((num(A.miss) || 0) * 100, 1)}% of energy or more, the twin's day-to-day error.</p>` +
     table(["Change", ["Saved a month", "num"], ["Energy", "num"], ["Share", "num"], ["Backup heat, h a day", "num"], ["Off setpoint, h a day", "num"], ""], rows)
   );
-}
-
-/** What the replayed history already shows, until the twin has figures of its own. */
-function historyCard(d) {
-  const tw = d.twin;
-  if (tw && TRUSTED.includes(tw.grade)) return "";
-  const days = (d.days || []).filter((x) => x.out != null);
-  const cooling = sum(days.map((x) => x.cool)) > sum(days.map((x) => x.heat));
-  const ran = (x) => (cooling ? x.cool : x.heat);
-  const active = days.filter((x) => ran(x) > 0.25);
-  if (days.length < 3 || !active.length) return "";
-  const hard = active.reduce((m, x) => (ran(x) > ran(m) ? x : m));
-  const auxDays = cooling ? [] : days.filter((x) => x.aux >= (d.aux_day_hours || 0.25));
-  const fit = !cooling && d.fit;
-  const figs = [
-    figure(cooling ? "Cooling a day" : "Heating a day", `${fmt(sum(active.map(ran)) / active.length, 1)} h`, "", esc(`over ${plural(active.length, "day", "days")}`)),
-    figure("Hardest day", `${fmt(ran(hard), 1)} h`, "", esc(`${dayLabel(hard.d)}, ${temp(hard.out, 0)} outside`)),
-    fit ? figure("Heating starts below", temp(fit.balance, 0), "", esc(`about ${fmt(perDegree(fit.slope), 2)} h more a day per degree`)) : "",
-    auxDays.length ? figure("Backup heat ran", plural(auxDays.length, "day", "days"), "", esc(`${fmt(sum(auxDays.map((x) => x.aux)), 1)} h in all`)) : "",
-  ].filter(Boolean);
-  return card("Your house so far", `<div class="figs">${figs.join("")}</div><p class="evidence">Measured from your thermostat's history. Savings figures follow once the twin is checked against your meter.</p>`);
 }
 
 // ── Forms: the panel's own way to call an action ─────────────────────
@@ -1115,7 +1001,7 @@ function form(key, service, fields, submit, o = {}) {
 
 function checkpointForm() {
   return (
-    `<p class="note">Records that the house or its equipment changed. The model starts learning the house again from that day, and the panel compares before with after. Earlier days are kept.</p>` +
+    `<p class="note">The model relearns the house from that day and compares before with after. Earlier days are kept.</p>` +
     form(
       "checkpoint",
       "add_checkpoint",
@@ -1127,7 +1013,7 @@ function checkpointForm() {
         { name: "note", label: "Note", wide: true },
       ],
       "Record the change",
-      { confirm: "The model starts again from that day. Press Confirm to record it.", done: "Recorded." },
+      { confirm: "The model relearns from that day. Press Confirm to record it.", done: "Recorded." },
     )
   );
 }
@@ -1135,7 +1021,7 @@ function checkpointForm() {
 function ratePlanForm(d) {
   const per = `${U.currency} per kWh`;
   return (
-    `<p class="note">Prices the energy this house really used, hour by hour, under your rates and under another plan. Nothing about the thermostat changes.</p>` +
+    `<p class="note">Your metered use, hour by hour, priced on both plans. The thermostat is not changed.</p>` +
     form(
       "rateplan",
       "compare_rate_plan",
@@ -1159,12 +1045,9 @@ function ratePlanForm(d) {
 }
 
 /** Your rates against another plan, on the hours this house really used. */
-function ratePlanCard(d) {
+function ratePlanFigures(d) {
   const R = d.rate_compare;
-  if (!R) {
-    if (!hasRate(d)) return "";
-    return card("Rate plans", details("savings-rateform", "Compare your rates with another plan", ratePlanForm(d)), { cls: "details-card" });
-  }
+  if (!R) return "";
   const cur = R.current || {};
   const oth = R.other || {};
   const diff = num(R.difference_per_month);
@@ -1174,15 +1057,8 @@ function ratePlanCard(d) {
   const peak = (oth.windows || []).find((w) => w.name === "peak");
   const what = R.scope === "home" ? "your whole-home meter" : "heating and cooling only";
   const year = R.full_year && num(R.difference_per_year) != null && !same ? ` Over the year, ${money(Math.abs(R.difference_per_year))} ${R.difference_per_year < 0 ? "less" : "more"}.` : "";
-  const line = `Priced hour by hour from ${what}, ${plural(R.days || 0, "day", "days")} to ${dateLabel(R.to)}.${peak && num(peak.share) != null ? ` ${fmt(peak.share * 100, 0)}% of the energy fell in its peak hours.` : ""}${year} Assumes you use power at the same times.`;
-  const name = oth.name || "Other plan";
-  const clear = `<button class="link" type="button" data-call="clear_rate_plan">Remove this comparison</button>`;
-  return card(
-    "Rate plans",
-    `<div class="figs two">${figure("Your rates", money(cur.per_month), "", "a month")}${figure(esc(name), money(oth.per_month), "", esc(verdict))}</div><p class="evidence">${esc(line)}</p>` +
-      `<div class="after">${details("savings-rateform", "Compare another plan", ratePlanForm(d) + `<p class="note">${clear}</p>`)}</div>`,
-    { meta: R.full_year ? "a full year" : `last ${plural(R.days || 0, "day", "days")}` },
-  );
+  const line = `Priced hour by hour from ${what}, ${plural(R.days || 0, "day", "days")} to ${dateLabel(R.to)}.${peak && num(peak.share) != null ? ` ${fmt(peak.share * 100, 0)}% of energy in peak hours.` : ""}${year} Same usage times assumed.`;
+  return `<div class="figs two">${figure("Your rates", money(cur.per_month), "", "a month")}${figure(esc(oth.name || "Other plan"), money(oth.per_month), "", esc(verdict))}</div><p class="evidence">${esc(line)}</p>`;
 }
 
 /** Each plan's windows, for the drawer. */
@@ -1196,60 +1072,32 @@ function ratePlanTable(d) {
     if (plan.fixed_cost) rows.push([esc(who), "fixed charge", "", "", "", money(plan.fixed_cost)]);
     rows.push({ cls: "strong", cells: [esc(who), "total", money(plan.avg_rate, 4), kwh(R.kwh, 0), "", money(plan.total)] });
   }
-  const hp = plans.every(([, plan]) => num(plan.hvac_cost) != null) ? `<p class="note">The heat pump's part of the energy: ${plans.map(([who, plan]) => `${money(plan.hvac_cost)} on ${esc(who === "Your rates" ? "your rates" : who)}`).join(", ")}.</p>` : "";
+  const hp = plans.every(([, plan]) => num(plan.hvac_cost) != null) ? `<p class="note">Heat pump share: ${plans.map(([who, plan]) => `${money(plan.hvac_cost)} on ${esc(who === "Your rates" ? "your rates" : who)}`).join(", ")}.</p>` : "";
   return table(["Plan", "Hours", ["Price per kWh", "num"], ["Energy", "num"], ["Share", "num"], ["Cost", "num"]], rows) + hp;
 }
 
-function renderHome(d, L, ctl) {
-  return statusCard(d, ctl) + alerts(d) + todaySoFar(d) + checkpointHome(d) + historyCard(d) + savingsHome(d) + adviceCard(d) + learningCard(d);
-}
-
-// ── Today ────────────────────────────────────────────────────────────
+// ── The two-day chart and the plan ─────────────────────────────────
 
 /** When heating or cooling starts next: the likely time, and the range it is sure of. */
-function startTile(d) {
+function startParts(d) {
   const s = (d.plan || {}).next_start;
-  if (!s) return "";
+  if (!s) return null;
   const now = Date.now();
   // To five minutes, the ends outwards: closer than that is not known.
   const [lo, at, hi] = [[s.earliest, Math.floor], [s.likely, Math.round], [s.latest, Math.ceil]].map(([v, to]) => (v ? to(Date.parse(v) / 300e3) * 300e3 : NaN));
-  if (hi < now) return "";
+  if (hi < now) return null;
   const name = s.mode === "cool" ? "Cooling starts next" : "Heat starts next";
   const from = lo <= now + 5 * 60e3 ? "now" : clock(lo);
-  if (!Number.isFinite(at)) return tile(name, from === "now" ? "Any time" : `After ${from}`, { sub: "or not at all in the next 12 hours" });
-  if (!Number.isFinite(hi)) return tile(name, clock(Math.max(at, now)), { sub: `could be any time from ${from}` });
-  return tile(name, clock(Math.max(at, now)), { sub: `between ${from} and ${clock(hi)}` });
+  if (!Number.isFinite(at)) return { name, value: from === "now" ? "Any time" : `After ${from}`, sub: "or not at all in the next 12 hours", at: false };
+  if (!Number.isFinite(hi)) return { name, value: clock(Math.max(at, now)), sub: `could be any time from ${from}`, at: true };
+  return { name, value: clock(Math.max(at, now)), sub: `between ${from} and ${clock(hi)}`, at: true };
 }
-
 /** How the ranges given for past starts did, for the drawer. */
 function startRecord(d) {
   const r = (d.plan || {}).next_start_record;
   if (!r) return "";
-  const off = num(r.typical_off_min) != null ? ` The start was typically ${plural(r.typical_off_min, "minute", "minutes")} from the likely time.` : "";
-  return note(`The range for the next start is meant to be right 8 times in 10. It was right ${fmt(r.within, 0)} of the last ${fmt(r.count, 0)} times.${off}`);
-}
-
-function todayTiles(d) {
-  const N = d.now || {};
-  const now = Date.now();
-  const fc = ((d.schedule || {}).forecast || []).map((p) => ({ t: Date.parse(p.time), in: num(p.indoor), out: num(p.outdoor), lo: num(p.comfort_min), hi: num(p.comfort_max) }));
-  const live = fc.find((p) => p.t + HOUR > now);
-  const soon = fc.filter((p) => p.t >= now && p.t <= now + 24 * HOUR);
-  const low = (key) => soon.filter((p) => p[key] != null).reduce((m, p) => (!m || p[key] < m[key] ? p : m), null);
-  const outLow = low("out");
-  const inLow = low("in");
-  const sp = num(N.setpoint_low) != null && num(N.setpoint_high) != null ? `${setpoint(N.setpoint_low)} to ${setpoint(N.setpoint_high)}` : setpoint(N.setpoint);
-  const running = ACTION[N.hvac_action] ? ACTION[N.hvac_action][0].toUpperCase() + ACTION[N.hvac_action].slice(1) : "";
-  const nx = (d.schedule || {}).basis === "plan" ? nextChange(d) : null;
-  return tiles([
-    tile("Indoor", fmt(tA(N.indoor), 1), { unit: unitName(), sub: live && live.lo != null && live.hi != null ? `comfort ${setpoint(live.lo)} to ${setpoint(live.hi)}` : "" }),
-    tile("Outdoor", fmt(tA(N.outdoor), 1), { unit: unitName(), sub: outLow ? `low ${temp(outLow.out, 0)} at ${clock(outLow.t)}` : "" }),
-    tile("Thermostat", sp, { sub: esc([running, N.aux_active ? "backup heat on" : ""].filter(Boolean).join(", ")) }),
-    nx
-      ? tile("Next change", clock(nx.t), { sub: `to ${setpoint(nx.v)}` })
-      : tile("Lowest indoor ahead", inLow ? temp(inLow.in) : NONE, { sub: inLow ? `at ${clock(inLow.t)}, forecast` : "" }),
-    startTile(d),
-  ]);
+  const off = num(r.typical_off_min) != null ? ` Typical miss: ${fmt(r.typical_off_min, 0)} min.` : "";
+  return note(`Range held ${fmt(r.within, 0)} of the last ${fmt(r.count, 0)} starts (target 8 in 10).${off}`);
 }
 
 /** True when the panel can show the plan beside the thermostat's own schedule. */
@@ -1276,19 +1124,19 @@ function planDifference(d) {
     }
   }
   const bits = [];
-  if (own.length && !diffs.length) bits.push("The plan asks for the same setpoints as your schedule.");
-  else if (diffs.length) bits.push(`The plan differs for ${plural(diffs.length, "hour", "hours")}, first at ${clock(diffs[0].t)}: ${setpoint(diffs[0].plan)} against your ${setpoint(diffs[0].own)}.`);
+  if (own.length && !diffs.length) bits.push("Same setpoints as your schedule.");
+  else if (diffs.length) bits.push(`${setpoint(diffs[0].plan)} instead of ${setpoint(diffs[0].own)} from ${clock(diffs[0].t)}, ${plural(diffs.length, "hour", "hours")} differ.`);
   const hrs = (m) => `${fmt(m / 60, 1)} h`;
   if (hours.length && fc.length && fc.every((p) => p.run != null)) {
     const a = sum(hours.map((h) => h.run));
     const b = sum(fc.map((p) => p.run));
-    bits.push(Math.abs(a - b) < 15 ? `Both run about ${hrs(b)}.` : `It runs ${hrs(a)} against ${hrs(b)}.`);
+    bits.push(Math.abs(a - b) < 15 ? `Same run time, ${hrs(b)}.` : `Runs ${hrs(a)} instead of ${hrs(b)}.`);
   }
   const low = (xs) => Math.min(...xs.map((x) => x.in).filter((v) => v != null));
   if (hours.length && fc.length) {
     const a = low(hours);
     const b = low(fc);
-    if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) >= 0.3) bits.push(`Lowest indoor ${temp(a, 1)} against ${temp(b, 1)}.`);
+    if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) >= 0.3) bits.push(`Indoor low ${temp(a, 1)} instead of ${temp(b, 1)}.`);
   }
   return bits.join(" ");
 }
@@ -1580,8 +1428,8 @@ function plannerPreview(d) {
   if (!P) return empty("No plan yet.");
   const applied = S.basis === "plan";
   const why = P.gate_open
-    ? `It priced ${plural(P.candidates_evaluated || (P.candidates || []).length, "schedule", "schedules")} and chose "${esc(P.chosen)}".`
-    : `It kept the flat schedule and searched no further: ${esc(P.gate_reason || "nothing to gain")}.`;
+    ? `${plural(P.candidates_evaluated || (P.candidates || []).length, "schedule", "schedules")} priced, "${esc(P.chosen)}" chosen.`
+    : `Flat schedule kept, no search: ${esc(P.gate_reason || "nothing to gain")}.`;
   // With prices that change through the day the planner ranks by cost, so cost leads.
   const priced = !!P.priced && (P.candidates || []).some((c) => num(c.cost) != null);
   const cands = (P.candidates || []).map((c) => ({
@@ -1602,7 +1450,7 @@ function plannerPreview(d) {
       return [clock(h.t), e ? setpoint(e.v) : NONE, temp(h.indoor, 1), applied || !own ? NONE : temp(own.v, 1), run];
     });
   return (
-    `<p class="note">${applied ? "This plan is being applied." : "Not applied. The forecast above follows the thermostat's own schedule; this is what the planner would do instead."} ${why}</p>` +
+    `<p class="note">${applied ? "Applied." : "Not applied."} ${why}</p>` +
     table(["Schedule", ...(priced ? [["Cost", "num"]] : []), ["kWh", "num"], ["Runs, min", "num"], ["Backup heat, min", "num"], ["Outside comfort, degree-min", "num"]], cands) +
     (rows.length ? table(["Hour", ["Plan setpoint", "num"], ["Plan indoor", "num"], ["Indoor on your settings", "num"], ["Plan runs", "num"]], rows) : "")
   );
@@ -1633,7 +1481,7 @@ function weatherServices(d) {
   const leads = w.sources[0].leads.map((l) => l.lead);
   const waiting = w.sources.length > 1 && w.days < w.days_needed
     ? ` It takes ${w.days_needed} days to compare them. So far: ${w.days}.`
-    : w.sources.length > 1 ? " A service that does clearly better takes over by itself." : "";
+    : w.sources.length > 1 ? " The more accurate service is used automatically." : "";
   const rows = w.sources.map((s) => [
     esc(s.name) + (s.entity_id === w.using ? '<span class="cell-sub">in use</span>' : ""),
     tempDiff(s.mae, 1),
@@ -1641,27 +1489,12 @@ function weatherServices(d) {
     ...leads.map((h) => { const l = s.leads.find((x) => x.lead === h); return l ? tempDiff(l.mae, 1) : NONE; }),
   ]);
   return (
-    `<p class="note">How far each outdoor forecast missed your outdoor sensor by.${using ? ` ${esc(using.name)} is in use.` : ""}${waiting}</p>` +
+    `<p class="note">Outdoor forecast error against your outdoor sensor.${using ? ` In use: ${esc(using.name)}.` : ""}${waiting}</p>` +
     table(["Service", ["Typical miss", "num"], ["Too warm or cold", "num"], ...leads.map((h) => [`${h} h ahead`, "num"])], rows)
   );
 }
 
-function renderToday(d, L) {
-  const tl = todayChart(d, L.full);
-  const basis = (d.schedule || {}).basis;
-  const btn = (key, text) => `<button class="seg-btn" type="button" data-view="${key}" aria-pressed="${(key === "plan") === !!tl.asPlan}">${text}</button>`;
-  const pick = tl.compare
-    ? `<div class="seg-row"><div class="seg" role="group" aria-label="Which forecast to show">${btn("own", "Your settings")}${btn("plan", "The plan")}</div><p class="seg-note">${esc(planDifference(d))}</p></div>`
-    : "";
-  return `${todayTiles(d)}
-    ${card("Last 24 hours and next 24", pick + tl.legend + tl.html, {
-      meta: tl.asPlan ? "forecast if the plan were applied" : basis === "thermostat" ? "forecast uses the thermostat's schedule" : basis === "passive" ? "forecast with the system off" : "",
-      help: "Indoor is the temperature the thermostat compares with its setpoint. Dashed lines are forecasts. The grey band is the comfort range and the blue band is where 9 in 10 readings landed at that lead time and hour of day. With rates that change through the day, the hours that cost most are shaded.",
-    })}
-    ${card("Details", details("today-planner", "What the planner weighed", plannerPreview(d)) + details("today-plan", "Plan, hour by hour", planTable(d)) + (startRecord(d) ? details("today-starts", "How sure the next start is", startRecord(d)) : "") + details("today-inputs", "Inputs", inputsTable(d)) + (weatherServices(d) ? details("today-weather", "Weather services compared", weatherServices(d)) : ""), { cls: "details-card" })}`;
-}
-
-// ── House ────────────────────────────────────────────────────────────
+// ── The house model ────────────────────────────────────────────────
 
 const MODES = [
   ["resist", "Drift, system off", "drift"],
@@ -1824,112 +1657,10 @@ function leadTable(ver) {
 /** How well the Today chart's forecast spread held the readings it was built from. */
 function spreadNote(sp) {
   if (!sp || num(sp.coverage) == null) return "";
-  return note(`The forecast spread on Today held ${pct(sp.coverage * 100)} of these readings. It is set by lead time and hour of day.`);
+  return note(`The forecast spread held ${pct(sp.coverage * 100)} of readings (target 90%).`);
 }
 
-function renderHouse(d, L) {
-  const M = d.model || {};
-  const ver = d.verification || {};
-  const leads = ver.leads || [];
-  const l1 = leads.find((l) => l.lead === 1);
-  const lLast = leads[leads.length - 1];
-  const checked = l1
-    ? `Indoor forecasts miss by about ±${tempDiff(l1.mae, 1)} an hour ahead${lLast && lLast !== l1 ? ` and ±${tempDiff(lLast.mae, 1)} at ${lLast.lead} hours` : ""}, over ${plural(Math.round(ver.span_days || 0), "day", "days")}.`
-    : "No forecast scores yet.";
-  // Days an earlier version summed do not say how much heat the house holds.
-  const again = ((d.twin || {}).model || {}).before_stored_heat
-    ? " The model was learned before it could tell how much heat your house holds. Import your thermostat history again to add that, every file you used before."
-    : "";
-  return `${tiles([
-    tile("Time constant", fmt(M.time_constant_h, 0), { unit: "h", sub: "drift toward outdoors" }),
-    M.aux_threshold_learned ? tile("Backup heat below", fmt(tA(M.aux_threshold), 0), { unit: unitName(), sub: M.aux_threshold_source === "thermostat" ? "thermostat setting" : "learned" }) : "",
-    tile("Model coverage", fmt(M.confidence, 0), { unit: "%", sub: "of your outdoor range measured" }),
-  ])}
-  ${checkpointCard(d)}
-  <div class="row">
-    ${card("Response to outdoor temperature", responseChart(d, L.full), {
-      help: "Each dot is the measured indoor change per hour at one outdoor temperature. Drift is with the system off. The strip below shows how many measurements each degree has.",
-    })}
-  </div>
-  ${card("Changed the house?", details("house-add-checkpoint", "Record new windows, insulation or equipment", checkpointForm()), { cls: "details-card" })}
-  ${howWeKnow(esc(checked + again), [
-    checkpointProof(d),
-    ["house-lead", "Forecast error by how far ahead", `<p class="note">Indoor forecast error by lead time, against assuming no change.${ver.samples ? ` ${fmt(ver.samples, 0)} samples.` : ""}</p>` + leadChart(ver, L.full, 220)],
-    ["house-bias-hour", "Bias by hour of day", `<p class="note">Actual minus forecast, one hour ahead. Below the line, the house was colder than forecast.</p>` + biasChart(ver.by_hour || [], "bias-hour", L.full, (r) => String(r.hour).padStart(2, "0"), 3)],
-    ["house-bias-out", "Bias by outdoor temperature", biasChart(ver.by_outdoor || [], "bias-out", L.full, (r) => temp(r.bin, 0), 1)],
-    ["house-leads", "Accuracy by lead time", leadTable(ver)],
-    ["house-params", "Parameters", paramsTable(d)],
-  ])}`;
-}
-
-// ── Energy ───────────────────────────────────────────────────────────
-
-function runtimeScatter(d, cooling, W) {
-  const auxHours = d.aux_day_hours || 0.25;
-  const fit = d.fit;
-  const pts = (d.days || [])
-    .filter((x) => x.out != null)
-    .map((x) => ({ day: x.d, x: tA(x.out), f: x.out, y: cooling ? x.cool : x.heat, aux: !cooling && x.aux >= auxHours, heat: x.heat, auxH: x.aux }));
-  if (pts.length < 3) return empty(`${plural(pts.length, "full day", "full days")} logged. Needs 3.`);
-  const step = U.celsius ? 5 : 10;
-  const xLo = Math.floor((Math.min(...pts.map((p) => p.x)) - 1) / step) * step;
-  const xHi = Math.ceil((Math.max(...pts.map((p) => p.x)) + 1) / step) * step;
-  const yHi = Math.max(4, Math.ceil(Math.max(...pts.map((p) => p.y)) * 1.1));
-  const useFit = fit && !cooling;
-  const under = (sx, sy, p) => {
-    if (!useFit) return "";
-    const f = (t) => Math.max(0, fit.intercept + fit.slope * Math.max(0, fit.balance - t));
-    const ts = [];
-    const fLo = Math.min(...pts.map((q) => q.f)) - 3;
-    const fHi = Math.max(...pts.map((q) => q.f)) + 3;
-    for (let t = fLo; t <= fHi; t += 0.5) if (f(t) <= yHi) ts.push(t);
-    const cy = (v) => Math.max(p.top, Math.min(p.bot, sy(v)));
-    const up = ts.map((t) => [sx(tA(t)), cy(f(t) + fit.sd)]);
-    const dn = ts.map((t) => [sx(tA(t)), cy(Math.max(0, f(t) - fit.sd))]).reverse();
-    return `<path d="${path(up.concat(dn))}Z" class="band"/><path d="${path(ts.map((t) => [sx(tA(t)), cy(f(t))]))}" class="ln sp thin"/>`;
-  };
-  const points = pts.map((p) => ({
-    x: p.x, y: p.y, r: p.aux ? 4.5 : 4,
-    cls: cooling ? "cool" : p.aux ? "aux ring" : "heat",
-    title: `${dayLabel(p.day)}: ${temp(p.f, 0)}, ${cooling ? fmt(p.y, 1) + " h" : fmt(p.heat, 1) + " h" + (p.auxH > 0.01 ? `, ${fmt(p.auxH, 1)} h of it with backup heat` : "")}`,
-  }));
-  const stats = useFit
-    ? `<div class="statline"><span>about ${fmt(perDegree(fit.slope), 2)} h more per day for each degree below ${temp(fit.balance, 0)}</span></div>`
-    : `<div class="statline"><span>${plural(pts.length, "day", "days")}</span>${cooling ? "" : "<span>the trend line needs 10 days</span>"}</div>`;
-  return (
-    legend(cooling ? [["k-dot k-cool", "Cooling day"]] : [["k-dot k-heat", "Heat pump only"], ["k-dot k-aux k-ring", "Backup heat ran"], useFit && ["k-sp", "Trend"], useFit && ["k-band", "Most days"]]) +
-    scatter({ key: "runtime", W, h: 250, label: "Daily running hours against mean outdoor temperature", x: { lo: xLo, hi: xHi, tick: (v) => `${tickLabel(v)}°` }, y: { lo: 0, hi: yHi, unit: "Hours per day" }, points, under }) +
-    stats
-  );
-}
-
-function monthsChart(d, W) {
-  const by = {};
-  for (const x of d.days || []) {
-    const k = x.d.slice(0, 7);
-    const m = (by[k] = by[k] || { heat: 0, aux: 0, cool: 0, n: 0 });
-    m.heat += x.heat;
-    m.aux += x.aux;
-    m.cool += x.cool;
-    m.n += 1;
-  }
-  const keys = Object.keys(by).sort().slice(-13);
-  if (!keys.length) return empty("No full days logged yet.");
-  const rows = keys.map((k, i) => {
-    const m = by[k];
-    const ms = dateMs(k + "-15");
-    const jan = k.slice(5, 7) === "01";
-    return {
-      tick: jan || i === 0 ? [U.fMonth.format(ms), k.slice(0, 4)] : U.fMonth.format(ms),
-      parts: [[Math.max(0, m.heat - m.aux), "fill heat"], [m.aux, "fill hatch"], [m.cool, "fill cool"]],
-      read: `${U.fMonthYear.format(ms)} · ${fmt(m.heat, 0)} h heating${m.aux >= 0.5 ? ` (${fmt(m.aux, 0)} h backup heat)` : ""}${m.cool >= 0.5 ? ` · ${fmt(m.cool, 0)} h cooling` : ""} · ${plural(m.n, "day", "days")}`,
-    };
-  });
-  return (
-    legend([["k-box k-heat", "Heating"], ["k-box k-hatch", "Backup heat"], ["k-box k-cool", "Cooling"]]) +
-    stackedBars({ key: "months", W, h: 200, unit: "Hours running", label: "Running hours by month", rows, slots: 6, totals: (v) => fmt(v, 0), yMin: 10, strong: (i) => keys[i].slice(5, 7) === "01" })
-  );
-}
+// ── Running hours, power and the meter ─────────────────────────────
 
 function heatmap(d, cooling, W) {
   const idx = cooling ? 4 : 3;
@@ -2063,13 +1794,13 @@ function powerChart(d, W) {
 /** What the heat pump draws at each outdoor temperature, learned from the whole-home meter. */
 function powerFit(d) {
   const p = d.power || {};
-  if (!p.meter) return empty("Set a whole-home energy statistic under Energy, price & carbon to learn what the heat pump draws.");
+  if (!p.meter) return empty(`Needs a whole-home energy statistic: ${SETTINGS}.`);
   const behind = num(p.meter_lag_hours) == null ? "" : `meter ${fmt(p.meter_lag_hours, 0)} h behind`;
   const trouble = p.meter_error === "no_data" ? "the statistic has no hourly data" : p.meter_error ? "the meter could not be read" : "";
   const f = p.fit;
   if (!f) {
     const have = `${plural(p.hours_recorded || 0, "hour", "hours")} recorded`;
-    return note(`Learning. It needs a week of meter data and 30 running hours. Importing thermostat history gets there at once. ${esc([have, trouble || behind].filter(Boolean).join(", "))}.`);
+    return note(`Learning. Needs a week of meter data and 30 running hours, or a thermostat history import. ${esc([have, trouble || behind].filter(Boolean).join(", "))}.`);
   }
   const band = (b) => (b.lo == null ? `below ${temp(b.hi, 0)}` : b.hi == null ? `${temp(b.lo, 0)} and up` : `${temp(b.lo, 0)} to ${temp(b.hi, 0)}`);
   const draw = (b) => `${fmt(b.kw, 2)} kW${num(b.se) != null ? ` ± ${fmt(2 * b.se, 2)}` : ""}${b.source === "borrowed" ? `<span class="cell-sub">from the nearest band</span>` : ""}`;
@@ -2077,7 +1808,7 @@ function powerFit(d) {
   for (const [label, bins] of [["Heating", f.heat || []], ["Cooling", f.cool || []]]) {
     for (const b of bins) if (num(b.kw) != null && (b.hours > 0 || b.source === "borrowed")) rows.push([label, band(b), draw(b), b.hours > 0 ? fmt(b.hours, 0) : NONE]);
   }
-  if (!rows.length) return note("The meter has not shown a usable draw yet.");
+  if (!rows.length) return note("No usable draw from the meter yet.");
   const facts = [];
   if (num(f.strip_kw) != null) facts.push(`<span>backup heat ${fmt(f.strip_kw, 1)} kW${num(f.strip_se) != null ? ` ± ${fmt(2 * f.strip_se, 1)}` : ""}, from ${fmt(f.strip_hours, 0)} h</span>`);
   for (const [name, s] of Object.entries(f.side || {})) if (num(s.kw) != null) facts.push(`<span>${esc(name.replace(/_/g, " "))} ${fmt(s.kw, 2)} kW</span>`);
@@ -2093,7 +1824,7 @@ function meterReview(d) {
   const p = d.power || {};
   const days = (p.review || []).slice(-10).reverse();
   if (!p.meter) return empty("Needs a whole-home energy statistic.");
-  if (!days.length) return note("Nothing yet. Each day is checked once its meter readings arrive.");
+  if (!days.length) return note("No days checked yet.");
   const hours = (h) => `${fmt(h, 1)} h`;
   const rows = days.map((r) => {
     const notes = [];
@@ -2130,101 +1861,29 @@ function meterCheck(d) {
     const diff = num(t.difference_pct) != null ? `, ${signed(t.difference_pct, 1)}% per degree-day` : "";
     lines.push(["A/B trial", `${esc(t.verdict || "")}${diff} (${fmt(t.optimizer_on_days || 0, 0)} days on, ${fmt(t.optimizer_off_days || 0, 0)} off)${t.active ? ", running" : ""}`]);
   } else {
-    lines.push(["A/B trial", "none run. The <span class=\"mono\">heatpump_optimizer.start_ab_trial</span> action alternates control on and off by day, the strongest check there is."]);
+    lines.push(["A/B trial", "none run. <span class=\"mono\">heatpump_optimizer.start_ab_trial</span> alternates control on and off by day."]);
   }
-  const why = m.agrees === false ? note("The savings figure is not confirmed by the meter.") : "";
+  const why = m.agrees === false ? note("Savings not confirmed by the meter.") : "";
   return `<div class="verdict tone-${verdict[0]}"><span class="mark" aria-hidden="true">${verdict[1]}</span>${esc(verdict[2])}</div><dl class="kv">${lines.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>${why}`;
 }
 
-function renderEnergy(d, L) {
-  const N = d.now || {};
-  const E = d.energy || {};
-  const P = d.power || {};
-  const m = d.meter_check;
-  const days = d.days || [];
-  const recent = days.slice(-30);
-  const cooling = sum(recent.map((x) => x.cool)) > sum(recent.map((x) => x.heat));
-  const cutoff = (d.generated || "").slice(0, 10);
-  const last30 = (E.days || []).filter((x) => dateMs(x.d) > dateMs(cutoff) - 30.5 * 24 * HOUR);
-  const per = perDegree(cooling ? E.kwh_per_cdd : E.kwh_per_hdd);
-  const energy = num(N.energy_today_kwh);
-  const intensity = num(N.co2_intensity);
-  const power = powerChart(d, L.half);
-  const metered = (E.days || []).filter((x) => x.out != null && x.kwh != null).length >= 3;
-  const t = (m && m.ab_trial) || {};
-  const checked = !!m && (m.agrees != null || num(m.measured_kwh) != null || t.active || t.completed);
-  const CO = (d.outlook || {}).cooler_outside;
-  const meterLine = !P.meter
-    ? "Energy is estimated from running hours. Add a whole-home energy statistic to check it against your meter."
-    : P.fit
-      ? `Power draw is fitted to ${plural(P.fit.days || 0, "day", "days")} of your whole-home meter.`
-      : "Learning the power draw from your whole-home meter.";
-  const checkCard = (W) => card("Meter check", meterCheck(d), {
-    help: "Compares metered energy on days with control against a weather-adjusted baseline from days without it, and checks the result against the twin. An A/B trial is a stronger check.",
-    docs: true,
-  });
-  return `${tiles([
-    tile("Last 30 days", last30.length ? fmt(sum(last30.map((x) => x.kwh)), 0) : NONE, { unit: last30.length ? "kWh" : "", sub: last30.length ? plural(last30.length, "metered day", "metered days") : "no metered days yet" }),
-    tile(cooling ? "Per cooling degree-day" : "Per heating degree-day", per ? fmt(per, 2) : NONE, {
-      unit: per ? "kWh" : "",
-      sub: per ? `per ${unitName()} degree-day, ${{ measured: "fitted to your meter", profile_seed: "estimated from the model" }[E.source] || ""}` : "",
-    }),
-    tile("Electricity rate", num(N.rate) != null ? money(N.rate, 3) : NONE, { sub: num(N.rate) != null ? "per kWh" : "not set" }),
-    intensity != null && energy != null ? tile("CO₂ today", co2(energy * intensity).replace(" CO₂", ""), { sub: `at ${fmt(intensity, 0)} g per kWh` }) : "",
-    cooling && CO && num(CO.share) >= 0.05 ? tile("Cooled while cooler outside", fmt(CO.share * 100, 0), { unit: "%", sub: `${fmt(CO.cooler_h, 0)} of ${fmt(CO.cooling_h, 0)} cooling hours, last ${fmt(CO.days, 0)} days` }) : "",
-  ])}
-  <div class="row r64">
-    ${card(`${cooling ? "Cooling" : "Heating"} hours against outdoor temperature`, runtimeScatter(d, cooling, L.wide64), {
-      help: "Each dot is a day. The line is the fitted trend. Ringed dots are days backup heat ran.",
-    })}
-    ${card("Running hours by month", monthsChart(d, L.side))}
-  </div>
-  ${flow(L, [
-    power && (() => card("Power draw by outdoor temperature", power, { help: "What the heat pump draws while running, worked out from your whole-home meter and the hours it ran. Energy, cost and CO₂ use these figures." })),
-    (W) => card(`${cooling ? "Cooling" : "Heating"} minutes by hour`, heatmap(d, cooling, W), { help: "Minutes run in each hour, last three weeks, with each day's total and mean outdoor temperature." }),
-    () => card("Morning warm-ups", recoveriesTable(d, L.narrow), { help: "Each morning a warm-up ran: start, duration, and whether the house was warm by the set time." }),
-    metered && ((W) => card("Metered energy against outdoor temperature", energyScatter(d, W), { help: "Each dot is a day of metered HVAC energy. Days without control form the baseline." })),
-    checked && checkCard,
-  ])}
-  ${howWeKnow(esc(meterLine), [
-    ["energy-power", "Power draw, band by band", powerFit(d)],
-    ["energy-review", "Meter review, day by day", `<p class="note">Once a day's meter readings arrive, its backup heat is checked against them. A flagged run the meter never saw is dropped. Hours nothing was watching are estimated. An hour that used far more than its backup heat explains is noted and kept out of what the power draw is learned from.</p>` + meterReview(d)],
-    !checked && ["energy-check", "Meter check", meterCheck(d)],
-  ])}`;
-}
+// ── The twin ───────────────────────────────────────────────────────
 
-// ── Savings ──────────────────────────────────────────────────────────
-
-function savingsTiles(d) {
-  const tw = d.twin;
-  const deg = tw.degree || {};
-  const cooling = deg.season === "cool";
-  const out = savingsFigures(d).map(([name, value, sub]) => tile(name, value, { sub: esc(sub.replace(/\.$/, "")) }));
-  if (!degreeAgrees(deg)) out.push(tile("One degree", NONE, { sub: "twin and meter disagree" }));
-  else {
-    // A degree more comfort, for today and for a month. The degree the other
-    // way is the same figure unless the twin says otherwise, so it rides along.
-    const up = deg.up || {};
-    const down = deg.down || {};
-    const more = cooling ? "1° cooler" : "1° warmer";
-    const less = cooling ? "1° warmer" : "1° cooler";
-    // In the unit the tile shows: money with a rate, otherwise kWh.
-    const shown = (w) => (hasRate(d) && num(w.today_cost) != null ? w.today_cost : w.today_kwh);
-    const a = num(shown(up));
-    const b = num(shown(down));
-    const same = a != null && b != null && Math.abs(a - b) <= 0.15 * Math.max(Math.abs(a), Math.abs(b), 1e-9);
-    const other = b == null ? "" : `${less} saves ${same ? "the same" : amount(down.today_kwh, down.today_cost, d)}`;
-    if (num(up.today_kwh) != null) out.push(tile(`${more}, today`, amount(up.today_kwh, up.today_cost, d), { sub: esc(["all day", other].filter(Boolean).join(", ")) }));
-    else out.push(tile(`${more}, today`, NONE, { sub: "needs about 10 days this season" }));
-    if (num(up.month_kwh) != null) {
-      const share = num(up.month_share);
-      const of = share == null ? "" : `${fmt(share * 100, 0)}% of ${cooling ? "cooling" : "heating"}`;
-      out.push(tile(`${more}, a month`, amount(up.month_kwh, up.month_cost, d), { sub: esc([of, "recent weather"].filter(Boolean).join(", ")) }));
-    }
-  }
-  const life = tw.lifetime;
-  if (life && num(life.kwh) != null && life.days) out.push(tile("Saved, all time", amount(life.kwh, life.cost, d), { sub: life.since ? `since ${dateLabel(life.since)}` : "" }));
-  return tiles(out);
+/** The warm-ups in a few sentences: how many ran, whether they made their time, what they needed. */
+function recoveriesSummary(d) {
+  const logged = (d.recoveries || []).slice(-21);
+  const ran = logged.filter((r) => r.minutes == null || r.minutes > 5);
+  if (!ran.length) return "";
+  const warm = logged.length - ran.length;
+  const lines = [`${plural(ran.length, "warm-up", "warm-ups")} in the last ${plural(logged.length, "morning", "mornings")}${warm ? `, the other ${warm} already warm` : ""}.`];
+  const timed = ran.filter((r) => r.deadline && r.arrived);
+  const late = timed.map((r) => Math.round((stampMs(r.arrived) - stampMs(r.deadline)) / 60e3)).filter((m) => m > 0);
+  if (timed.length) lines.push(late.length ? `${late.length} of ${timed.length} late, by up to ${fmt(Math.max(...late), 0)} min.` : "All on time.");
+  const took = ran.map((r) => num(r.minutes)).filter((m) => m != null);
+  if (took.length) lines.push(`${fmt(Math.min(...took), 0)} to ${fmt(Math.max(...took), 0)} min each.`);
+  const strips = ran.filter((r) => r.aux > 0.5);
+  if (strips.length) lines.push(`Backup heat in ${strips.length}, ${fmt(sum(strips.map((r) => r.aux)), 0)} min total.`);
+  return `<p class="answer">${lines.map(esc).join(" ")}</p>`;
 }
 
 /** The same figures in every unit, for the drawer. */
@@ -2337,7 +1996,7 @@ function degreeChart(tw, W, d) {
     legend([up.length && [cooling ? "k-dot k-cool" : "k-dot k-heat", "Twin, real days grouped by outdoor temperature"], fit && ["k-sp", "Your meter's trend"]]) +
     drawn +
     (lines.length ? `<div class="statline">${lines.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : "") +
-    (k != null && !degreeAgrees(deg) ? note(`The twin puts a degree at ${fmt(k, 1)} times what your meter's trend does. Unsettled, so no single figure is shown.`) : "")
+    (k != null && !degreeAgrees(deg) ? note(`Twin: ${fmt(k, 1)}× your meter's trend per degree. Not settled, so no single figure.`) : "")
   );
 }
 
@@ -2390,7 +2049,7 @@ function setbackChart(tw, W, d) {
   const best = solid.reduce((a, r) => (a == null || month(r) > month(a) ? r : a), null);
   const lines = [];
   if (!best) lines.push("Too small to tell yet at any depth.");
-  else if (month(best) <= 0) lines.push("No depth saved on these days: warming back up took more than the setback saved.");
+  else if (month(best) <= 0) lines.push("No depth saved: warming back up used more than the setback saved.");
   else {
     const hold = num(sb.hold_kwh);
     const of = hold > 0 ? `, ${fmt((100 * best.saved_kwh) / hold, best.saved_kwh / hold < 0.1 ? 1 : 0)}% of ${cooling ? "cooling" : "heating"}` : "";
@@ -2398,11 +2057,11 @@ function setbackChart(tw, W, d) {
     // A curve that goes flat: the deeper setpoints were never reached.
     const flatPast = deeper.length && deeper.every((r) => Math.abs(month(r) - month(best)) <= 0.05 * Math.abs(month(best)));
     if (!deeper.length) lines.push(`Deeper kept saving, up to ${show(month(best))} a month at ${best.depth}°${of}.`);
-    else if (flatPast) lines.push(`Saves ${show(month(best))} a month from ${best.depth}° on${of}. Deeper changes nothing: the house never cools that far.`);
-    else lines.push(`Saves most at ${best.depth}°, ${show(month(best))} a month${of}. Deeper gives it back warming up.`);
+    else if (flatPast) lines.push(`Saves ${show(month(best))} a month from ${best.depth}° on${of}. The house never cools further.`);
+    else lines.push(`Saves most at ${best.depth}°, ${show(month(best))} a month${of}. Deeper loses it warming back up.`);
   }
   if (num(deep.aux_h) != null && num(flat.aux_h) != null && deep.aux_h - flat.aux_h >= 0.05) lines.push(`Backup heat: ${fmt(flat.aux_h, 1)} h a day with no setback, ${fmt(deep.aux_h, 1)} h at ${deep.depth}°.`);
-  if (num(deep.late_h) != null && num(flat.late_h) != null && deep.late_h - flat.late_h >= 0.5) lines.push(`At ${deep.depth}° the house is over 1° below ${setpoint(sb.comfort_f)} for ${fmt(deep.late_h - flat.late_h, 1)} h more a day.`);
+  if (num(deep.late_h) != null && num(flat.late_h) != null && deep.late_h - flat.late_h >= 0.5) lines.push(`At ${deep.depth}°: ${fmt(deep.late_h - flat.late_h, 1)} h more a day over 1° below ${setpoint(sb.comfort_f)}.`);
   return drawn + `<div class="statline">${lines.map((t) => `<span>${esc(t)}</span>`).join("")}</div>`;
 }
 
@@ -2502,49 +2161,669 @@ function armsTable(tw) {
   );
 }
 
-function renderSavings(d, L) {
+// ── The page ─────────────────────────────────────────────────────────
+// One page, three questions, each with its answer written above its chart:
+// what happened and what comes next, how the house behaves in any weather,
+// and what would change the bill. What the software knows about itself is
+// one click down, in a drawer that is only drawn once it is opened.
+
+let RANGE = "days"; // the timeline's zoom: "days", "weeks" or "months"
+let LENS = "cost"; // the house chart's view: "cost", "hours", "rates" or "power"
+let RECENT = false; // the house chart marks the last 30 days
+
+/** A drawer whose body is drawn when it is open. `body` is a function. */
+function lazy(key, summary, body) {
+  const on = OPEN.has(key);
+  return `<details data-key="${key}" data-lazy="1"${on ? " open" : ""}><summary>${esc(summary)}</summary>${on ? `<div class="details-body">${body()}</div>` : ""}</details>`;
+}
+function drawers(list) {
+  return (list || []).filter(Boolean).map(([key, name, body]) => lazy(key, name, typeof body === "function" ? body : () => body)).join("");
+}
+/** One question: its title, a way to change the view, the answer in a sentence, the chart, the drawers. */
+function section(id, title, o) {
+  return `<section class="card sec" id="sec-${id}"><div class="sec-head"><h2>${esc(title)}</h2>${o.pick || ""}</div>${o.answer ? `<p class="answer">${o.answer}</p>` : ""}${o.body || ""}${drawers(o.more)}</section>`;
+}
+function seg(attr, current, options, name) {
+  if (options.length < 2) return "";
+  return `<div class="seg" role="group" aria-label="${esc(name)}">${options.map(([k, n]) => `<button class="seg-btn" type="button" data-${attr}="${k}" aria-pressed="${current === k}">${esc(n)}</button>`).join("")}</div>`;
+}
+
+/** kW drawn while heating, cooling and on backup heat, once they are known. */
+function draws(d) {
+  const w = (d.twin || {}).watts || {};
+  const strip = num(((d.power || {}).fit || {}).strip_kw);
+  const heat = num(w.heat);
+  const cool = num(w.cool);
+  if (heat == null && cool == null) return null;
+  return { heat: (heat ?? cool) / 1000, cool: (cool ?? heat) / 1000, aux: num(w.aux) != null ? w.aux / 1000 : strip || 0 };
+}
+/**
+ * One unit for a day of running: money with a rate, kWh once the draw is
+ * known, hours until then. Backup heat runs on top of the compressor, so a
+ * day's backup hours are inside its heating hours.
+ */
+function dayUnit(d, hoursOnly = false) {
+  const kw = hoursOnly ? null : draws(d);
+  if (!kw)
+    return {
+      kind: "hours", heat: 1, cool: 1, axis: "Hours run per day", word: "Hours",
+      of: (x) => x.heat + x.cool, parts: (x) => [Math.max(0, x.heat - x.aux), x.aux, x.cool],
+      text: (v) => `${fmt(v, 1)} h`, whole: (v) => `${fmt(v, 0)} h`,
+    };
+  const rate = num((d.now || {}).rate) ?? num((d.twin || {}).rate);
+  const k = rate ?? 1;
+  const cost = rate != null;
+  return {
+    kind: cost ? "cost" : "kwh", heat: kw.heat * k, cool: kw.cool * k, axis: cost ? "Cost per day" : "kWh per day", word: cost ? "Cost" : "Energy",
+    of: (x) => (x.heat * kw.heat + x.cool * kw.cool + x.aux * kw.aux) * k,
+    parts: (x) => [x.heat * kw.heat * k, x.aux * kw.aux * k, x.cool * kw.cool * k],
+    text: (v) => (cost ? money(v) : kwh(v)), whole: (v) => (cost ? money(v, 0) : kwh(v, 0)),
+  };
+}
+/** Weighted least squares over [x, y, weight]; null when it cannot be fitted. */
+function fitLine(pts) {
+  const W = sum(pts.map((p) => p[2]));
+  if (pts.length < 3 || !(W > 0)) return null;
+  const mx = sum(pts.map((p) => p[0] * p[2])) / W;
+  const my = sum(pts.map((p) => p[1] * p[2])) / W;
+  const sxx = sum(pts.map((p) => p[2] * (p[0] - mx) ** 2));
+  if (!(sxx > 0)) return null;
+  const b = sum(pts.map((p) => p[2] * (p[0] - mx) * (p[1] - my))) / sxx;
+  return { b, at: (v) => my + b * (v - mx), zero: b ? mx - my / b : NaN };
+}
+/** Cooling hours a day against outdoor temperature (°F), from the warm days on record. */
+function coolingFit(d) {
+  const pts = (d.days || []).filter((x) => x.out != null && x.out >= 70 && (x.n == null || x.n >= 23)).map((x) => [x.out, x.cool, 1]);
+  if (pts.length < 8) return null;
+  const f = fitLine(pts);
+  return f && f.b > 0 && Number.isFinite(f.zero) ? { slope: f.b, balance: f.zero } : null;
+}
+/** Hours a day the weather alone explains at a mean outdoor temperature (°F): [heating, cooling], or null. */
+function usualHours(d, outF, cf) {
+  const f = d.fit;
+  if (!f && !cf) return null;
+  return [f ? Math.max(0, f.intercept + f.slope * Math.max(0, f.balance - outF)) : 0, cf ? Math.max(0, cf.slope * (outF - cf.balance)) : 0];
+}
+/** Mean outdoor temperature (°F) the forecast gives for the hours ahead. */
+function aheadOutdoor(d, now = Date.now()) {
+  const fc = ((d.schedule || {}).forecast || []).filter((p) => Date.parse(p.time) > now && num(p.outdoor) != null);
+  return fc.length >= 12 ? sum(fc.map((p) => p.outdoor)) / fc.length : null;
+}
+
+// ── Now ──────────────────────────────────────────────────────────────
+
+/** What is happening in one sentence, what comes next, and the control button. */
+function nowBlock(d, ctl) {
+  const N = d.now || {};
+  const st = STATUS[N.status] || { word: N.status || "Starting", tone: "note", line: "Waiting for data." };
+  const now = Date.now();
+  const say = [];
+  if (num(N.indoor) != null) say.push(`<b>${temp(N.indoor, 1)} inside</b>`);
+  if (num(N.outdoor) != null) say.push(`${temp(N.outdoor, 0)} out`);
+  if (ACTION[N.hvac_action]) say.push(esc(N.aux_active ? `${ACTION[N.hvac_action]} with backup heat` : ACTION[N.hvac_action]));
+  const spent = num(N.rate) != null && num(N.cost_today) != null ? `<b>${money(N.cost_today)}</b> today.` : num(N.energy_today_kwh) != null ? `<b>${kwh(N.energy_today_kwh)}</b> today.` : "";
+  const next = [];
+  const set = num(N.setpoint_low) != null && num(N.setpoint_high) != null ? `${setpoint(N.setpoint_low)} to ${setpoint(N.setpoint_high)}` : num(N.setpoint) != null ? setpoint(N.setpoint) : null;
+  if (set) next.push(`Thermostat ${set}.`);
+  if (N.status === "controlling") {
+    const nx = nextChange(d);
+    if (nx) next.push(`Next: ${setpoint(nx.v)} at ${clock(nx.t)}.`);
+  }
+  const sp = startParts(d);
+  if (sp) next.push(`${sp.name.replace(" starts next", " next")} ${sp.at ? "about " + sp.value : sp.value.toLowerCase()}, ${sp.sub}.`);
+  const cooling = isCooling(d);
+  const fc = ((d.schedule || {}).forecast || []).map((p) => ({ t: Date.parse(p.time), out: num(p.outdoor) })).filter((p) => p.t > now && p.out != null);
+  if (fc.length > 2 && num(N.outdoor) != null) {
+    const ext = fc.reduce((m, p) => ((cooling ? p.out > m.out : p.out < m.out) ? p : m));
+    if (Math.abs(ext.out - N.outdoor) >= 2) next.push(`Outdoor ${cooling ? "high" : "low"} ${temp(ext.out, 0)} at ${clock(ext.t)}.`);
+  }
+  const hint = num(N.rate) == null && num(N.energy_today_kwh) != null ? ` Add an electricity rate for cost: ${SETTINGS}.` : "";
+  let action = "";
+  if (ctl) {
+    const on = ctl.state === "on";
+    const busy = ctl.state !== "on" && ctl.state !== "off";
+    action = `<div class="status-action">
+      <button class="btn${on ? "" : " primary"}" type="button" data-control="${on ? "off" : "on"}"${busy ? " disabled" : ""}>${on ? "Turn off control" : "Turn on control"}</button>
+      <div class="hint">${on ? "Back to monitoring only." : esc(wouldKeep(d))}</div>
+    </div>`;
+  }
+  // With control off, the plan is not what happens: say what it would change, once, here.
+  const would = (!ctl || ctl.state === "off") && canCompare(d) ? planDifference(d) : "";
+  return `<section class="now tone-${st.tone}">
+    <div class="now-main">
+      <div class="status-word"><span class="dot" aria-hidden="true"></span>${esc(st.word)}<span class="status-note">${esc(st.line)}</span></div>
+      <p class="say">${say.join(", ")}${say.length ? "." : ""} ${spent}</p>
+      ${next.length || hint ? `<p class="next">${esc(next.join(" "))}${esc(hint)}</p>` : ""}
+      ${would ? `<p class="next">With control on: ${esc(would)} <button class="link" type="button" data-view="plan" data-range="days">Show on chart</button></p>` : ""}
+    </div>
+    ${action}
+  </section>`;
+}
+
+// ── What happened, and what comes next ───────────────────────────────
+
+/** The two-day view in a sentence: hours run, hours expected, and where the house ends up. */
+function daysAnswer(d, basisSaid = false) {
+  const now = Date.now();
+  const past = hourRows(d).filter((r) => r.t > now - 25 * HOUR && r.t <= now);
+  if (!past.length) return "";
+  const ran = sum(past.map((r) => r.heat + r.cool)) / 60;
+  const fc = ((d.schedule || {}).forecast || []).map((p) => ({ t: Date.parse(p.time), in: num(p.indoor), run: num(p.run_min) })).filter((p) => p.t > now && p.t <= now + 24 * HOUR);
+  const bits = [`Ran <b>${fmt(ran, 1)} h</b> in the last 24 h`];
+  if (fc.length && fc.every((p) => p.run != null)) bits[0] += `, <b>${fmt(sum(fc.map((p) => Math.min(60, p.run))) / 60, 1)} h</b> forecast for the next 24`;
+  const cooling = isCooling(d);
+  const ins = fc.filter((p) => p.in != null);
+  if (ins.length > 2) {
+    const ext = ins.reduce((m, p) => ((cooling ? p.in > m.in : p.in < m.in) ? p : m));
+    bits.push(`Indoor ${cooling ? "high" : "low"} ${temp(ext.in, 1)} at ${clock(ext.t)}`);
+  }
+  // The switch beside the chart already says which forecast this is.
+  const basis = basisSaid ? "" : BASIS[(d.schedule || {}).basis];
+  return `${bits.join(". ")}.${basis ? ` <span class="muted">${esc(basis)}</span>` : ""}`;
+}
+
+/** The last five weeks, a bar a day, with what that day's weather usually takes. */
+function weeksChart(d, W) {
+  const un = dayUnit(d);
+  const cf = coolingFit(d);
+  const days = (d.days || []).filter((x) => x.out != null).slice(-35);
+  const today = d.today && d.today.d && !days.some((x) => x.d === d.today.d) ? [{ ...d.today, open: true }] : [];
+  const rows = days.concat(today).map((x) => {
+    const u = usualHours(d, x.out, cf);
+    const [hp, bk, cl] = un.parts(x);
+    const part = x.open || (x.n != null && x.n < 23);
+    return { ...x, part, hp, bk, cl, total: hp + bk + cl, usual: u && !part ? u[0] * un.heat + u[1] * un.cool : null };
+  });
+  if (rows.length < 3) return { html: empty(`${plural(rows.length, "day", "days")} logged. Needs 3.`), answer: "" };
+  const outs = rows.map((x) => tA(x.out));
+  const step = U.celsius ? 5 : 10;
+  const oLo = Math.floor(Math.min(...outs) / step) * step;
+  const oHi = Math.max(oLo + step, Math.ceil(Math.max(...outs) / step) * step);
+  const hi = Math.max(un.kind === "hours" ? 4 : 1, ...rows.map((x) => Math.max(x.total, x.usual || 0))) * 1.1;
+  const read = (x) =>
+    [
+      `${dayLabel(x.d)}${x.part ? " (so far)" : ""}`,
+      un.text(x.total),
+      [x.heat > 0.05 ? `${fmt(x.heat, 1)} h heating` : "", x.aux > 0.05 ? `${fmt(x.aux, 1)} h backup heat` : "", x.cool > 0.05 ? `${fmt(x.cool, 1)} h cooling` : ""].filter(Boolean).join(", ") || "did not run",
+      `${temp(x.out, 0)} outside`,
+      x.usual != null ? `typical ${un.text(x.usual)}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const html =
+    legend([["k-box k-heat", "Heat pump"], rows.some((x) => x.bk > 0) && ["k-box k-hatch", "Backup heat"], rows.some((x) => x.cl > 0) && ["k-box k-cool", "Cooling"], rows.some((x) => x.usual != null) && ["k-sp", "Typical for the weather"], ["k-out", "Outside"]]) +
+    chart({
+      key: "weeks", W, label: `${un.word} per day and mean outdoor temperature, last five weeks`,
+      x: { band: rows.length, tick: (i) => U.fDate.format(dateMs(rows[i].d)) },
+      panes: [
+        { h: 52, lo: oLo, hi: oHi, ticks: [oLo, oHi], unit: `Outside ${unitName()}, daily mean`, tick: (v) => `${tickLabel(v)}°`, marks: (sx, sy) => `<path d="${path(rows.map((x, i) => [sx(i + 0.5), sy(tA(x.out))]))}" class="ln out"/>` },
+        {
+          h: 190, lo: 0, hi, unit: un.axis,
+          marks: (sx, sy) => {
+            const slot = sx(1) - sx(0);
+            const bw = Math.max(2, Math.min(34, slot - 4));
+            return rows
+              .map((x, i) => {
+                const cx = sx(i + 0.5);
+                let base = 0;
+                let out = "";
+                for (const [v, cls] of [[x.hp, "fill heat"], [x.bk, "fill hatch"], [x.cl, "fill cool"]]) {
+                  if (!(v > 0)) continue;
+                  out += rect(cx - bw / 2, sy(base + v), bw, Math.max(1, sy(base) - sy(base + v)), cls + (x.part ? " faint" : ""));
+                  base += v;
+                }
+                if (x.usual != null) out += hline(cx - bw / 2 - 1, cx + bw / 2 + 1, sy(x.usual), "usual");
+                return out;
+              })
+              .join("");
+          },
+        },
+      ],
+      stops: (sx) => rows.map((x, i) => [sx(i + 0.5), read(x)]),
+      rest: read(rows[rows.length - 1]),
+    });
+  const full = rows.filter((x) => !x.part);
+  const total = sum(full.map((x) => x.total));
+  const bits = [`<b>${un.whole(total)}</b> in ${plural(full.length, "day", "days")}`];
+  const judged = full.filter((x) => x.usual != null);
+  if (judged.length === full.length && full.length) bits[0] += `, ${un.whole(sum(judged.map((x) => x.usual)))} typical for the weather`;
+  const bk = sum(full.map((x) => x.bk));
+  if (bk > 0.02 * total && un.kind !== "hours") bits.push(`Backup heat <b>${un.whole(bk)}</b>`);
+  if (full.length) {
+    const top = full.reduce((m, x) => (x.total > m.total ? x : m));
+    bits.push(`Highest day ${dayLabel(top.d)}: ${un.text(top.total)} at ${temp(top.out, 0)}`);
+  }
+  return { html, answer: bits.join(". ") + "." };
+}
+
+/** Every month on record, heating, backup heat and cooling stacked. */
+function monthsCost(d, W) {
+  const un = dayUnit(d);
+  const by = {};
+  for (const x of d.days || []) {
+    const k = x.d.slice(0, 7);
+    const m = (by[k] = by[k] || { hp: 0, bk: 0, cl: 0, n: 0, out: 0, heat: 0, aux: 0, cool: 0 });
+    const [hp, bk, cl] = un.parts(x);
+    m.hp += hp;
+    m.bk += bk;
+    m.cl += cl;
+    m.n += 1;
+    m.out += x.out || 0;
+  }
+  const keys = Object.keys(by).sort().slice(-25);
+  if (!keys.length) return { html: empty("No full days logged yet."), answer: "" };
+  const rows = keys.map((k, i) => {
+    const m = by[k];
+    const ms = dateMs(k + "-15");
+    const jan = k.slice(5, 7) === "01";
+    return {
+      tick: jan || i === 0 ? [U.fMonth.format(ms), k.slice(0, 4)] : U.fMonth.format(ms),
+      parts: [[m.hp, "fill heat"], [m.bk, "fill hatch"], [m.cl, "fill cool"]],
+      read: [`${U.fMonthYear.format(ms)}${m.n < 28 ? ` (${plural(m.n, "day", "days")})` : ""}`, un.whole(m.hp + m.bk + m.cl), m.hp > 0 ? `heating ${un.whole(m.hp)}` : "", m.bk > 0 ? `backup heat ${un.whole(m.bk)}` : "", m.cl > 0 ? `cooling ${un.whole(m.cl)}` : "", `mean ${temp(m.out / m.n, 0)} outside`].filter(Boolean).join(" · "),
+    };
+  });
+  const html =
+    legend([["k-box k-heat", "Heat pump heating"], ["k-box k-hatch", "Backup heat"], ["k-box k-cool", "Cooling"]]) +
+    stackedBars({ key: "months", W, h: 210, unit: un.kind === "cost" ? "Cost per month, today's rate" : un.kind === "kwh" ? "kWh per month" : "Hours per month", label: `${un.word} by month`, rows, slots: 6, totals: (v) => fmt(v, 0), yMin: un.kind === "hours" ? 10 : 1, strong: (i) => keys[i].slice(5, 7) === "01" });
+  // The last twelve full months: the one in progress is left out.
+  const done = keys.slice(0, -1).slice(-12).map((k) => by[k]);
+  let answer = "";
+  if (done.length >= 12) {
+    const total = sum(done.map((m) => m.hp + m.bk + m.cl));
+    const bk = sum(done.map((m) => m.bk));
+    const bill = d.rate_compare && d.rate_compare.full_year && d.rate_compare.scope === "home" ? num((d.rate_compare.current || {}).total) : null;
+    answer = `<b>${un.whole(total)}</b> for heating and cooling, last 12 full months${un.kind === "cost" && bill ? `: ${fmt((total / bill) * 100, 0)}% of the ${money(bill, 0)} electric bill` : ""}.${bk > 0.02 * total && un.kind !== "hours" ? ` Backup heat <b>${un.whole(bk)}</b>.` : ""}`;
+  } else answer = `${plural(keys.length, "month", "months")} on record.`;
+  return { html, answer };
+}
+
+function timelineSection(d, L) {
+  const days = (d.days || []).filter((x) => x.out != null);
+  const months = new Set(days.map((x) => x.d.slice(0, 7))).size;
+  const ranges = [["days", "2 days"]];
+  if (days.length >= 3) ranges.push(["weeks", "5 weeks"]);
+  if (months >= 2) ranges.push(["months", "By month"]);
+  const range = ranges.some(([k]) => k === RANGE) ? RANGE : "days";
+  const recent = days.slice(-30);
+  const cooling = sum(recent.map((x) => x.cool)) > sum(recent.map((x) => x.heat));
+  let answer = "";
+  let body = "";
+  if (range === "days") {
+    const tl = todayChart(d, L.full);
+    const btn = (key, text) => `<button class="seg-btn" type="button" data-view="${key}" aria-pressed="${(key === "plan") === !!tl.asPlan}">${text}</button>`;
+    const pick = tl.compare ? `<div class="seg-row"><div class="seg" role="group" aria-label="Which forecast to show">${btn("own", "Your settings")}${btn("plan", "The plan")}</div><p class="seg-note">${tl.asPlan ? "Forecast with the plan applied." : "Forecast on your thermostat's schedule."}</p></div>` : "";
+    answer = daysAnswer(d, !!tl.compare);
+    body = pick + tl.legend + tl.html;
+  } else {
+    const c = range === "weeks" ? weeksChart(d, L.full) : monthsCost(d, L.full);
+    answer = c.answer;
+    body = c.html;
+  }
+  const warm = (d.recoveries || []).length || ((d.plan || {}).recovery || []).length;
+  return section("time", "Timeline", {
+    pick: seg("range", range, ranges, "Time range"),
+    answer,
+    body,
+    more: [
+      warm && ["energy-warmups", "Morning warm-ups", () => recoveriesSummary(d) + recoveriesTable(d, L.narrow)],
+      days.length >= 1 && ["energy-hours", `${cooling ? "Cooling" : "Heating"} minutes by hour, last 3 weeks`, () => heatmap(d, cooling, L.full)],
+      ["today-planner", "Planner options", () => plannerPreview(d)],
+      ["today-plan", "Plan by hour", () => planTable(d)],
+      startRecord(d) && ["today-starts", "Next-start accuracy", () => startRecord(d)],
+    ],
+  });
+}
+
+// ── How the house behaves in any weather ─────────────────────────────
+
+/** Every day on record as a dot: what it took against how cold or hot it was. */
+function dayScatter(d, W, un) {
+  const all = (d.days || []).filter((x) => x.out != null && (x.n == null || x.n >= 23));
+  if (all.length < 3) return { html: empty(`${plural(all.length, "full day", "full days")} logged. Needs 3.`), answer: "", chip: "" };
+  const now = Date.now();
+  const step = U.celsius ? 5 : 10;
+  const xs = all.map((x) => tA(x.out));
+  const xLo = Math.floor((Math.min(...xs) - 1) / step) * step;
+  const xHi = Math.ceil((Math.max(...xs) + 1) / step) * step;
+  const top = Math.max(...all.map(un.of));
+  const yHi = niceTicks(0, top * 1.05, 5).slice(-1)[0] >= top ? niceTicks(0, top * 1.05, 5).slice(-1)[0] : top * 1.08;
+  const cf = coolingFit(d);
+  const usual = (o) => {
+    const u = usualHours(d, o, cf);
+    return u ? u[0] * un.heat + u[1] * un.cool : null;
+  };
+  const auxDay = d.aux_day_hours || 0.25;
+  const cut = dateMs((d.generated || "").slice(0, 10)) - 30.5 * 24 * HOUR;
+  const isNew = (x) => dateMs(x.d) > cut;
+  const kind = (x) => (x.aux >= auxDay ? "aux" : x.cool > x.heat ? "cool" : "heat");
+  const point = (x) => ({
+    x: tA(x.out), y: Math.min(yHi, un.of(x)), r: RECENT && isNew(x) ? 5 : 3.5,
+    cls: kind(x) + (kind(x) === "aux" ? " ring" : "") + (RECENT ? (isNew(x) ? " new" : " dim") : ""),
+    title: [`${dayLabel(x.d)} ${U.fMonthYear.format(dateMs(x.d))}`, `${un.text(un.of(x))}, mean ${temp(x.out, 0)} outside`, [x.heat > 0.05 ? `${fmt(x.heat, 1)} h heating` : "", x.aux > 0.05 ? `${fmt(x.aux, 1)} h backup heat` : "", x.cool > 0.05 ? `${fmt(x.cool, 1)} h cooling` : ""].filter(Boolean).join(", "), usual(x.out) != null ? `Typical: ${un.text(usual(x.out))}` : ""].filter(Boolean).join("\n"),
+  });
+  const points = RECENT ? all.filter((x) => !isNew(x)).map(point).concat(all.filter(isNew).map(point)) : all.map(point);
+  const oN = aheadOutdoor(d, now);
+  const vN = oN == null ? null : usual(oN);
+  const hasAux = all.some((x) => x.aux >= auxDay);
+  const under = (sx, sy) => {
+    if (usual(50) == null) return "";
+    const fLo = Math.min(...all.map((x) => x.out)) - 2;
+    const fHi = Math.max(...all.map((x) => x.out)) + 2;
+    const line = [];
+    for (let t = fLo; t <= fHi; t += 0.5) if (usual(t) <= yHi) line.push([sx(tA(t)), sy(usual(t))]);
+    return `<path d="${path(line)}" class="ln sp"/>`;
+  };
+  // Drawn over the dots: the names of the two regimes, and where the next day lands.
+  const over = (sx, sy, p) => {
+    let out = "";
+    const f = d.fit;
+    if (f && hasAux) {
+      const cold = all.filter((x) => x.aux >= auxDay);
+      const tx = Math.min(f.balance - 8, Math.min(...cold.map((x) => x.out)) + 14);
+      out += label(sx(tA(tx)), Math.min(p.bot - 6, sy(usual(tx)) + 15), "heat pump alone", { anchor: "end", cls: "lab" });
+      const topDay = cold.reduce((m, x) => (un.of(x) > un.of(m) ? x : m));
+      out += label(sx(tA(topDay.out)) + 9, Math.max(p.top + 10, sy(Math.min(yHi, un.of(topDay))) + 4), "backup heat on top", { cls: "lab" });
+    }
+    if (vN != null && vN <= yHi && tA(oN) >= xLo && tA(oN) <= xHi) {
+      const px = sx(tA(oN));
+      const py = sy(vN);
+      const ly = Math.max(p.top + 12, py - 0.42 * (p.bot - p.top));
+      out += vline(px, ly + 4, py - 6, "lead") + `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5.5" class="pt next"/>` + label(px, ly, `next 24 h: ${un.text(vN)}`, { anchor: "middle", cls: "lab" });
+    }
+    return out;
+  };
+  const fit = d.fit;
+  const M = d.model || {};
+  const bits = [];
+  if (fit) bits.push(`Heats below <b>${temp(fit.balance, 0)}</b>: <b>${un.text(perDegree(fit.slope) * un.heat)}</b> a day per degree.`);
+  if (cf) bits.push(`Cools above ${temp(cf.balance, 0)}: ${un.text(perDegree(cf.slope) * un.cool)} a day per degree.`);
+  if (M.aux_threshold_learned && hasAux) bits.push(`Backup heat below about ${temp(M.aux_threshold, 0)}.`);
+  if (vN != null) bits.push(`Next 24 h at ${temp(oN, 0)}: about <b>${un.text(vN)}</b>.`);
+  const fresh = all.filter(isNew).filter((x) => usual(x.out) != null);
+  if (RECENT && fresh.length >= 5) {
+    const over = sum(fresh.map((x) => un.of(x) - usual(x.out))) / fresh.length;
+    const typical = sum(fresh.map((x) => usual(x.out))) / fresh.length;
+    bits.push(Math.abs(over) < 0.05 * typical ? "Last 30 days: on the line." : `Last 30 days: <b>${un.text(Math.abs(over))} a day ${over > 0 ? "above" : "below"}</b> the line.`);
+  }
+  if (!bits.length) bits.push("One dot a day. The trend line needs 10 days.");
+  const how = un.kind === "hours" ? "" : `<span>runtime × measured draw${un.kind === "cost" ? " × today's rate" : ""}</span>`;
+  return {
+    html:
+      legend([["k-dot k-heat", "Heating day"], all.some((x) => x.aux >= auxDay) && ["k-dot k-aux k-ring", "Backup heat ran"], all.some((x) => x.cool > x.heat) && ["k-dot k-cool", "Cooling day"], usual(50) != null && ["k-sp", "Typical"]]) +
+      scatter({ key: "house-days", W, h: 280, label: `${un.axis} against the day's mean outdoor temperature`, x: { lo: xLo, hi: xHi, tick: (v) => `${tickLabel(v)}°` }, y: { lo: 0, hi: yHi, unit: un.axis, tick: un.kind === "cost" ? (v) => money(v, 0) : undefined }, points, under, over }) +
+      `<div class="statline"><span>${plural(all.length, "day", "days")}</span>${how}</div>`,
+    answer: bits.join(" "),
+    chip: fresh.length >= 5 && all.length > fresh.length ? `<button type="button" class="chip" data-recent="1" aria-pressed="${RECENT}">Last 30 days</button>` : "",
+  };
+}
+
+/** How fast the house warms with the heat pump running and cools with it off, in a few sentences. */
+function ratesAnswer(d) {
+  const C = (d.model || {}).chart || {};
+  const pts = (m) => Object.entries((C[m] || {}).bins || {}).map(([t, b]) => [+t, num(b.mean_delta), num(b.count) || 0]).filter((p) => p[1] != null && p[2] >= 5);
+  const cooling = isCooling(d) && pts("cool_1").length >= 4;
+  const run = pts(cooling ? "cool_1" : "heat_1");
+  const off = pts("resist");
+  const rf = run.length >= 4 ? fitLine(run) : null;
+  if (!rf) return "Indoor change per hour at each outdoor temperature. Needs more weather.";
+  const ts = run.map((p) => p[0]).sort((a, b) => a - b);
+  const near = (q) => Math.round(ts[Math.floor(q * (ts.length - 1))] / 5) * 5;
+  const mild = near(cooling ? 0.2 : 0.8);
+  const hard = near(cooling ? 0.8 : 0.2);
+  const rate = (t) => Math.abs(rf.at(t));
+  const sign = cooling ? "−" : "+";
+  const bits = [`${cooling ? "Cooling" : "Heating"}: <b>${sign}${tempDiff(rate(mild), 1)}/h</b> at ${temp(mild, 0)}, <b>${sign}${tempDiff(rate(hard), 1)}/h</b> at ${temp(hard, 0)}.`];
+  const bands = ((d.power || {}).fit || {})[cooling ? "cool" : "heat"] || [];
+  const kwAt = (t) => num((bands.find((b) => (b.lo == null || t >= b.lo) && (b.hi == null || t < b.hi)) || {}).kw) ?? (draws(d) || {})[cooling ? "cool" : "heat"];
+  if (kwAt(mild) && kwAt(hard) && rate(mild) > rate(hard) && rate(hard) > 0) bits.push(`${fmt((1 - rate(hard) / kwAt(hard) / (rate(mild) / kwAt(mild))) * 100, 0)}% less per kWh at ${temp(hard, 0)}.`);
+  // A trend is only carried a little way past the coldest hour measured.
+  if (!cooling && rf.b > 0 && Number.isFinite(rf.zero) && rf.zero < ts[0] && ts[0] - rf.zero <= 15) bits.push(`Trend reaches zero near <b>${temp(rf.zero, 0)}</b> (coldest measured: ${temp(ts[0], 0)}).`);
+  const of = off.length >= 4 ? fitLine(off) : null;
+  if (of) {
+    const v = of.at(hard);
+    bits.push(`Off: ${v < 0 ? "−" : "+"}${tempDiff(Math.abs(v), 1)}/h at ${temp(hard, 0)}.`);
+  }
+  return bits.join(" ");
+}
+
+/** What the heat pump and backup heat draw, in a few sentences. */
+function powerAnswer(d) {
+  const P = d.power || {};
+  const f = P.fit || {};
+  const kws = (bins) => (bins || []).filter((b) => num(b.kw) != null && b.hours > 0).map((b) => b.kw);
+  const span = (xs) => (Math.max(...xs) - Math.min(...xs) < 0.25 ? `<b>${fmt(sum(xs) / xs.length, 1)} kW</b>` : `<b>${fmt(Math.min(...xs), 1)} to ${fmt(Math.max(...xs), 1)} kW</b>`);
+  const heat = kws(f.heat);
+  const cool = kws(f.cool);
+  const bits = [];
+  if (heat.length) bits.push(`Heating: ${span(heat)}.`);
+  if (cool.length) bits.push(`Cooling: ${span(cool)}.`);
+  const kw = draws(d);
+  if (num(f.strip_kw) != null) bits.push(`Backup heat: <b>+${fmt(f.strip_kw, 1)} kW</b>${kw && kw.heat ? ` (${fmt(f.strip_kw / kw.heat, 1)}× the heat pump)` : ""}.`);
+  if (P.meter) bits.push(`From ${plural(f.days || 0, "day", "days")} of whole-home meter data.`);
+  return bits.join(" ");
+}
+
+/** The same days as numbers, by outdoor temperature. */
+function bandTable(d) {
+  const un = dayUnit(d);
+  const all = (d.days || []).filter((x) => x.out != null && (x.n == null || x.n >= 23));
+  const rows = [];
+  for (let lo = -20; lo < 120; lo += 10) {
+    const b = all.filter((x) => x.out >= lo && x.out < lo + 10);
+    if (!b.length) continue;
+    const mean = (g) => sum(b.map(g)) / b.length;
+    rows.push([`${temp(lo, 0)} to ${temp(lo + 10, 0)}`, fmt(b.length, 0), fmt(mean((x) => x.heat), 1), fmt(mean((x) => x.aux), 1), fmt(mean((x) => x.cool), 1), un.text(mean(un.of)), un.text(Math.max(...b.map(un.of)))]);
+  }
+  if (!rows.length) return empty("No full days logged yet.");
+  return table(["Mean outside", ["Days", "num"], ["Heating, h a day", "num wide"], ["Backup heat, h a day", "num wide"], ["Cooling, h a day", "num wide"], [`${un.word} a day`, "num"], ["Highest day", "num wide"]], rows);
+}
+
+function houseSection(d, L) {
+  const M = d.model || {};
+  const un = dayUnit(d);
+  const power = powerChart(d, L.two ? L.wide64 : L.full);
+  // A phone has room for one word each.
+  const short = L.narrow;
+  const lenses = [["cost", un.kind === "cost" ? (short ? "Cost" : "Cost a day") : un.kind === "kwh" ? (short ? "Energy" : "Energy a day") : short ? "Hours" : "Hours a day"]];
+  if (un.kind !== "hours") lenses.push(["hours", short ? "Hours" : "Hours a day"]);
+  lenses.push(["rates", short ? "Heat loss" : "Heating and heat loss"]);
+  if (power) lenses.push(["power", short ? "Power" : "Power draw"]);
+  const lens = lenses.some(([k]) => k === LENS) ? LENS : "cost";
+  const W = L.two ? L.wide64 : L.full;
+  let plot = "";
+  let answer = "";
+  let chip = "";
+  if (lens === "cost" || lens === "hours") {
+    const c = dayScatter(d, W, lens === "hours" ? dayUnit(d, true) : un);
+    plot = c.html;
+    answer = c.answer;
+    chip = c.chip;
+  } else if (lens === "rates") {
+    plot = responseChart(d, W);
+    answer = ratesAnswer(d);
+  } else {
+    plot = power;
+    answer = powerAnswer(d);
+  }
+  const facts = [
+    num(M.time_constant_h) != null ? [`${fmt(M.time_constant_h, 0)} h`, "time constant"] : null,
+    d.fit ? [temp(d.fit.balance, 0), "heating starts below"] : null,
+    M.aux_threshold_learned ? [temp(M.aux_threshold, 0), `backup heat below (${M.aux_threshold_source === "thermostat" ? "thermostat setting" : "learned"})`] : null,
+  ].filter(Boolean);
+  const proof = checkpointProof(d);
+  const body = `<div class="split">
+      <div class="split-say">${answer ? `<p class="answer">${answer}</p>` : ""}${chip}</div>
+      <div class="split-plot">${plot}</div>
+      ${facts.length ? `<dl class="facts-list">${facts.map(([v, t]) => `<div><dt>${v}</dt><dd>${esc(t)}</dd></div>`).join("")}</dl>` : ""}
+    </div>`;
+  return section("house", "By outdoor temperature", {
+    pick: seg("lens", lens, lenses, "Plot"),
+    body,
+    more: [
+      (d.days || []).length >= 3 && ["house-bands", "Table by outdoor temperature", () => bandTable(d)],
+      d.checkpoint && ["house-since", `Since ${d.checkpoint.label}: before and now`, () => checkpointCard(d)],
+      proof,
+      (d.power || {}).fit && ["energy-power", "Power draw by band", () => powerFit(d)],
+      (d.power || {}).meter && ["energy-review", "Meter review by day", () => `<p class="note">Backup heat checked against the meter, day by day. Hours with unexplained use are left out of the power fit.</p>` + meterReview(d)],
+      ["house-params", "Model parameters", () => paramsTable(d)],
+      ["house-add-checkpoint", "Record a change to the house", () => checkpointForm()],
+    ],
+  });
+}
+
+// ── What would change the bill ───────────────────────────────────────
+
+/** Each change the twin tried as a bar, with a band for what it cannot tell from its own error. */
+function billSection(d, L) {
   const tw = d.twin;
-  if (!tw) return card("Savings", empty("No twin data yet."));
+  if (!tw) return "";
+  const A = d.advice;
   const trusted = TRUSTED.includes(tw.grade);
-  const acc = num(tw.gain) == null ? "" : `Twin ${signed((tw.gain - 1) * 100, 0)}% against the meter, daily ±${fmt((tw.daily_error || 0) * 100, 0)}%, graded ${esc(String(tw.grade).replace("_", " "))}.`;
-  const ac = tw.aux_check;
-  const auxNote = !ac ? "" : num(ac.days) < num(ac.needed) ? ` Backup heat is not checked yet: ${fmt(ac.days, 0)} of ${fmt(ac.needed, 0)} days with it so far, real or simulated.` : " Backup heat is not checked yet: it has run too little.";
+  const inMoney = hasRate(d);
+  const val = (i) => (inMoney && num(i.saved_cost) != null ? i.saved_cost : num(i.saved_kwh));
+  const show = (v) => (inMoney ? money(v) : kwh(v));
+  const rows = [];
+  if (A && trusted) {
+    for (const i of A.items || []) rows.push({ what: adviceText(i, d), v: val(i), real: true });
+    for (const i of A.small || []) rows.push({ what: adviceText(i, d), v: val(i), real: false, why: i.unchecked ? "backup heat not checked yet" : "" });
+    for (const i of A.costs || []) rows.push({ what: adviceText(i, d), v: val(i), real: !!i.real });
+  }
+  const R = d.rate_compare;
+  if (R && inMoney && num(R.difference_per_month) != null) rows.push({ what: [`Switch to ${(R.other || {}).name || "the other rate plan"}`, "same usage"], v: -R.difference_per_month, real: Math.abs(num(R.difference_pct) || 0) >= 0.02 });
+  const list = rows.filter((r) => r.v != null).sort((a, b) => b.v - a.v);
+  const W = tw.whatifs || {};
+  const base = 30 * (inMoney ? num(W.base_cost) : num(W.base_kwh));
+  const noise = A && num(A.miss) != null && base ? A.miss * base : 0;
+  const max = Math.max(noise * 1.4, ...list.map((r) => Math.abs(r.v)), 1e-9) * 1.1;
+  const bw = 200;
+  const x = scale(-max, max, 0, bw);
+  const bar = (r) =>
+    `<svg class="lever" viewBox="0 0 ${bw} 20" width="100%" height="20" preserveAspectRatio="none" role="img" aria-label="${esc(r.real ? `${show(r.v)} a month` : "too small to tell yet")}">` +
+    (noise ? `<rect x="${x(-noise).toFixed(1)}" y="0" width="${(x(noise) - x(-noise)).toFixed(1)}" height="20" class="noise"/>` : "") +
+    `<line x1="${x(0)}" x2="${x(0)}" y1="0" y2="20" class="axis"/>` +
+    `<rect x="${Math.min(x(0), x(r.v)).toFixed(1)}" y="5" width="${Math.max(1.5, Math.abs(x(r.v) - x(0))).toFixed(1)}" height="10" rx="3" class="${r.real ? "real" : "unsure"}"/></svg>`;
+  const wins = list.filter((r) => r.real && r.v > 0);
+  const best = wins[0];
+  const said = savingsFigures(d).filter(([, value]) => value !== NONE);
+  // Until the twin is checked there is nothing to say here: Learning and the evidence say why.
+  if (!list.length) return "";
+  const lead = !best
+    ? "No change tried saves a measurable amount."
+    : wins.length === 1
+      ? `<b>${esc(best.what[0])}</b>: about <b>${show(best.v)}</b> a month.`
+      : `${plural(wins.length, "change", "changes")} would save. Largest: <b>${esc(best.what[0].toLowerCase())}</b>, about <b>${show(best.v)}</b> a month.`;
+  const answer = lead + (noise && list.some((r) => !r.real) ? ` The rest are within the model's error, ±${show(noise)} a month (gray band).` : "");
+  const sbv = setbackView(tw, d);
   const auxHours = sum(Object.values(((tw.aux || {}).window || {}).classes || {}).map((v) => num(v) || 0));
   const yoy = tw.yoy || [];
-  const yoyReal = yoy.some((r) => !r.within_noise);
-  const sbv = setbackView(tw, d);
-  const sbHelp = sbv
-    ? `What setting back by each depth saves in a month, against never setting back. Each point is the twin running your last ${plural(sbv.sb.days, "day", "days")} at ${setpoint(sbv.sb.comfort_f)}, set back from ${esc(sbv.window)}${sbv.sb.from_schedule ? ", the hours your schedule sets back" : ""}, with your thermostat's early start and backup heat. A deep setback saves overnight and pays some back warming up.`
-    : "";
-  return `${savingsTiles(d)}
-  ${flow(L, [
-    (W) => card("Cost of a degree", degreeChart(tw, W, d), { meta: "modeled", help: "What one more degree of comfort adds to a day, by how cold the day is. The line is the trend in your metered energy: the same on every day that needs the system, nothing on mild days. Each dot is the twin simulating the real days in one outdoor band, a degree apart." }),
-    sbv && sbv.any && ((W) => card("Setback depth", setbackChart(tw, W, d), { meta: `modeled, last ${plural(sbv.sb.days, "day", "days")}`, help: sbHelp })),
-    auxHours > 0.05 && ((W) => card("Backup heat", auxDays(tw, W), { meta: "last 30 days", help: "Hours of backup (strip) heat each day, by cause." })),
-    yoyReal && (() => card("Same weather, last year", yoyTable(yoy), { meta: "running time", help: "Running time this year against last year in the same weather, split into house and settings. Months within noise are left out." })),
-  ])}
-  ${ratePlanCard(d)}
-  ${howWeKnow(esc(twinEvidence(tw)), [
-    ["savings-twin", "Actual against the twin, daily", `<p class="note">The twin simulates each day with your real settings and is graded on how close it comes to your metered energy. Savings show only when the grade is good or fair. ${acc}${auxNote}</p>` + twinDaily(tw, L.full)],
-    ["savings-err", "Twin error by outdoor temperature", twinErrors(tw, L.full)],
-    ["savings-arms", trusted ? "The twin's runs, last 30 days (modeled)" : "The twin's runs, last 30 days", armsTable(tw)],
-    ["savings-units", "The figures in money, energy and CO₂", unitsTable(d)],
-    sbv && ["savings-setback", sbv.any ? "Setback depth, every run" : "Setback depth (too small to tell yet)", (sbv.any ? "" : setbackChart(tw, L.full, d)) + setbackTable(tw, d)],
-    d.advice && ["savings-advice", "Every change the twin tried", adviceTable(d)],
-    d.rate_compare && ["savings-rates", "Rate plans, window by window", ratePlanTable(d)],
-    yoy.length && !yoyReal && ["savings-yoy", "Same weather, last year (within noise)", yoyTable(yoy, true)],
-  ])}`;
+  const life = tw.lifetime;
+  const banked = said.map(([name, value, sub]) => `${esc(name)}: <b>${value}</b>, ${esc(sub.replace(/\.$/, "").replace(/^[A-Z]/, (c) => c.toLowerCase()))}.`);
+  if (life && num(life.kwh) != null && life.days) banked.push(`Saved by control, all time: <b>${amount(life.kwh, life.cost, d)}</b>${life.since ? ` since ${esc(dateLabel(life.since))}` : ""}.`);
+  const body =
+    (list.length
+      ? `<div class="levers">${list.map((r) => `<div class="lever-what">${esc(r.what[0])}${r.what[1] || r.why ? `<small>${esc(r.why || r.what[1])}</small>` : ""}</div><div class="lever-bar" title="${esc(r.real ? `${show(r.v)} a month` : `Modeled ${show(r.v)} a month${noise ? `, within the ±${show(noise)} error` : ""}`)}">${bar(r)}</div><div class="lever-val${r.real ? "" : " none"}">${r.real ? show(r.v) : "too small to tell yet"}</div>`).join("")}</div><p class="evidence">Per month, this season's weather. Right of the line saves.</p>`
+      : "") + (banked.length ? `<p class="evidence">${banked.join(" ")} ${esc(twinEvidence(tw))}</p>` : "");
+  return section("bill", "Savings", {
+    answer,
+    body,
+    more: [
+      A && ["savings-advice", "All changes tried", () => adviceTable(d)],
+      trusted && ["savings-degree", "Cost of a degree by outdoor temperature", () => degreeChart(tw, L.half, d)],
+      sbv && ["savings-setback", sbv.any ? "Night setback by depth" : "Night setback by depth (too small to tell yet)", () => setbackChart(tw, L.half, d) + setbackTable(tw, d)],
+      auxHours > 0.05 && ["savings-aux", "Backup heat by day and cause", () => auxDays(tw, L.half)],
+      yoy.length && ["savings-yoy", yoy.some((r) => !r.within_noise) ? "Same weather, last year" : "Same weather, last year (within noise)", () => yoyTable(yoy, true)],
+      inMoney && ["savings-rateform", "Compare rate plans", () => (R ? ratePlanFigures(d) + ratePlanTable(d) : "") + ratePlanForm(d) + (R ? `<p class="note"><button class="link" type="button" data-call="clear_rate_plan">Remove this comparison</button></p>` : "")],
+      trusted && ["savings-units", "In money, kWh and CO₂", () => unitsTable(d)],
+    ],
+  });
+}
+
+// ── Can these numbers be trusted ─────────────────────────────────────
+
+function evidenceSection(d, L) {
+  const ver = d.verification || {};
+  const tw = d.twin;
+  const P = d.power || {};
+  const leads = ver.leads || [];
+  const l1 = leads.find((l) => l.lead === 1);
+  const lLast = leads[leads.length - 1];
+  const bits = [];
+  if (l1) {
+    const better = lLast && num(lLast.no_change_mae) != null && lLast.mae < lLast.no_change_mae;
+    bits.push(`Indoor forecast: <b>±${tempDiff(l1.mae, 1)}</b> at 1 h${lLast && lLast !== l1 ? `, <b>±${tempDiff(lLast.mae, 1)}</b> at ${lLast.lead} h` : ""} (${plural(Math.round(ver.span_days || 0), "day", "days")})${better ? ", better than assuming no change" : ""}.`);
+  } else bits.push("No forecast scores yet.");
+  if (tw) bits.push(esc(twinEvidence(tw).replace(/^Modeled; within/, "Energy model: within")));
+  bits.push(!P.meter ? `Energy is estimated from runtime. Add a whole-home meter to check it: ${esc(SETTINGS)}.` : P.fit ? "" : "Power draw: still learning from the meter.");
+  // Days an earlier version summed do not say how much heat the house holds.
+  if (((tw || {}).model || {}).before_stored_heat) bits.push("This model predates stored-heat learning. Import your thermostat history again, every file you used before.");
+  const m = d.meter_check;
+  const E = d.energy || {};
+  const metered = (E.days || []).filter((x) => x.out != null && x.kwh != null).length >= 3;
+  const trusted = !!tw && TRUSTED.includes(tw.grade);
+  const acc = !tw || num(tw.gain) == null ? "" : `Twin ${signed((tw.gain - 1) * 100, 0)}% against the meter, daily ±${fmt((tw.daily_error || 0) * 100, 0)}%, graded ${esc(String(tw.grade).replace("_", " "))}.`;
+  const ac = tw && tw.aux_check;
+  const auxNote = !ac ? "" : num(ac.days) < num(ac.needed) ? ` Backup heat not checked yet: ${fmt(ac.days, 0)} of ${fmt(ac.needed, 0)} days.` : " Backup heat not checked yet: too few runs.";
+  return section("proof", "Accuracy", {
+    answer: bits.filter(Boolean).join(" "),
+    body: leads.length ? leadChart(ver, L.half, 170) : "",
+    more: [
+      tw && ["savings-twin", "Model vs. meter by day", () => `<p class="note">Each day simulated with your real settings. Savings show at a grade of good or fair. ${acc}${auxNote}</p>` + twinDaily(tw, L.half)],
+      tw && ["savings-err", "Model error by outdoor temperature", () => twinErrors(tw, L.half)],
+      tw && ["savings-arms", "Twin runs, last 30 days", () => armsTable(tw)],
+      m && ["energy-check", "Meter check", () => meterCheck(d)],
+      metered && ["energy-metered", "Metered energy by outdoor temperature", () => `<p class="note">One dot a day. Days without control are the baseline.</p>` + energyScatter(d, L.half)],
+      leads.length && ["house-leads", "Forecast accuracy by lead time", () => leadTable(ver)],
+      (ver.by_hour || []).length && ["house-bias-hour", "Forecast bias by hour of day", () => `<p class="note">Actual minus forecast at 1 h. Below the line: colder than forecast.</p>` + biasChart(ver.by_hour || [], "bias-hour", L.half, (r) => String(r.hour).padStart(2, "0"), 3)],
+      (ver.by_outdoor || []).length && ["house-bias-out", "Forecast bias by outdoor temperature", () => biasChart(ver.by_outdoor || [], "bias-out", L.half, (r) => temp(r.bin, 0), 1)],
+      weatherServices(d) && ["today-weather", "Weather services", () => weatherServices(d)],
+      ["today-inputs", "Inputs", () => inputsTable(d)],
+    ],
+  });
+}
+
+/** The whole page. A part that cannot be drawn says so and leaves the rest standing. */
+function renderPage(d, L, ctl) {
+  const safe = (name, fn) => {
+    try {
+      return fn() || "";
+    } catch (e) {
+      console.warn(`HPO: ${name} could not be drawn`, e);
+      return card(name, empty("Could not draw this part."));
+    }
+  };
+  const trusted = !!d.twin && TRUSTED.includes(d.twin.grade);
+  const learning = safe("Learning", () => learningCard(d));
+  const bill = safe("Savings", () => billSection(d, L));
+  const proof = safe("Accuracy", () => evidenceSection(d, L));
+  return (
+    safe("Now", () => nowBlock(d, ctl)) +
+    safe("Alerts", () => alerts(d)) +
+    safe("Checkpoint", () => checkpointHome(d)) +
+    // Until there are savings to show, what it is still learning comes first.
+    (trusted ? "" : learning) +
+    safe("Timeline", () => timelineSection(d, L)) +
+    safe("By outdoor temperature", () => houseSection(d, L)) +
+    (bill && proof && L.two ? `<div class="row r2">${bill}${proof}</div>` : bill + proof) +
+    (trusted ? learning : "")
+  );
 }
 
 // ── The element ──────────────────────────────────────────────────────
 
-function storedTab() {
+/** A choice of view that outlives a reload. */
+function stored(key, allowed, fallback) {
   try {
-    const t = window.localStorage.getItem("hpo.tab");
-    const k = OLD_TABS[t] || t;
-    return TABS.some(([key]) => key === k) ? k : "home";
+    const v = window.localStorage.getItem(key);
+    return allowed.includes(v) ? v : fallback;
   } catch (_e) {
-    return "home";
+    return fallback;
+  }
+}
+function store(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (_e) {
+    // private mode: the choice just does not persist
   }
 }
 
@@ -2558,7 +2837,9 @@ class HeatPumpOptimizerPanel extends HTMLElement {
     this._error = null;
     this._fetchedAt = 0;
     this._fetching = false;
-    this._tab = storedTab();
+    this._range = stored("hpo.range", ["days", "weeks", "months"], "days");
+    this._lens = stored("hpo.lens", ["cost", "hours", "rates", "power"], "cost");
+    this._recent = false;
     this._open = new Set();
     this._forms = {};
     this._charts = {};
@@ -2658,11 +2939,11 @@ class HeatPumpOptimizerPanel extends HTMLElement {
           <h1>Heat Pump</h1>
           <span class="updated" aria-live="off"></span>
         </div>
-        <div class="tabs" role="tablist" aria-label="Heat pump views">
-          ${TABS.map(([k, name]) => `<button class="tab" type="button" role="tab" id="tab-${k}" data-tab="${k}" aria-controls="tabpanel">${name}</button>`).join("")}
-        </div>
+        <nav class="jump" aria-label="Sections">
+          ${SECTIONS.map(([k, name]) => `<button class="jump-btn" type="button" data-jump="${k}">${name}</button>`).join("")}
+        </nav>
       </header>
-      <main id="tabpanel" class="content" role="tabpanel"></main>
+      <main class="content"></main>
       <svg class="defs" width="0" height="0" aria-hidden="true" focusable="false"><defs>
         <pattern id="hpo-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" class="hatch-bg"/><line x1="1.5" y1="0" x2="1.5" y2="6" class="hatch-line"/></pattern>
       </defs></svg>`;
@@ -2671,38 +2952,17 @@ class HeatPumpOptimizerPanel extends HTMLElement {
     this._main = root.querySelector("main");
     this._menu = root.querySelector("ha-menu-button");
     this._updated = root.querySelector(".updated");
-    const tabs = [...root.querySelectorAll(".tab")];
-    tabs.forEach((el) => el.addEventListener("click", () => this._select(el.dataset.tab, false)));
-    root.querySelector(".tabs").addEventListener("keydown", (ev) => {
-      const i = TABS.findIndex(([k]) => k === this._tab);
-      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[ev.key];
-      if (to == null) return;
-      ev.preventDefault();
-      this._select(TABS[(to + TABS.length) % TABS.length][0], true);
-    });
-    this._syncTabs();
+    for (const el of root.querySelectorAll("[data-jump]")) el.addEventListener("click", () => this._jump(el.dataset.jump));
   }
 
-  _select(tab, focus) {
-    this._tab = tab;
-    try {
-      window.localStorage.setItem("hpo.tab", tab);
-    } catch (_e) {
-      // private mode: the choice just does not persist
-    }
-    this._syncTabs();
-    if (focus) this.shadowRoot.getElementById("tab-" + tab).focus();
-    this._render();
-  }
-
-  /** Tab state lives on the buttons, which are never rebuilt, so focus stays put. */
-  _syncTabs() {
-    for (const el of this._root.querySelectorAll(".tab")) {
-      const on = el.dataset.tab === this._tab;
-      el.setAttribute("aria-selected", String(on));
-      el.tabIndex = on ? 0 : -1;
-    }
-    this._main.setAttribute("aria-labelledby", "tab-" + this._tab);
+  /** Scroll a section, or a drawer inside it, into view below the sticky header. */
+  _jump(id, key) {
+    const el = (key && this._main.querySelector(`details[data-key="${key}"]`)) || this.shadowRoot.getElementById("sec-" + id);
+    if (!el) return;
+    const top = this._root.querySelector(".top");
+    el.style.scrollMarginTop = `${(top ? top.offsetHeight : 0) + 8}px`;
+    el.scrollIntoView({ block: "start", behavior: "auto" });
+    if (key) el.querySelector("summary").focus({ preventScroll: true });
   }
 
   _schedule() {
@@ -2719,6 +2979,9 @@ class HeatPumpOptimizerPanel extends HTMLElement {
     OPEN = this._open;
     FORMS = this._forms;
     VIEW = this._view || "own";
+    RANGE = this._range;
+    LENS = this._lens;
+    RECENT = this._recent;
     CHARTS = {};
     const width = this._main.clientWidth || this.clientWidth || 1200;
     this._width = width;
@@ -2752,6 +3015,9 @@ class HeatPumpOptimizerPanel extends HTMLElement {
       else if (ds.toggle) refocus = `[data-toggle="${ds.toggle}"]`;
       else if (ds.control) refocus = "[data-control]";
       else if (ds.view) refocus = `[data-view="${ds.view}"]`;
+      else if (ds.range) refocus = `[data-range="${ds.range}"]`;
+      else if (ds.lens) refocus = `[data-lens="${ds.lens}"]`;
+      else if (ds.recent) refocus = "[data-recent]";
       else if (active.name && active.form && active.form.dataset.form) refocus = `form[data-form="${active.form.dataset.form}"] [name="${active.name}"]`;
     }
 
@@ -2763,8 +3029,7 @@ class HeatPumpOptimizerPanel extends HTMLElement {
         : card("Heat Pump Optimizer", empty("Loading…"));
     } else {
       try {
-        const render = { home: renderHome, today: renderToday, house: renderHouse, energy: renderEnergy, savings: renderSavings }[this._tab];
-        html = render(d, L, this._control());
+        html = renderPage(d, L, this._control());
       } catch (e) {
         console.warn("HPO: render failed", e);
         html = card("Heat Pump Optimizer", empty("This view could not be drawn."));
@@ -2785,6 +3050,8 @@ class HeatPumpOptimizerPanel extends HTMLElement {
         const key = el.dataset.key;
         if (el.dataset.def === "open") el.open ? this._open.delete("shut-" + key) : this._open.add("shut-" + key);
         else el.open ? this._open.add(key) : this._open.delete(key);
+        // A drawer's body is only drawn once it is open.
+        if (el.dataset.lazy && el.open && !el.querySelector(".details-body")) this._render();
       });
     }
     for (const el of root.querySelectorAll("[data-toggle]")) {
@@ -2801,13 +3068,37 @@ class HeatPumpOptimizerPanel extends HTMLElement {
     for (const el of root.querySelectorAll("[data-view]")) {
       el.addEventListener("click", () => {
         this._view = el.dataset.view;
+        if (el.dataset.range) this._range = el.dataset.range;
+        this._render();
+        if (el.dataset.range) this._jump("time");
+      });
+    }
+    for (const el of root.querySelectorAll("[data-range]:not([data-view])")) {
+      el.addEventListener("click", () => {
+        this._range = el.dataset.range;
+        store("hpo.range", this._range);
         this._render();
       });
     }
+    for (const el of root.querySelectorAll("[data-lens]")) {
+      el.addEventListener("click", () => {
+        this._lens = el.dataset.lens;
+        store("hpo.lens", this._lens);
+        this._render();
+      });
+    }
+    for (const el of root.querySelectorAll("[data-recent]")) {
+      el.addEventListener("click", () => {
+        this._recent = !this._recent;
+        this._render();
+      });
+    }
+    // A link to the proof: open its drawer and go there.
     for (const el of root.querySelectorAll("[data-goto]")) {
       el.addEventListener("click", () => {
         if (el.dataset.open) this._open.add(el.dataset.open);
-        this._select(el.dataset.goto, false);
+        this._render();
+        this._jump(el.dataset.goto, el.dataset.open);
       });
     }
     for (const el of root.querySelectorAll("[data-control]")) {
@@ -2943,11 +3234,11 @@ const PANEL_CSS = `
     --note: var(--info-color, #039be5);
   }
   .root {
-    --s-indoor: #2a78d6; --s-heat: #eb6834; --s-out: #1baf7a; --s-aux: #e34948; --s-cool: #6250d6;
+    --s-indoor: #2a78d6; --s-heat: #f2a600; --s-out: #1baf7a; --s-aux: #ec4647; --s-cool: #257de0;
     --q1: #cde2fb; --q2: #86b6ef; --q3: #3987e5; --q4: #184f95;
   }
   .root.dark {
-    --s-indoor: #4b93ea; --s-heat: #e56a35; --s-out: #22b582; --s-aux: #ea6c6c; --s-cool: #998ff0;
+    --s-indoor: #4b93ea; --s-heat: #c98f00; --s-out: #22b582; --s-aux: #e5484d; --s-cool: #4b93ea;
     --q1: #184f95; --q2: #256abf; --q3: #3987e5; --q4: #9ec5f4;
   }
   * { box-sizing: border-box; }
@@ -2965,14 +3256,13 @@ const PANEL_CSS = `
   .menu-hidden ha-menu-button { display: none; }
   .toolbar h1 { flex: 1; margin: 0 0 0 8px; font-size: 20px; font-weight: 400; line-height: 1.2; }
   .updated { font-size: 12px; opacity: 0.75; font-variant-numeric: tabular-nums; }
-  .tabs { display: flex; gap: 2px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; }
-  .tab {
-    appearance: none; background: none; border: 0; border-bottom: 2px solid transparent; color: inherit; opacity: 0.72;
-    padding: 10px 14px; min-height: 44px; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  .jump { display: flex; gap: 2px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; }
+  .jump-btn {
+    appearance: none; background: none; border: 0; color: inherit; opacity: 0.72;
+    padding: 8px 12px; min-height: 40px; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap;
   }
-  .tab:hover { opacity: 1; }
-  .tab[aria-selected="true"] { opacity: 1; border-bottom-color: var(--accent); }
-  .tab:focus-visible { outline-offset: -2px; }
+  .jump-btn:hover { opacity: 1; }
+  .jump-btn:focus-visible { outline-offset: -2px; }
 
   .content { max-width: 1400px; margin: 0 auto; }
   .card {
@@ -3036,6 +3326,7 @@ const PANEL_CSS = `
 
   .figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 24px; }
   .figs.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .answer { margin: 4px 0 0; font-size: 15px; line-height: 1.55; }
   .evidence { margin: 12px 0 0; font-size: 13px; color: var(--fg2); line-height: 1.5; }
   .details-card .evidence { margin: 4px 0 10px; }
   .seg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 10px; }
@@ -3216,8 +3507,55 @@ const PANEL_CSS = `
   .details-body { padding: 0 0 12px; }
   .details-card .card-head { margin-bottom: 0; }
 
+  .now { display: flex; gap: 16px 28px; flex-wrap: wrap; align-items: center; padding: 8px 4px 18px; }
+  .now-main { flex: 1 1 460px; min-width: 0; }
+  .status-note { font-weight: 400; margin-left: 4px; }
+  .say { margin: 6px 0 0; font-size: 26px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+  .say b, .answer b { font-weight: 600; }
+  .narrow .say { font-size: 20px; }
+  .next { margin: 6px 0 0; font-size: 15px; line-height: 1.5; color: var(--fg2); max-width: 80ch; }
+  .sec { padding: 18px 20px; }
+  .narrow .sec { padding: 14px; }
+  .sec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 6px; }
+  .sec-head .seg { max-width: 100%; overflow-x: auto; }
+  .narrow .seg-btn { padding: 6px 10px; }
+  .sec-head h2 { margin: 0; flex: 1 1 240px; font-size: 18px; font-weight: 500; line-height: 1.3; }
+  .sec > .answer { margin: 0 0 14px; max-width: 90ch; }
+  .sec > details:first-of-type { border-top: 1px solid var(--line); margin-top: 14px; }
+  .sec .card { border: 0; padding: 0; margin: 0; box-shadow: none; background: none; }
+  .split { display: grid; grid-template-columns: minmax(0, 64fr) minmax(0, 36fr); grid-template-areas: "plot say" "plot facts"; grid-template-rows: auto 1fr; gap: 14px 24px; }
+  .split-plot { grid-area: plot; min-width: 0; }
+  .split-say { grid-area: say; min-width: 0; }
+  .split-say .answer { margin: 0 0 10px; }
+  .facts-list { grid-area: facts; margin: 0; align-self: start; display: grid; gap: 10px; }
+  .one .split { grid-template-columns: minmax(0, 1fr); grid-template-areas: "say" "plot" "facts"; grid-template-rows: auto; }
+  .one .facts-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+  .facts-list dt { font-size: 20px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+  .facts-list dd { margin: 0; font-size: 13px; color: var(--fg2); line-height: 1.4; }
+  .chip { appearance: none; background: none; border: 1px solid var(--line); border-radius: 16px; padding: 5px 12px; font-size: 13px; color: var(--fg); cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--text-primary-color, #fff); }
+  .levers { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(70px, 1fr) minmax(64px, 96px); gap: 10px 14px; align-items: center; margin: 4px 0 0; }
+  .lever-what { font-size: 14px; line-height: 1.35; min-width: 0; }
+  .lever-what small { display: block; font-size: 12px; color: var(--fg2); }
+  .lever-bar { line-height: 0; }
+  .lever { display: block; max-width: 100%; }
+  .lever .noise { fill: color-mix(in srgb, var(--fg) 12%, transparent); }
+  .lever .axis { stroke: var(--fg2); }
+  .lever .real { fill: var(--fg); }
+  .lever .unsure { fill: color-mix(in srgb, var(--fg) 38%, transparent); }
+  .lever-val { font-size: 15px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .lever-val.none { font-size: 12px; line-height: 1.3; color: var(--fg2); white-space: normal; }
+  .narrow .levers { grid-template-columns: minmax(0, 1fr) minmax(64px, 96px); }
+  .narrow .lever-what { grid-column: 1 / -1; margin-top: 6px; }
+  .lead { stroke: var(--fg); stroke-width: 1; }
+  .usual { stroke: var(--fg); stroke-width: 2; }
+  .pt.next { fill: var(--bg-card); stroke: var(--fg); stroke-width: 2; }
+  .pt.dim { opacity: 0.22; }
+  .pt.new { stroke: var(--fg); stroke-width: 1.5; }
+  .chart text.lab { fill: var(--fg); font-weight: 500; paint-order: stroke; stroke: var(--bg-card); stroke-width: 3px; stroke-linejoin: round; }
+
   @media (prefers-reduced-motion: no-preference) {
-    .tab, .btn, .info { transition: color 0.15s, background-color 0.15s, border-color 0.15s, opacity 0.15s; }
+    .jump-btn, .btn, .info { transition: color 0.15s, background-color 0.15s, border-color 0.15s, opacity 0.15s; }
   }
 `;
 

@@ -59,10 +59,21 @@ ROOM_HUMIDITIES = [f"sensor.{room}_humidity" for room in model.ROOMS]
 # The thermostat's own strip heat setting, as entered on the equipment page.
 AUX_BELOW_F = 28
 
+# The range the plan keeps to. Setup asked for it before 0.18; now it is under Configure.
+COMFORT = {
+    "safety_heat_min": 55,
+    "safety_cool_max": 85,
+    "comfort_heat_min": 63,
+    "comfort_heat_max": 67,
+    "comfort_cool_min": 72,
+    "comfort_cool_max": 77,
+}
+
 # Entities that may have no value in this house, each with the reason.
 NO_VALUE_EXPECTED = {
     "meter_check_30d": "needs weeks of days with control on and off",
     "twin_plan_effect_30d": "needs days with control on",
+    # Before 0.18 only: since then an attribute of the one above.
     "optimizer_savings_total": "needs days with control on",
 }
 
@@ -268,23 +279,18 @@ async def add_integration(hass: Hass, report: Report) -> str:
             "climate_entity": "climate.pretend_thermostat",
             "weather_entities": ["weather.pretend_weather", "weather.pretend_backup"],
         },
-        "hvac_specs": {"home_sqft": 2000, "hvac_tonnage": "3.0", "aux_heat_type": "electric_strip", "aux_heat_kw": 9},
+        # The meter, the price and the rest are entered under Configure below, as most owners do.
         "air_sensors": {
             "indoor_temp_entities": ROOM_TEMPS,
             "indoor_humidity_entities": ROOM_HUMIDITIES,
             "outdoor_temp_entities": ["sensor.patio_temperature"],
             "outdoor_humidity_entities": ["sensor.patio_humidity"],
         },
+        "hvac_specs": {"home_sqft": 2000, "hvac_tonnage": "3.0", "aux_heat_type": "electric_strip", "aux_heat_kw": 9},
+        # Screens only a version before 0.18 shows (the update and alarm jobs set one up).
         "presence_setup": {"occupancy_entities": ["person.alex", "person.sam"]},
         "thermal_profile": {"initialization_mode": "learning"},
-        "comfort": {
-            "safety_heat_min": 55,
-            "safety_cool_max": 85,
-            "comfort_heat_min": 63,
-            "comfort_heat_max": 67,
-            "comfort_cool_min": 72,
-            "comfort_cool_max": 77,
-        },
+        "comfort": COMFORT,
     }
     for _ in range(len(pages) + 1):
         if form.get("type") != "form":
@@ -331,9 +337,9 @@ def appliance(name: str, entity: str, watts: int, factor: float, active: str = "
 
 
 SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
-    ("comfort", [("comfort", {})]),
+    ("plan/comfort", [("comfort", COMFORT)]),
     (
-        "sleep_schedule",
+        "plan/sleep_schedule",
         [
             (
                 "sleep_schedule",
@@ -348,9 +354,9 @@ SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
             )
         ],
     ),
-    ("presence", [("presence", {})]),
+    ("plan/presence", [("presence", {"occupancy_entities": ["person.alex", "person.sam"]})]),
     (
-        "energy",
+        "data_sources/energy",
         [
             (
                 "energy",
@@ -364,7 +370,7 @@ SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
             )
         ],
     ),
-    ("rates", [("rates", {})]),
+    ("data_sources/rates", [("rates", {})]),
     (
         "equipment",
         [
@@ -381,9 +387,9 @@ SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
             )
         ],
     ),
-    ("advanced/behavior", [("behavior", {"reoptimize_interval_hours": 1})]),
+    ("plan/behavior", [("behavior", {"reoptimize_interval_hours": 1})]),
     (
-        "advanced/schedule",
+        "extras/schedule",
         [
             ("schedule", {"calendar_entities": ["calendar.pretend_work"], "configure_departures": True}),
             (
@@ -392,11 +398,11 @@ SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
             ),
         ],
     ),
-    ("advanced/indoor_sensing", [("indoor_sensing", {"indoor_sensing_mode": "simple"}), ("indoor_simple", {})]),
-    ("advanced/outdoor_sensors", [("outdoor_sensors", {"attic_temp_entity": "sensor.attic_temperature"})]),
-    ("advanced/humidity_squelch", [("humidity_squelch", {})]),
+    ("data_sources/indoor_sensing", [("indoor_sensing", {"indoor_sensing_mode": "simple"}), ("indoor_simple", {})]),
+    ("data_sources/outdoor_sensors", [("outdoor_sensors", {"attic_temp_entity": "sensor.attic_temperature"})]),
+    ("extras/humidity_squelch", [("humidity_squelch", {})]),
     (
-        "advanced/appliances",
+        "extras/appliances",
         [
             *appliance("Water heater", "input_select.water_heater_mode", 400, -9.0, "Heat Pump, Electric"),
             *appliance("Dryer", "input_boolean.dryer", 5000, 0.6),
@@ -405,7 +411,7 @@ SETTINGS: list[tuple[str, list[tuple[str, dict]]]] = [
             ("appliances", {"appliance_action": "done"}),
         ],
     ),
-    ("advanced/profile_control", [("profile_control", {})]),
+    ("extras/profile_control", [("profile_control", {})]),
 ]
 
 
@@ -428,7 +434,13 @@ async def _save_settings_page(hass: Hass, entry_id: str, path: str, pages: list[
     status, form = await hass.rest("POST", root, {"handler": entry_id})
     if status != 200:
         return f"Configure did not open: {status} {form}"
-    for choice in path.split("/"):
+    # "area/page", as Configure is laid out now. A version before 0.18 has the
+    # page on the first menu or under "advanced": the page is found either way.
+    *area, page = path.split("/")
+    choices = [page] if page in (form.get("menu_options") or []) else [*area, page]
+    if area and area[0] not in (form.get("menu_options") or []) and len(choices) > 1:
+        choices = ["advanced", page]
+    for choice in choices:
         status, form = await hass.rest("POST", f"{root}/{form['flow_id']}", {"next_step_id": choice})
         if status != 200:
             return f"{choice} did not open: {status} {form}"
@@ -451,7 +463,7 @@ async def _save_settings_page(hass: Hass, entry_id: str, path: str, pages: list[
 
 async def check_feature_off(hass: Hass, report: Report, entry_id: str) -> None:
     """A feature tried and turned off again leaves no dead entity behind."""
-    path = "advanced/indoor_sensing"
+    path = "data_sources/indoor_sensing"
     rooms = [
         ("indoor_sensing", {"indoor_sensing_mode": "room_aware"}),
         ("indoor_rooms", {}),
@@ -613,7 +625,10 @@ async def check_features(hass: Hass, report: Report) -> None:
     held = states["climate.pretend_thermostat"]["attributes"]["target_temp_low"]
     target_now = entity("target_setpoint")["state"]
     report.check("target setpoint", target_now == str(held), f"shows {target_now}, the thermostat holds {held}")
-    below = entity("aux_heat_threshold")["state"]
+    # An attribute of Backup heat expected. Before 0.18 it was an entity of its own.
+    below = str(strips["attributes"].get("below_f"))
+    if "aux_heat_threshold" in entities:
+        below = entity("aux_heat_threshold")["state"]
     report.check("aux heat threshold", below == str(float(AUX_BELOW_F)), f"shows {below}, entered as {AUX_BELOW_F}")
 
     # This house's weather service lists hours from the next one on. The plan still has to cover now.
@@ -670,11 +685,17 @@ async def check_features(hass: Hass, report: Report) -> None:
             f"{counted} of {strip_starts} strip starts have one, rule {learned.get('aux_rule')}",
         )
     report.note(f"strip rule {learned.get('aux_rule')} from {strip_starts} starts")
-    accuracy = entity("twin_accuracy")
-    report.note(f"twin accuracy: {accuracy['state']} {str(accuracy['attributes'])[:300]}")
+    # The Twin bias entity is off by default since 0.18: the panel's payload has the same figures.
+    if "twin_accuracy" in entities:
+        accuracy = entity("twin_accuracy")
+        report.note(f"twin accuracy: {accuracy['state']} {str(accuracy['attributes'])[:300]}")
+        off = accuracy["attributes"].get("daily_error_pct")
+    else:
+        twin = (await hass.ws(f"{DOMAIN}/dashboard")).get("twin") or {}
+        report.note(f"twin accuracy: {twin.get('gain')}, daily {twin.get('daily_error')}, grade {twin.get('grade')}")
+        off = None if twin.get("daily_error") is None else round(twin["daily_error"] * 100, 1)
     if not learned.get("before_stored_heat"):
         # What an older version summed cannot be put right without the days themselves.
-        off = accuracy["attributes"].get("daily_error_pct")
         report.check("the twin follows the pretend house", off is not None and off <= 15, f"{off}% off a day")
 
 

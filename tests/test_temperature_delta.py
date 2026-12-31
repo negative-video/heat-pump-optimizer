@@ -34,7 +34,6 @@ def _hass(unit):
 @pytest.mark.parametrize(
     ("cls", "key", "value_f"),
     [
-        (sensor_mod.PredictionErrorSensor, "prediction_error", 0.9),
         (sensor_mod.ModelAccuracySensor, "model_accuracy_mae", 0.9),
     ],
 )
@@ -60,8 +59,8 @@ def test_bias_attribute_follows_the_unit(mock_coordinator):
 
 
 def test_no_hass_defaults_to_fahrenheit(mock_coordinator):
-    mock_coordinator.data = {"prediction_error": 0.4}
-    sensor = sensor_mod.PredictionErrorSensor(mock_coordinator, _entry())
+    mock_coordinator.data = {"model_accuracy_mae": 0.4}
+    sensor = sensor_mod.ModelAccuracySensor(mock_coordinator, _entry())
     sensor.hass = None
     assert sensor.native_unit_of_measurement == "°F"
     assert sensor.native_value == pytest.approx(0.4)

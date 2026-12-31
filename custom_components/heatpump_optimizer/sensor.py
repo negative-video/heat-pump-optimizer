@@ -18,7 +18,6 @@ from .const import DOMAIN
 from .coordinator import HeatPumpOptimizerCoordinator
 from .sensor_base import (
     OptimizerBaseSensor,
-    _DailyResetMixin,
     _TemperatureDeltaMixin,
 )
 
@@ -59,18 +58,16 @@ async def async_setup_entry(
         HvacPowerSensor(coordinator, entry),
         CompressorEnergySensor(coordinator, entry),
         TwinPlanEffect30dSensor(coordinator, entry),
-        CostOfADegreeSensor(coordinator, entry),
         LearningProgressSensor(coordinator, entry),
+        # One figure, one unit: money when a rate is set, otherwise kWh.
+        DegreeCostSensor(coordinator, entry) if has_rate else CostOfADegreeSensor(coordinator, entry),
     ]
     if has_humidity:
         entities.append(ApparentTemperatureSensor(coordinator, entry))
-    if has_rate:
-        entities.append(DegreeCostSensor(coordinator, entry))
 
     # Diagnostics, for power users.
     entities += [
         PredictedTempSensor(coordinator, entry),
-        PredictionErrorSensor(coordinator, entry),
         ModelAccuracySensor(coordinator, entry),
         ThermalTimeConstantSensor(coordinator, entry),
         EffectiveCoolingCapacitySensor(coordinator, entry),
@@ -78,13 +75,8 @@ async def async_setup_entry(
         ScheduleSensor(coordinator, entry),
         OutdoorTempSourceSensor(coordinator, entry),
         MeterCheck30dSensor(coordinator, entry),
-        EnergyBaselineStatusSensor(coordinator, entry),
         ABTrialSensor(coordinator, entry),
         TwinAccuracySensor(coordinator, entry),
-        TwinReferenceSavings30dSensor(coordinator, entry),
-        OptimizerSavingsTotalSensor(coordinator, entry),
-        HvacEnergyTodaySensor(coordinator, entry),
-        ProfilerStatusSensor(coordinator, entry),
     ]
     # Only for what is configured.
     if getattr(coordinator, "_power_entity_id", None):
@@ -96,16 +88,12 @@ async def async_setup_entry(
     if getattr(coordinator, "area_manager", None) is not None:
         entities.append(OccupiedRoomsSensor(coordinator, entry))
     if getattr(getattr(coordinator, "appliance_manager", None), "_configs", None):
-        entities += [ApplianceThermalLoadSensor(coordinator, entry), ActiveAppliancesSensor(coordinator, entry)]
+        entities.append(ApplianceThermalLoadSensor(coordinator, entry))
     if has_aux:
-        entities += [
-            AuxHeatThresholdSensor(coordinator, entry),
-            AuxHeatKwhTodaySensor(coordinator, entry),
-            StripEnergySensor(coordinator, entry),
-        ]
+        entities.append(StripEnergySensor(coordinator, entry))
     # Entities of a feature that has been turned off, which would stay behind
     # as permanently unavailable. Only where the options alone decide.
-    turned_off = []
+    turned_off = ["cost_of_a_degree" if has_rate else "degree_cost"]
     if getattr(coordinator, "area_manager", None) is None:
         turned_off.append("occupied_rooms")
     if getattr(coordinator, "calendar_occupancy", None) is None:
@@ -175,6 +163,21 @@ OBSOLETE_SENSOR_KEYS = (
     "weighted_indoor_temp",
     "measured_savings_today",
     "measured_savings_30d",
+    # Merged into the entity that says the same thing, as attributes: today's
+    # energy into HVAC Energy and Backup Heat Energy, the all-time and
+    # reference savings into Optimizer Savings (30 days), the error now into
+    # Forecast Error, the profiler into Learning Progress, the baseline into
+    # the Meter Check, the threshold into Backup Heat Expected (a binary
+    # sensor), the active appliances into Appliance Heat.
+    "hvac_energy_today",
+    "aux_heat_kwh_today",
+    "optimizer_savings_total",
+    "twin_reference_savings_30d",
+    "prediction_error",
+    "profiler_status",
+    "energy_baseline_status",
+    "aux_heat_threshold",
+    "active_appliances",
 )
 
 
@@ -256,6 +259,8 @@ class PredictedTempSensor(OptimizerBaseSensor):
     """Model's predicted indoor temperature right now."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # About the model, not the house: there for whoever turns it on.
+    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator, entry):
         super().__init__(coordinator, entry, "predicted_indoor_temp", "Predicted Indoor Temp")
@@ -269,25 +274,6 @@ class PredictedTempSensor(OptimizerBaseSensor):
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.get("predicted_indoor_temp")
-
-
-class PredictionErrorSensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
-    """Difference between actual and predicted indoor temp (noisy: disabled by default)."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_entity_registry_enabled_default = False
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "prediction_error", "Prediction Error")
-        self._attr_state_class = SensorStateClass.MEASUREMENT
-        self._attr_suggested_display_precision = 2
-        self._attr_icon = "mdi:chart-line-variant"
-
-    @property
-    def native_value(self) -> float | None:
-        if self.coordinator.data is None:
-            return None
-        return self._delta(self.coordinator.data.get("prediction_error"))
 
 
 class ModelAccuracySensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
@@ -312,6 +298,9 @@ class ModelAccuracySensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
         if self.coordinator.data is None:
             return {}
         attrs = {}
+        now = self.coordinator.data.get("prediction_error")
+        if now is not None:
+            attrs["error_now"] = round(self._delta(now), 2)
         bias = self.coordinator.data.get("model_bias")
         if bias is not None:
             attrs["model_bias"] = round(self._delta(bias), 2)
@@ -374,6 +363,8 @@ class EffectiveCoolingCapacitySensor(_RateMixin, OptimizerBaseSensor):
     """Cooling capacity adjusted for current outdoor temperature."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # About the model, not the house: there for whoever turns it on.
+    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator, entry):
         super().__init__(
@@ -397,6 +388,8 @@ class EffectiveHeatingCapacitySensor(_RateMixin, OptimizerBaseSensor):
     """Heating capacity adjusted for current outdoor temperature."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # About the model, not the house: there for whoever turns it on.
+    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator, entry):
         super().__init__(
@@ -605,43 +598,12 @@ class NetHvacPowerSensor(OptimizerBaseSensor):
 # ── Savings tracking sensors ────────────────────────────────────────
 
 
-class EnergyBaselineStatusSensor(OptimizerBaseSensor):
-    """How the meter check's weather regression was derived."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["none", "profile_seed", "measured"]
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "energy_baseline_status", "Energy Baseline Status")
-        self._attr_icon = "mdi:chart-scatter-plot"
-
-    @property
-    def native_value(self) -> str | None:
-        if self.coordinator.data is None:
-            return None
-        value = self.coordinator.data.get("energy_baseline_source")
-        return value if value in self._attr_options else None
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        if self.coordinator.data is None:
-            return {}
-        data = self.coordinator.data
-        return {
-            "kwh_per_cooling_degree_day": data.get("energy_baseline_kwh_per_cdd"),
-            "kwh_per_heating_degree_day": data.get("energy_baseline_kwh_per_hdd"),
-            "baseline_days": data.get("energy_baseline_days"),
-            "optimized_days": data.get("energy_baseline_optimized_days"),
-            "days_until_measured_fit": data.get("energy_baseline_days_remaining"),
-            "degree_day_base_f": 65.0,
-        }
-
-
 class ABTrialSensor(OptimizerBaseSensor):
     """Result of the A/B validation trial, in measured kWh per degree-day."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # About the model, not the house: there for whoever turns it on.
+    _attr_entity_registry_enabled_default = False
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = ["idle", "running_on", "running_off", "completed"]
 
@@ -680,30 +642,6 @@ class ABTrialSensor(OptimizerBaseSensor):
         }
 
 
-class HvacEnergyTodaySensor(_DailyResetMixin, OptimizerBaseSensor):
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    """Actual HVAC energy consumed today (kWh).
-
-    Compatible with HA Energy Dashboard. Use HA's utility_meter integration
-    to create weekly, monthly, or yearly tracking from this sensor.
-    """
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "hvac_energy_today", "HVAC Energy Today")
-        self._attr_device_class = SensorDeviceClass.ENERGY
-        self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-        self._attr_state_class = SensorStateClass.TOTAL
-        self._attr_suggested_display_precision = 2
-        self._attr_icon = "mdi:flash"
-
-    @property
-    def native_value(self) -> float | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("actual_kwh_today")
-
-
 class HvacEnergyCumulativeSensor(OptimizerBaseSensor):
     """All-time cumulative HVAC energy consumed (kWh).
 
@@ -724,6 +662,10 @@ class HvacEnergyCumulativeSensor(OptimizerBaseSensor):
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.get("actual_kwh_cumulative")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"today_kwh": (self.coordinator.data or {}).get("actual_kwh_today")}
 
 
 class HvacPowerSensor(OptimizerBaseSensor):
@@ -807,6 +749,7 @@ class StripEnergySensor(OptimizerBaseSensor):
         """Strip hours the whole-home meter suggests for days no signal covered. Not in the total."""
         data = self.coordinator.data or {}
         return {
+            "today_kwh": data.get("aux_heat_kwh_today"),
             "signal": data.get("aux_signal_source"),
             # Compressor-only supply air the duct probe has learned; strips read 12 F above it.
             "duct_compressor_level_f": data.get("duct_compressor_level_f"),
@@ -953,55 +896,6 @@ class OccupiedRoomsSensor(OptimizerBaseSensor):
 # ── Performance Profiler sensors ─────────────────────────────────────
 
 
-class ProfilerStatusSensor(OptimizerBaseSensor):
-    _attr_entity_registry_enabled_default = False
-
-    """Profiler status with confidence, active state, and observation count as attributes."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    # Exclude large chart_data from recorder to avoid database bloat
-    _unrecorded_attributes = frozenset({"chart_data"})
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "profiler_status", "Profiler")
-        self._attr_icon = "mdi:list-status"
-
-    @property
-    def native_value(self) -> str | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("profiler_status")
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        if self.coordinator.data is None:
-            return {}
-        attrs = {}
-        conf = self.coordinator.data.get("profiler_confidence")
-        if conf is not None:
-            attrs["confidence"] = conf
-        attrs["active"] = self.coordinator.data.get("profiler_active", False)
-        obs = self.coordinator.data.get("profiler_observations")
-        if obs is not None:
-            attrs["observations"] = obs
-        # Per-mode breakdown for panel diagnostics
-        mode_detail = self.coordinator.data.get("profiler_mode_detail")
-        if mode_detail:
-            attrs["mode_detail"] = mode_detail
-        # Temperature profile chart data for frontend visualization.
-        # Excluded from the recorder via _unrecorded_attributes to avoid
-        # ~12KB per write to the database.
-        chart_data = self.coordinator.data.get("profiler_chart_data")
-        if chart_data:
-            attrs["chart_data"] = chart_data
-        # Override intelligence for panel diagnostics
-        attrs["override_count_30d"] = self.coordinator.data.get("override_count_30d", 0)
-        override_pattern = self.coordinator.data.get("override_pattern")
-        if override_pattern:
-            attrs["override_pattern"] = override_pattern
-        return attrs
-
-
 class LearningProgressSensor(OptimizerBaseSensor):
     """How far the model has come, as a percentage (its confidence).
 
@@ -1035,6 +929,9 @@ class LearningProgressSensor(OptimizerBaseSensor):
             "twin_days": data.get("twin_days"),
             "meter_check_days_needed": data.get("energy_baseline_days_remaining"),
             "activation_tier": data.get("activation_tier"),
+            "profiler_status": data.get("profiler_status"),
+            "by_mode": data.get("profiler_mode_detail"),
+            "overrides_30d": data.get("override_count_30d"),
         }
 
 
@@ -1055,94 +952,18 @@ class ApplianceThermalLoadSensor(OptimizerBaseSensor):
             return None
         return self.coordinator.data.get("appliance_thermal_load_btu")
 
-
-class ActiveAppliancesSensor(OptimizerBaseSensor):
-    """Names of currently active auxiliary appliances."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "active_appliances", "Active Appliances")
-        self._attr_icon = "mdi:washing-machine"
-
     @property
-    def native_value(self) -> str | None:
-        if self.coordinator.data is None:
-            return None
-        diag = self.coordinator.data.get("appliance_diagnostics")
-        if not diag:
-            return None
-        active = [a["name"] for a in diag.get("appliances", []) if a.get("active")]
-        return ", ".join(active) if active else "None"
-
-    @property
-    def extra_state_attributes(self) -> dict | None:
-        if self.coordinator.data is None:
-            return None
-        diag = self.coordinator.data.get("appliance_diagnostics")
-        if not diag:
-            return None
+    def extra_state_attributes(self) -> dict:
+        diag = (self.coordinator.data or {}).get("appliance_diagnostics") or {}
+        appliances = diag.get("appliances", [])
         return {
+            "active": [a["name"] for a in appliances if a.get("active")],
             "configured_count": diag.get("configured_count", 0),
-            "active_count": diag.get("active_count", 0),
-            "total_thermal_impact_btu": diag.get("total_thermal_impact_btu", 0),
-            "appliances": diag.get("appliances", []),
+            "appliances": appliances,
         }
 
 
 # ── Aux/emergency heat sensors ──────────────────────────────────────
-
-
-class AuxHeatThresholdSensor(OptimizerBaseSensor):
-    """Outdoor temperature below which backup heat is expected: the entered setting, else the learned one."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "aux_heat_threshold", "Aux Heat Threshold")
-        self._attr_device_class = SensorDeviceClass.TEMPERATURE
-        self._attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
-        self._attr_state_class = SensorStateClass.MEASUREMENT
-        self._attr_suggested_display_precision = 1
-        self._attr_icon = "mdi:thermometer-alert"
-
-    @property
-    def native_value(self) -> float | None:
-        if self.coordinator.data is None:
-            return None
-        return (self.coordinator.data.get("aux_threshold_shown") or {}).get("aux_threshold")
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        if self.coordinator.data is None:
-            return {}
-        return {
-            "source": (self.coordinator.data.get("aux_threshold_shown") or {}).get("aux_threshold_source"),
-            "learned_f": self.coordinator.data.get("aux_heat_threshold_f"),
-            "is_learned": self.coordinator.data.get("aux_heat_threshold_learned", False),
-            "event_count": self.coordinator.data.get("aux_heat_event_count", 0),
-            "learned_hp_watts": self.coordinator.data.get("aux_heat_learned_hp_watts"),
-        }
-
-
-class AuxHeatKwhTodaySensor(_DailyResetMixin, OptimizerBaseSensor):
-    """Incremental resistive kWh consumed today above heat pump baseline draw."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "aux_heat_kwh_today", "Aux Heat kWh Today")
-        self._attr_device_class = SensorDeviceClass.ENERGY
-        self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-        self._attr_state_class = SensorStateClass.TOTAL
-        self._attr_suggested_display_precision = 2
-        self._attr_icon = "mdi:lightning-bolt"
-
-    @property
-    def native_value(self) -> float | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get("aux_heat_kwh_today", 0.0)
 
 
 class ThermostatOffsetSensor(_TemperatureDeltaMixin, OptimizerBaseSensor):
@@ -1190,6 +1011,8 @@ class TwinAccuracySensor(OptimizerBaseSensor):
     """How far the twin's replay runtime sits from the real runtime (percent)."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # About the model, not the house: there for whoever turns it on.
+    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator, entry):
         super().__init__(coordinator, entry, "twin_accuracy", "Twin Accuracy")
@@ -1215,40 +1038,6 @@ class TwinAccuracySensor(OptimizerBaseSensor):
         }
 
 
-class TwinReferenceSavings30dSensor(OptimizerBaseSensor):
-    """Modeled kWh saved against holding the reference setpoints, 30 days."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "twin_reference_savings_30d", "Twin Savings vs Reference 30 Days")
-        # No energy device class: Home Assistant only allows it with a total
-        # state class, and a trailing window is a measurement, not a total.
-        self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-        self._attr_state_class = SensorStateClass.MEASUREMENT
-        self._attr_suggested_display_precision = 1
-        self._attr_icon = "mdi:home-thermometer-outline"
-
-    @property
-    def native_value(self) -> float | None:
-        return (self.coordinator.data or {}).get("twin_reference_kwh")
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        data = self.coordinator.data or {}
-        return {
-            "cost": data.get("twin_reference_cost"),
-            "co2_g": data.get("twin_reference_co2_g"),
-            "pct": data.get("twin_reference_pct"),
-            "band_pct": data.get("twin_reference_band_pct"),
-            "reference_heat_f": data.get("twin_reference_heat_f"),
-            "reference_cool_f": data.get("twin_reference_cool_f"),
-            "days": data.get("twin_reference_days"),
-            "grade": data.get("twin_grade"),
-            "method": "modeled",
-        }
-
-
 class TwinPlanEffect30dSensor(OptimizerBaseSensor):
     """Modeled kWh the optimizer plan saves (positive) or costs, 30 days."""
 
@@ -1268,6 +1057,7 @@ class TwinPlanEffect30dSensor(OptimizerBaseSensor):
     @property
     def extra_state_attributes(self) -> dict:
         data = self.coordinator.data or {}
+        life = data.get("twin_lifetime") or {}
         return {
             "cost": data.get("twin_effect_cost"),
             "co2_g": data.get("twin_effect_co2_g"),
@@ -1276,6 +1066,17 @@ class TwinPlanEffect30dSensor(OptimizerBaseSensor):
             "arm": data.get("twin_effect_arm"),
             "grade": data.get("twin_grade"),
             "method": "modeled",
+            # Every day control ran, not only the last 30
+            "total_kwh": life.get("kwh"),
+            "total_cost": life.get("cost"),
+            "total_days": life.get("days"),
+            "since": life.get("since"),
+            # Against holding the reference setpoints, whoever set the thermostat
+            "reference_kwh": data.get("twin_reference_kwh"),
+            "reference_cost": data.get("twin_reference_cost"),
+            "reference_pct": data.get("twin_reference_pct"),
+            "reference_heat_f": data.get("twin_reference_heat_f"),
+            "reference_cool_f": data.get("twin_reference_cool_f"),
         }
 
 
@@ -1311,47 +1112,6 @@ class CostOfADegreeSensor(OptimizerBaseSensor):
             "setback_kwh": data.get("twin_setback_kwh"),
             "setback_cost": data.get("twin_setback_cost"),
             "setback_co2_g": data.get("twin_setback_co2_g"),
-        }
-
-
-class OptimizerSavingsTotalSensor(OptimizerBaseSensor):
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    """What the optimizer has saved over every day it ran, by the twin (kWh).
-
-    Each controlled day's usual-schedule run minus what happened,
-    gain-corrected; money and CO2 as attributes. Unknown until the twin is
-    trusted. Not an energy-class sensor: it is a saving, not consumption.
-    """
-
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator, entry, "optimizer_savings_total", "Optimizer Savings Total")
-        self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-        self._attr_state_class = SensorStateClass.TOTAL
-        self._attr_suggested_display_precision = 1
-        self._attr_icon = "mdi:piggy-bank-outline"
-
-    def _life(self) -> dict | None:
-        return (self.coordinator.data or {}).get("twin_lifetime")
-
-    @property
-    def native_value(self) -> float | None:
-        life = self._life()
-        return None if life is None else life.get("kwh")
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        life = self._life() or {}
-        data = self.coordinator.data or {}
-        co2 = life.get("co2_g")
-        return {
-            "cost": life.get("cost"),
-            "co2_kg": None if co2 is None else round(co2 / 1000.0, 2),
-            "days": life.get("days"),
-            "since": life.get("since"),
-            # The meter check's verdict over the days it could judge
-            "measured_kwh": data.get("measured_savings_kwh_lifetime"),
-            "measured_days": data.get("measured_savings_days_lifetime"),
         }
 
 
@@ -1413,6 +1173,12 @@ class MeterCheck30dSensor(OptimizerBaseSensor):
             "days": data.get("measured_savings_window_days"),
             "twin_kwh": data.get("twin_effect_kwh"),
             "baseline_source": data.get("energy_baseline_source"),
+            "baseline_days": data.get("energy_baseline_days"),
+            "controlled_days": data.get("energy_baseline_optimized_days"),
+            "kwh_per_heating_degree_day": data.get("energy_baseline_kwh_per_hdd"),
+            "kwh_per_cooling_degree_day": data.get("energy_baseline_kwh_per_cdd"),
+            "all_time_kwh": data.get("measured_savings_kwh_lifetime"),
+            "all_time_days": data.get("measured_savings_days_lifetime"),
         }
 
 
@@ -1442,6 +1208,9 @@ class DegreeCostSensor(OptimizerBaseSensor):
             "co2_g": data.get("twin_degree_co2_g"),
             "season": data.get("twin_degree_season"),
             "source": data.get("twin_degree_source"),
+            "month_cost": data.get("twin_degree_month_cost"),
+            "month_kwh": data.get("twin_degree_month_kwh"),
+            "month_share": data.get("twin_degree_month_share"),
             "setback_saves": data.get("twin_setback_cost"),
             "setback_kwh": data.get("twin_setback_kwh"),
             "setback_co2_g": data.get("twin_setback_co2_g"),

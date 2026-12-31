@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-The indoor signal (H + b), the performance profiler, the thermal characterisation, the twin, the meter check, the A/B trial and the aux heat learner. All temperatures are in °F internally. A °C install converts at the edges.
+The indoor signal (H + b), the performance profiler, the thermal characterisation, the twin, the meter check, the A/B trial and the backup heat learner. All temperatures are in °F internally. A °C install converts at the edges.
 
 ## Indoor signal: H + b
 
@@ -89,7 +89,7 @@ A simulated thermostat integrates the physics on H and, at each 5-minute step, c
 
 ## Performance profiler
 
-The forecast and the plan run on the twin's [house model](#the-house-model) once it has 14 days. Until then, and for a mode the house has run too little (20 hours of heating or cooling, 5 of strips), they use the profiler. It accumulates observed rates of change of H (°F/hr) into lookup tables keyed by `(outdoor_temp_bin, solar_condition)`, across four HVAC modes: cooling, heating, auxiliary heat and passive drift.
+The forecast and the plan run on the twin's [house model](#the-house-model) once it has 14 days. Until then, and for a mode the house has run too little (20 hours of heating or cooling, 5 of strips), they use the profiler. It accumulates observed rates of change of H (°F/hr) into lookup tables keyed by `(outdoor_temp_bin, solar_condition)`, across four HVAC modes: cooling, heating, backup heat and passive drift.
 
 ### Observation recording
 
@@ -102,7 +102,7 @@ outdoor_bin = round(T_outdoor)
 
 Observations are discarded if `|H_now - H_prev| > 2.0 F` (per 5-min interval) or `|delta_F_per_hr| > 15.0 F/hr`. An interval more than 50% off the expected five minutes is skipped, and so is any cycle the indoor signal marks as not to be learned from. Passive drift is recorded only while the thermostat's mode is not off.
 
-Intervals with strip heat running (from the aux override, the duct sensor, the thermostat's `hvac_action` or its `aux_heat` attribute) are recorded as auxiliary heat, never as compressor heating.
+Intervals with backup heat running (from the aux override, the duct sensor, the thermostat's `hvac_action` or its `aux_heat` attribute) are recorded as backup heat, never as compressor heating.
 
 ### Solar condition classification
 
@@ -136,9 +136,9 @@ quality  = (bins_with_6plus_samples / bins_with_data)
 mode_confidence = (coverage * depth * quality) ^ (1/3)
 ```
 
-Expected outdoor ranges per mode: cooling 65-100F, heating 0-55F, aux heat 0-35F, passive drift 20-90F.
+Expected outdoor ranges per mode: cooling 65-100F, heating 0-55F, backup heat 0-35F, passive drift 20-90F.
 
-Overall confidence is the minimum across modes with at least 30 observations. Modes with fewer observations are excluded, so a mode that is out of season (aux heat in spring) does not pull confidence to 0%.
+Overall confidence is the minimum across modes with at least 30 observations. Modes with fewer observations are excluded, so a mode that is out of season (backup heat in spring) does not pull confidence to 0%.
 
 Two values are derived from that minimum:
 
@@ -253,7 +253,7 @@ where `f_h`, `f_c`, `f_a` are the fractions of the time the compressor heated, c
 - A day enters the fit with at least 20 hours of rows and outdoor readings for 80% of its hours.
 - A fold is used once it has 14 valid days and at least 20 hours of runtime in the mode that carries most of the day being simulated. With two folds, that is about four weeks of days.
 
-Strip heat in a simulated run follows a rule learned from at least 10 real strip starts: strips come on once the compressor has been heating without a break for the median runtime seen before real starts, and only at or below the 99th-percentile outdoor temperature seen at a start. Without enough starts, strips come on when the house is still 1.5°F below target near the heat balance point.
+Backup heat in a simulated run follows a rule learned from at least 10 real strip starts: strips come on once the compressor has been heating without a break for the median runtime seen before real starts, and only at or below the 99th-percentile outdoor temperature seen at a start. Without enough starts, strips come on when the house is still 1.5°F below target near the heat balance point.
 
 ### The runs
 
@@ -423,15 +423,15 @@ conclusive when n_on >= 4, n_off >= 4 and |t| >= 2
 
 ---
 
-## Aux heat learner
+## Backup heat learner
 
-When a heat pump switches to auxiliary or emergency heat, the circuit draws 2–3× more power as resistive strips run alongside, or in place of, the compressor. The learner tracks what the heat pump alone draws and when the strips tend to come on.
+When a heat pump switches to backup or emergency heat, the circuit draws 2–3× more power as resistive strips run alongside, or in place of, the compressor. The learner tracks what the heat pump alone draws and when the strips tend to come on.
 
-Detection uses the first available source: the aux heat override entity, then the supply duct temperature (above 110°F, or above 100°F and rising faster than 3°F a minute, while heating), then the thermostat's `hvac_action` (`aux_heating` or `emergency_heating`), then its `aux_heat` attribute.
+Detection uses the first available source: the backup heat override entity, then the supply duct temperature (above 110°F, or above 100°F and rising faster than 3°F a minute, while heating), then the thermostat's `hvac_action` (`aux_heating` or `emergency_heating`), then its `aux_heat` attribute.
 
 ### 1. Heat pump baseline watts
 
-During every 5-minute interval where the system is heating and strip heat is not active, the HVAC power (the power sensor's reading, or the estimate for heating without one) updates an exponential moving average:
+During every 5-minute interval where the system is heating and backup heat is not active, the HVAC power (the power sensor's reading, or the estimate for heating without one) updates an exponential moving average:
 
 ```
 W_hp = W_circuit                              first sample
@@ -440,7 +440,7 @@ W_hp = 0.05 * W_circuit + 0.95 * W_hp         afterwards
 
 It counts as learned after 12 samples. The slow average keeps a single cold-snap reading or a compressor startup surge from moving it far.
 
-**Strip heat energy today** uses it:
+The `today_kwh` attribute of **Backup heat energy** uses it:
 
 ```
 kWh_strip += (W_circuit - W_hp) * interval_minutes / 60 / 1000      while strips run and W_circuit > W_hp
@@ -448,11 +448,11 @@ kWh_strip += (W_circuit - W_hp) * interval_minutes / 60 / 1000      while strips
 
 ### 2. Activation threshold
 
-On each rising edge of strip heat, the learner records the effective outdoor temperature (wind-chill adjusted when a wind speed is known, below 50°F and above 3 mph) and updates:
+On each rising edge of backup heat, the learner records the effective outdoor temperature (wind-chill adjusted when a wind speed is known, below 50°F and above 3 mph) and updates:
 
 ```
 T_threshold = T_eff                                   first event
 T_threshold = 0.2 * T_eff + 0.8 * T_threshold         afterwards
 ```
 
-The default before learning is 25°F, and it counts as learned after 3 events. This is the **Aux heat threshold** diagnostic.
+The default before learning is 25°F, and it counts as learned after 3 events. This is the `below_learned_f` attribute of **Backup heat expected**.

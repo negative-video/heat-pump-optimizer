@@ -32,7 +32,6 @@ sensor_mod = load_module(
     os.path.join(CC, "sensor.py"),
 )
 
-HvacEnergyTodaySensor = sensor_mod.HvacEnergyTodaySensor
 HvacEnergyCumulativeSensor = sensor_mod.HvacEnergyCumulativeSensor
 
 
@@ -51,37 +50,20 @@ def _get_class_value(attr):
 
 
 # ═══════════════════════════════════════════════════════════════════
-# HVAC Energy Today Sensor
+# Today's energy: an attribute of the total
 # ═══════════════════════════════════════════════════════════════════
 
 
 class TestHvacEnergyToday:
-    def test_returns_actual_kwh(self, mock_coordinator):
-        mock_coordinator.data = {"actual_kwh_today": 12.5}
-        sensor = HvacEnergyTodaySensor(mock_coordinator, _entry())
-        assert sensor.native_value == pytest.approx(12.5)
+    def test_rides_on_the_total(self, mock_coordinator):
+        mock_coordinator.data = {"actual_kwh_cumulative": 300.0, "actual_kwh_today": 12.5}
+        sensor = HvacEnergyCumulativeSensor(mock_coordinator, _entry())
+        assert sensor.extra_state_attributes["today_kwh"] == pytest.approx(12.5)
 
-    def test_returns_zero_when_no_usage(self, mock_coordinator):
-        mock_coordinator.data = {"actual_kwh_today": 0.0}
-        sensor = HvacEnergyTodaySensor(mock_coordinator, _entry())
-        assert sensor.native_value == pytest.approx(0.0)
-
-    def test_returns_none_when_no_data(self, mock_coordinator):
+    def test_none_when_no_data(self, mock_coordinator):
         mock_coordinator.data = None
-        sensor = HvacEnergyTodaySensor(mock_coordinator, _entry())
-        assert sensor.native_value is None
-
-    def test_device_class_is_energy(self, mock_coordinator):
-        sensor = HvacEnergyTodaySensor(mock_coordinator, _entry())
-        assert _get_class_value(sensor._attr_device_class) == "energy"
-
-    def test_state_class_is_total(self, mock_coordinator):
-        sensor = HvacEnergyTodaySensor(mock_coordinator, _entry())
-        assert _get_class_value(sensor._attr_state_class) == "total"
-
-    def test_unit_is_kwh(self, mock_coordinator):
-        sensor = HvacEnergyTodaySensor(mock_coordinator, _entry())
-        assert sensor._attr_native_unit_of_measurement == "kWh"
+        sensor = HvacEnergyCumulativeSensor(mock_coordinator, _entry())
+        assert sensor.extra_state_attributes["today_kwh"] is None
 
 
 # ═══════════════════════════════════════════════════════════════════

@@ -31,6 +31,8 @@ from .const import (
     CONF_COOLING_WATTS,
     CONF_DUCT_TEMP_ENTITY,
     CONF_DWELL_TIME_MINUTES,
+    CONF_ELECTRICITY_FLAT_RATE,
+    CONF_ELECTRICITY_RATE_ENTITY,
     CONF_HEATING_WATTS,
     CONF_HOME_SQFT,
     CONF_HVAC_TONNAGE,
@@ -64,6 +66,7 @@ from .const import (
     CONF_STRIP_AVOIDANCE,
     CONF_WEATHER_ENTITIES,
     CONF_WEATHER_ENTITY,
+    CONF_WHOLE_HOME_ENERGY_STAT,
     DEFAULT_AGGRESSIVENESS,
     DEFAULT_AWAY_COMFORT_DELTA,
     DEFAULT_COMFORT_COOL_MAX,
@@ -211,6 +214,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         CONF_COOLING_WATTS,
         CONF_HEATING_WATTS,
         CONF_DUCT_TEMP_ENTITY,
+        # The meter and the price, asked for at setup with the sensors
+        CONF_WHOLE_HOME_ENERGY_STAT,
+        CONF_ELECTRICITY_RATE_ENTITY,
+        CONF_ELECTRICITY_FLAT_RATE,
     ):
         if _key not in opts:
             _val = entry.data.get(_key)

@@ -146,8 +146,16 @@ class StripHeatExpectedSensor(_OptimizerBinarySensor):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         """When it starts and ends, for how long, and what it costs."""
-        outlook = (self.coordinator.data or {}).get("strip_outlook") or {}
-        return {key: outlook.get(key) for key in ("start", "end", "minutes", "lowest_outdoor", "kwh", "cost", "basis")}
+        data = self.coordinator.data or {}
+        outlook = data.get("strip_outlook") or {}
+        shown = data.get("aux_threshold_shown") or {}
+        attrs = {key: outlook.get(key) for key in ("start", "end", "minutes", "lowest_outdoor", "kwh", "cost", "basis")}
+        # The outdoor temperature backup heat is expected below: the
+        # thermostat's own setting when entered, else what was learned.
+        attrs["below_f"] = shown.get("aux_threshold")
+        attrs["below_source"] = shown.get("aux_threshold_source")
+        attrs["below_learned_f"] = data.get("aux_heat_threshold_f")
+        return attrs
 
 
 class CoolerOutsideSensor(_OptimizerBinarySensor):

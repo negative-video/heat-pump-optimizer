@@ -118,35 +118,49 @@ def test_switch_unique_id_is_the_one_the_panel_expects():
 # ── Layout ─────────────────────────────────────────────────────────
 
 
-def test_five_tabs_in_order_with_home_first_and_default():
+def test_one_page_asks_its_questions_in_order():
+    """No tabs: what is happening, what happened, how the house behaves, what would change the bill, the proof."""
     src = _source()
-    block = src[src.index("const TABS = [") : src.index("];", src.index("const TABS = ["))]
-    assert re.findall(r'\["(\w+)", "(\w+)"\]', block) == [
-        ("home", "Home"),
-        ("today", "Today"),
-        ("house", "House"),
-        ("energy", "Energy"),
-        ("savings", "Savings"),
+    assert "const TABS" not in src and 'role="tab"' not in src
+    block = src[src.index("const SECTIONS = [") : src.index("];", src.index("const SECTIONS = ["))]
+    assert re.findall(r'\["(\w+)", "([\w ]+)"\]', block) == [
+        ("time", "Timeline"),
+        ("house", "By temperature"),
+        ("bill", "Savings"),
+        ("proof", "Accuracy"),
     ]
-    stored = src[src.index("function storedTab()") : src.index("class HeatPumpOptimizerPanel")]
-    assert 'return TABS.some(([key]) => key === k) ? k : "home";' in stored
+    page = src[src.index("function renderPage(") : src.index("// ── The element")]
+    order = [page.index(name + "(d") for name in ("nowBlock", "timelineSection", "houseSection", "billSection", "evidenceSection")]
+    # The bill and the proof are worked out first and placed after the house.
+    assert order[:3] == sorted(order[:3])
+    assert page.index("bill + proof") > page.index("houseSection(d")
+    # One part that cannot be drawn does not take the page with it.
+    assert "Could not draw this part." in page
+    stored = src[src.index("function stored(") : src.index("class HeatPumpOptimizerPanel")]
     assert "try {" in stored  # private mode denies localStorage
-    # Old remembered choices land on the renamed tabs.
-    assert 'const OLD_TABS = { overview: "home", now: "today", model: "house", twin: "savings" };' in src
 
 
-def test_tabs_are_accessible():
+def test_view_switches_and_section_links_are_accessible():
     src = _source()
     for needle in (
-        'role="tablist"',
-        'role="tab"',
-        'role="tabpanel"',
-        "aria-selected",
-        "aria-controls",
-        "ArrowRight",
-        "ArrowLeft",
+        'aria-label="Sections"',
+        "data-jump",
+        'role="group"',
+        "aria-pressed",
+        "aria-label=\"${esc(name)}\"",
     ):
         assert needle in src, needle
+
+
+def test_a_drawer_is_drawn_only_when_open():
+    """Twenty-odd drawers of charts and tables cost nothing until one is opened."""
+    out = _node_eval(
+        "OPEN = new Set(); let n = 0; const shut = lazy('k', 'Name', () => { n++; return 'BODY'; });"
+        "OPEN.add('k'); const open = lazy('k', 'Name', () => { n++; return 'BODY'; }); [shut, open, n]"
+    )
+    assert "BODY" not in out[0] and 'data-lazy="1"' in out[0]
+    assert "BODY" in out[1] and " open" in out[1]
+    assert out[2] == 1
 
 
 def test_no_debug_line_and_no_old_overview():
@@ -292,7 +306,8 @@ def test_phone_tables_keep_the_figure_their_card_is_for():
     warm-ups table may be left off.
     """
     wide = re.findall(r'\["([^"]+)",\s*"[^"]*\bwide\b[^"]*"\]', _source())
-    assert sorted(wide) == ["Indoor", "Outdoor"]
+    # The by-temperature table is for the cost of a day: its hours and its highest day are the extras.
+    assert sorted(wide) == ["Backup heat, h a day", "Cooling, h a day", "Heating, h a day", "Highest day", "Indoor", "Outdoor"]
 
 
 # ── Advice, forms and rate plans ───────────────────────────────────
@@ -336,7 +351,7 @@ def test_form_fields_match_the_action_schemas():
 def test_new_copy_has_no_em_dash():
     src = _source()
     start = src.index("// ── What is coming, what to change, which rate plan")
-    block = src[start : src.index("function renderHome(")]
+    block = src[start : src.index("// ── The element")]
     body = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("//"))
     assert "\u2014" not in body
 
@@ -345,7 +360,7 @@ def test_an_updated_home_is_told_to_import_its_history_again():
     """What an older version learned holds no stored heat. Nothing else would tell the owner."""
     old, new = (
         _node_eval(
-            f"U = context({_hass('°F')}); renderHouse({{model: {{}}, twin: {{model: {{before_stored_heat: {flag}}}}}}}, {{full: 800}})"
+            f"U = context({_hass('°F')}); OPEN = new Set(); evidenceSection({{model: {{}}, twin: {{model: {{before_stored_heat: {flag}}}}}}}, {{half: 800}})"
         )
         for flag in ("true", "false")
     )
@@ -361,7 +376,9 @@ def test_the_next_start_says_only_what_is_known():
             f"{k}: {'null' if h is None else f'new Date(Date.now() + {h} * 3600e3).toISOString()'}"
             for k, h in (("earliest", earliest), ("likely", likely), ("latest", latest))
         )
-        return _node_eval(f"U = context({_hass('°F')}); startTile({{plan: {{next_start: {{mode: '{mode}', {times}}}}}}})")
+        return _node_eval(
+            f"U = context({_hass('°F')}); (p => p ? [p.name, p.value, p.sub].join(' ') : '')(startParts({{plan: {{next_start: {{mode: '{mode}', {times}}}}}}}))"
+        )
 
     known = tile(1, 2, 4)
     assert "Heat starts next" in known and "between" in known and "between now" not in known
@@ -371,12 +388,19 @@ def test_the_next_start_says_only_what_is_known():
     assert "Any time" in tile(0, None, None)
     assert "Cooling starts next" in tile(1, 2, 4, "cool")
     assert tile(-3, -2, -1) == ""
-    assert _node_eval("startTile({plan: {next_start: null}})") == ""
+    assert _node_eval("startParts({plan: {next_start: null}})") is None
+    # The Now block says it as a sentence, after the thermostat's setting.
+    said = _node_eval(
+        f"U = context({_hass('°F')}); nowBlock({{now: {{status: 'watching', setpoint: 68}}, plan: {{next_start: {{mode: 'heat', "
+        "earliest: new Date(Date.now() + 3600e3).toISOString(), likely: new Date(Date.now() + 7200e3).toISOString(), "
+        "latest: new Date(Date.now() + 14400e3).toISOString()}}}, null)"
+    )
+    assert "Thermostat 68°. Heat next about " in said and ", between " in said
 
 
 def test_past_start_ranges_are_scored_in_the_drawer():
     text = _node_eval(
         f"U = context({_hass('°F')}); startRecord({{plan: {{next_start_record: {{count: 100, within: 81, typical_off_min: 25}}}}}})"
     )
-    assert "right 81 of the last 100 times" in text and "25 minutes from the likely time" in text
+    assert "Range held 81 of the last 100 starts" in text and "Typical miss: 25 min." in text
     assert _node_eval("startRecord({plan: {}})") == ""
