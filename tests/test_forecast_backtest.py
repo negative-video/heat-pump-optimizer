@@ -174,7 +174,8 @@ def released(history) -> dict[str, float]:
 
 class TestScoring:
     def test_the_real_forecast_is_scored(self, released):
-        winter = {k for k in forecast_backtest.SCORES if not k.endswith(("_cooling", "_mild", "_cool", "_fan"))}
+        # These made-up days never rest three hours: no start is seen from that far off.
+        winter = {k for k in forecast_backtest.SCORES if not k.endswith(("_cooling", "_mild", "_cool", "_fan", "_far"))}
         assert winter <= set(released)
         assert all(math.isfinite(v) for v in released.values())
 
@@ -280,9 +281,14 @@ class TestVerdict:
         assert not backtest.worse(new, {**ALIKE, "start_missed": 0.2, "start_width": 4.0})
         assert backtest.worse(new, {**ALIKE, "start_missed": 0.4})
         assert backtest.worse({**ALIKE, "start_missed": 0.5}, {**ALIKE, "start_missed": 0.4})
-        # More misses within the limit buy a narrower range; a wider one is worse.
+        # More misses within the limit buy a narrower range.
         assert not backtest.worse(ALIKE, {**ALIKE, "start_missed": 0.2})
-        assert backtest.worse(ALIKE, {**ALIKE, "start_width": 1.1})
+        # The width is judged with the start expected within the hour. Over all leads it is not:
+        # a range that holds what it claims far ahead is wider there, and one that does not fails.
+        assert backtest.worse(ALIKE, {**ALIKE, "start_width_near": 1.1})
+        assert not backtest.worse(ALIKE, {**ALIKE, "start_width": 1.1})
+        assert backtest.worse(ALIKE, {**ALIKE, "start_missed_far": 0.27})
+        assert backtest.worse(ALIKE, {**ALIKE, "usual_missed": 0.7})
 
 
 class TestArchive:

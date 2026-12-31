@@ -1078,7 +1078,7 @@ function ratePlanTable(d) {
 
 // ── The two-day chart and the plan ─────────────────────────────────
 
-/** When heating or cooling starts next: the likely time, and the range it is sure of. */
+/** When heating or cooling starts next: the likely time, the range that holds half the starts, and the one that holds 8 in 10. */
 function startParts(d) {
   const s = (d.plan || {}).next_start;
   if (!s) return null;
@@ -1089,15 +1089,21 @@ function startParts(d) {
   const name = s.mode === "cool" ? "Cooling starts next" : "Heat starts next";
   const from = lo <= now + 5 * 60e3 ? "now" : clock(lo);
   if (!Number.isFinite(at)) return { name, value: from === "now" ? "Any time" : `After ${from}`, sub: "or not at all in the next 12 hours", at: false };
-  if (!Number.isFinite(hi)) return { name, value: clock(Math.max(at, now)), sub: `could be any time from ${from}`, at: true };
-  return { name, value: clock(Math.max(at, now)), sub: `between ${from} and ${clock(hi)}`, at: true };
+  const wide = Number.isFinite(hi) ? `between ${from} and ${clock(hi)}` : `could be any time from ${from}`;
+  // Half the starts fall in the narrower range: that one leads, the wide one is on the chart and in the drawer.
+  const [uLo, uHi] = [[s.usual_from, Math.floor], [s.usual_to, Math.ceil]].map(([v, to]) => (v ? to(Date.parse(v) / 300e3) * 300e3 : NaN));
+  const usual = Number.isFinite(uLo) && Number.isFinite(uHi) && uHi > now ? (uLo <= now + 5 * 60e3 ? `likely before ${clock(uHi)}` : `likely ${clock(uLo)} to ${clock(uHi)}`) : null;
+  return { name, value: clock(Math.max(at, now)), sub: usual || wide, wide, at: true, span: [lo, uLo, at, uHi, hi], cool: s.mode === "cool" };
 }
 /** How the ranges given for past starts did, for the drawer. */
 function startRecord(d) {
   const r = (d.plan || {}).next_start_record;
-  if (!r) return "";
+  const sp = startParts(d);
+  const next = sp && sp.at ? `Next start ${sp.value}: ${sp.wide} (8 in 10).` : "";
+  if (!r) return next ? note(`${next} No record yet: needs 20 starts.`) : "";
   const off = num(r.typical_off_min) != null ? ` Typical miss: ${fmt(r.typical_off_min, 0)} min.` : "";
-  return note(`Range held ${fmt(r.within, 0)} of the last ${fmt(r.count, 0)} starts (target 8 in 10).${off}`);
+  const usual = num(r.usual_count) >= 20 ? ` Likely range held ${fmt(r.usual_within, 0)} of ${fmt(r.usual_count, 0)} (target half).` : "";
+  return note(`${next} Wide range held ${fmt(r.within, 0)} of the last ${fmt(r.count, 0)} starts (target 8 in 10).${usual}${off}`.trim());
 }
 
 /** True when the panel can show the plan beside the thermostat's own schedule. */
@@ -1271,6 +1277,7 @@ function todayChart(d, W) {
     if (outPts.length > 1) out.push(`<path d="${path(outPts.map(([t, v]) => [sx(t), sy(v)]))}" class="ln out"/>`);
     return out.join("");
   };
+  const start = startParts(d);
   const running = (sx, sy, p) => {
     const out = [future(sx, p)];
     for (const r of rows) {
@@ -1293,6 +1300,15 @@ function todayChart(d, W) {
       const e = Math.min(p.R, sx(q.t + HOUR));
       const top = q.run == null ? p.top + 1 : Math.max(p.top + 1, sy(Math.min(100, (q.run / 60) * 100)));
       if (e - s > 2) out.push(rect(s + 1, top, e - s - 2, Math.max(2, p.bot - top - 1), "expect " + (cool ? "cool" : "heat")));
+    }
+    // The next start, above the bars: thin for 8 starts in 10, thick for half of them, a tick at the likely time.
+    if (start && start.span) {
+      const x = start.span.map((t) => (Number.isFinite(t) ? Math.min(p.R, Math.max(sx(now), sx(t))) : NaN));
+      const y = p.top - 5;
+      const cls = "start" + (start.cool ? " cool" : "");
+      out.push(hline(x[0], Number.isFinite(x[4]) ? x[4] : p.R, y, cls));
+      if (Number.isFinite(x[1]) && Number.isFinite(x[3])) out.push(hline(x[1], x[3], y, cls + " usual"));
+      out.push(vline(x[2], y - 5, y + 5, cls));
     }
     return out.join("");
   };
@@ -1380,6 +1396,7 @@ function todayChart(d, W) {
     ranCool && ["k-box k-cool", "Cooling ran"],
     ranAux && ["k-box k-hatch", "Backup heat ran"],
     fc.some((q) => q.hvac) && ["k-box k-expect " + (cool ? "k-cool" : "k-heat"), "Expected to run"],
+    start && start.span && ["k-start " + (start.cool ? "k-cool" : "k-heat"), "Next start: likely, and 8 in 10"],
     dear.length && ["k-box k-dear", "Costly hours"],
   ]);
   return { html, legend: leg, compare, asPlan };
@@ -2516,18 +2533,22 @@ function dayScatter(d, W, un) {
   // Drawn over the dots: the names of the two regimes, and where the next day lands.
   const over = (sx, sy, p) => {
     let out = "";
+    let taken = null;
     const f = d.fit;
     if (f && hasAux) {
       const cold = all.filter((x) => x.aux >= auxDay);
       const tx = Math.min(f.balance - 8, Math.min(...cold.map((x) => x.out)) + 14);
       out += label(sx(tA(tx)), Math.min(p.bot - 6, sy(usual(tx)) + 15), "heat pump alone", { anchor: "end", cls: "lab" });
       const topDay = cold.reduce((m, x) => (un.of(x) > un.of(m) ? x : m));
-      out += label(sx(tA(topDay.out)) + 9, Math.max(p.top + 10, sy(Math.min(yHi, un.of(topDay))) + 4), "backup heat on top", { cls: "lab" });
+      taken = [sx(tA(topDay.out)) + 9, Math.max(p.top + 10, sy(Math.min(yHi, un.of(topDay))) + 4)];
+      out += label(taken[0], taken[1], "backup heat on top", { cls: "lab" });
     }
     if (vN != null && vN <= yHi && tA(oN) >= xLo && tA(oN) <= xHi) {
       const px = sx(tA(oN));
       const py = sy(vN);
-      const ly = Math.max(p.top + 12, py - 0.42 * (p.bot - p.top));
+      let ly = Math.max(p.top + 12, py - 0.42 * (p.bot - p.top));
+      // A cold day ahead lands under the backup heat label: the two names take separate lines.
+      if (taken && Math.abs(ly - taken[1]) < 15 && px + 50 > taken[0] && px - 50 < taken[0] + 120) ly = taken[1] + (ly >= taken[1] && taken[1] + 16 < py - 12 ? 16 : -16);
       out += vline(px, ly + 4, py - 6, "lead") + `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5.5" class="pt next"/>` + label(px, ly, `next 24 h: ${un.text(vN)}`, { anchor: "middle", cls: "lab" });
     }
     return out;
@@ -3397,6 +3418,9 @@ const PANEL_CSS = `
   .key.k-box.k-hatch { background: repeating-linear-gradient(45deg, var(--s-aux) 0 2px, color-mix(in srgb, var(--s-aux) 30%, transparent) 2px 4.5px); }
   .key.k-box.k-expect { background: none; border: 1.5px dashed var(--s-heat); }
   .key.k-box.k-expect.k-cool { border-color: var(--s-cool); }
+  .key.k-start { border-top-width: 5px; width: 10px; box-shadow: -5px 0 0 -1.75px currentColor, 5px 0 0 -1.75px currentColor; }
+  .key.k-start.k-heat { color: var(--s-heat); margin: 0 5px; }
+  .key.k-start.k-cool { color: var(--s-cool); margin: 0 5px; }
   .key.k-faint { opacity: 0.4; }
   .key.k-ring { box-shadow: 0 0 0 1.5px var(--fg); }
   .key.k-dot.k-drift.k-ring { background: none; box-shadow: inset 0 0 0 2px var(--fg2); }
@@ -3466,6 +3490,9 @@ const PANEL_CSS = `
   rect.pos { fill: var(--s-aux); }
   rect.expect { fill: none; stroke: var(--s-heat); stroke-width: 1.5; stroke-dasharray: 3 2; }
   rect.expect.cool { stroke: var(--s-cool); }
+  line.start { stroke: var(--s-heat); stroke-width: 1.5; }
+  line.start.usual { stroke-width: 5; }
+  line.start.cool { stroke: var(--s-cool); }
   .hatch-bg { fill: color-mix(in srgb, var(--s-aux) 30%, transparent); }
   .hatch-line { stroke: var(--s-aux); stroke-width: 2.5; }
   rect.q0 { fill: color-mix(in srgb, var(--fg) 6%, transparent); }

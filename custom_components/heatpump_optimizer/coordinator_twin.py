@@ -312,8 +312,9 @@ class TwinMixin:
         if not entries:
             return None
         run = self._simulation_from(now, thermo_state, forecast, model, entries, own=basis == "thermostat")
-        margins = self.twin_ledger.starts.margins
-        return lambda: next_start(now, until, basis, run, margins)
+        hour = now.astimezone(self.twin_ledger.tz).hour
+        learned = self.twin_ledger.starts.learned(hour)
+        return lambda: next_start(now, until, basis, run, learned, hour)
 
     async def _async_refresh_next_start(self, now: datetime, thermo_state: Any, forecast: list | None) -> None:
         """Work out the next start again when it is half an hour old or something it rests on changed."""
@@ -329,7 +330,7 @@ class TwinMixin:
         if last is not None and last[1] == rests_on and now - last[0] < REFRESH:
             found = self._next_start
             # Its likely time can pass with nothing started: look again from here.
-            if found is None or found.at is None or now < found.at + SAMPLE:
+            if found is None or found.likely is None or now < found.likely + SAMPLE:
                 return
         try:
             search = self._next_start_search(now, thermo_state, forecast, self._get_active_model())
@@ -354,8 +355,11 @@ class TwinMixin:
         return {
             "mode": found.mode,
             "earliest": found.earliest.isoformat(),
-            "likely": found.at.isoformat() if found.at is not None else None,
+            "likely": found.likely.isoformat() if found.likely is not None else None,
             "latest": found.latest.isoformat() if found.latest is not None else None,
+            # Half the starts fall between these two.
+            "usual_from": found.usual_from.isoformat() if found.usual_from is not None else None,
+            "usual_to": found.usual_to.isoformat() if found.usual_to is not None else None,
         }
 
     def _thermostat_schedule_simulation(

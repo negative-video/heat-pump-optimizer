@@ -77,6 +77,12 @@ SCORES = {
     "rooms_next_start": "room sensors: next start, min off",
     "start_missed": "real starts outside the range given for them, share",
     "start_width": "width of that range, h",
+    "start_missed_near": "real starts outside the range, start expected within the hour, share",
+    "start_width_near": "width of the range, start expected within the hour, h",
+    "start_missed_far": "real starts outside the range, start expected over three hours off, share",
+    "start_likely": "next start against the likely time given, min off",
+    "usual_missed": "real starts outside the usual range, share",
+    "usual_width": "width of the usual range, h",
     "rooms_start_missed": "room sensors: real starts outside the range, share",
     "unphysical": "steady weather the final model leaves physical bounds in",
 }
@@ -85,10 +91,22 @@ ENOUGH = {"lean_heating": 0.1, "lean_cooling": 0.1, "lean_mild": 0.1, "rooms_lea
 
 # What no version may do worse than, whatever the released one did. The range
 # claims four starts in five; the rooms' few weeks may stray further by chance.
-LIMITS = {"start_missed": 0.25, "rooms_start_missed": 0.35}
+# Near a start and far from it alike: one width for both is too wide near and
+# too narrow far (0.18.0 missed 27% of the starts it expected over three hours
+# off). The usual range claims half the starts.
+LIMITS = {
+    "start_missed": 0.25,
+    "rooms_start_missed": 0.35,
+    "start_missed_near": 0.25,
+    "start_missed_far": 0.25,
+    "usual_missed": 0.6,
+}
 # A range that misses less because it says less is no better, and one that
 # misses more within the limit is no worse.
-UNJUDGED = {"start_missed", "rooms_start_missed"}
+# The width is judged where a narrow range is worth most and costs no truth:
+# with the start expected within the hour. Over all leads it is shown only, as
+# a range that holds what it claims far ahead has to be wider there.
+UNJUDGED = {"start_missed", "rooms_start_missed", "start_missed_near", "start_missed_far", "usual_missed", "start_width"}
 
 # What a forecast of no change at all would score. Shown, not judged.
 REFERENCE = {
@@ -621,8 +639,25 @@ def _range_score(tally: Tally, day: date, expected, started: datetime | None) ->
         missed = expected.latest is not None
     else:
         missed = not expected.earliest - STEP <= started <= end + STEP
+    width = (end - expected.earliest) / timedelta(hours=1)
     tally.add("start_missed", day, float(missed))
-    tally.add("start_width", day, (end - expected.earliest) / timedelta(hours=1))
+    tally.add("start_width", day, width)
+    if expected.at is not None:
+        ahead = expected.at - expected.made
+        if ahead < timedelta(hours=1):
+            tally.add("start_missed_near", day, float(missed))
+            tally.add("start_width_near", day, width)
+        elif ahead > timedelta(hours=3):
+            tally.add("start_missed_far", day, float(missed))
+    if started is None or started > expected.until:
+        return
+    likely = getattr(expected, "likely", None) or expected.at
+    if likely is not None:
+        tally.add("start_likely", day, (started - likely) / timedelta(minutes=1))
+    low, high = getattr(expected, "usual_from", None), getattr(expected, "usual_to", None)
+    if low is not None and high is not None:
+        tally.add("usual_missed", day, float(not low - STEP <= started <= high + STEP))
+        tally.add("usual_width", day, (high - low) / timedelta(hours=1))
 
 
 def _whole(ahead: list[Row], shown: list) -> bool:

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The next-start range narrows as the start gets closer.** What is added around the forecast now grows with the time to the start, and is learned for each quarter of the day apart. With the start expected within the hour the range is about half as wide as before. Far ahead it is wider than before, because the old one missed more starts there than it claimed.
+- **The top line gives the likely range**, which holds half the starts: "Heat next about 3:10 AM, likely 2:25 AM to 3:35 AM". The range that holds 8 in 10 is on the timeline above the running bars and in the Next-start accuracy drawer.
+- **Next change** has two new attributes, `next_start_usual_from` and `next_start_usual_to`.
+- A range is now kept every half hour of a rest and scored against the start that came, so the record covers starts seen from far off and from close by. Ranges scored before this update are still counted but teach nothing about lead time.
+
+### Fixed
+
+- **By outdoor temperature**: with a cold day ahead, the "next 24 h" label was printed over "backup heat on top". They now take separate lines.
+- New screenshots of the one-page panel in the README and the checkpoint page.
+
 ## 0.18.0
 
 The setup, the options, the entities and the panel were gone through with one rule: the first view answers a question about the house, and how the software knows is one click down. No option changed its key, so nothing needs entering again.

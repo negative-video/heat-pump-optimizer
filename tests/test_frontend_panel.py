@@ -396,11 +396,25 @@ def test_the_next_start_says_only_what_is_known():
         "latest: new Date(Date.now() + 14400e3).toISOString()}}}, null)"
     )
     assert "Thermostat 68°. Heat next about " in said and ", between " in said
+    # With the range that holds half the starts, that one leads and the wide one is kept for the drawer.
+    usual = _node_eval(
+        f"U = context({_hass('°F')}); (p => [p.sub, p.wide, p.span.length].join(' | '))(startParts({{plan: {{next_start: {{mode: 'heat', "
+        + ", ".join(f"{k}: new Date(Date.now() + {h} * 3600e3).toISOString()" for k, h in (("earliest", 1), ("usual_from", 1.5), ("likely", 2), ("usual_to", 2.5), ("latest", 4)))
+        + "}}}))"
+    )
+    assert usual.startswith("likely ") and " to " in usual.split(" | ")[0] and "| between " in usual and usual.endswith("| 5")
+    soon = _node_eval(
+        f"U = context({_hass('°F')}); startParts({{plan: {{next_start: {{mode: 'heat', "
+        + ", ".join(f"{k}: new Date(Date.now() + {h} * 3600e3).toISOString()" for k, h in (("earliest", 0), ("usual_from", 0), ("likely", 0.3), ("usual_to", 0.6), ("latest", 1)))
+        + "}}}).sub"
+    )
+    assert soon.startswith("likely before ")
 
 
 def test_past_start_ranges_are_scored_in_the_drawer():
     text = _node_eval(
-        f"U = context({_hass('°F')}); startRecord({{plan: {{next_start_record: {{count: 100, within: 81, typical_off_min: 25}}}}}})"
+        f"U = context({_hass('°F')}); startRecord({{plan: {{next_start_record: {{count: 100, within: 81, typical_off_min: 25, usual_count: 100, usual_within: 52}}}}}})"
     )
-    assert "Range held 81 of the last 100 starts" in text and "Typical miss: 25 min." in text
+    assert "Wide range held 81 of the last 100 starts" in text and "Typical miss: 25 min." in text
+    assert "Likely range held 52 of 100 (target half)." in text
     assert _node_eval("startRecord({plan: {}})") == ""

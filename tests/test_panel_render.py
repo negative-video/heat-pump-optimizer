@@ -47,6 +47,7 @@ def test_every_view_renders_without_errors(report):
         for view, info in run["views"].items():
             assert info["overflow"] <= 0, f"{name}/{view} scrolls sideways by {info['overflow']}px"
             assert info["smallest"] >= 11, f"{name}/{view} has {info['smallest']}px text"
+            assert info["collisions"] == [], f"{name}/{view} prints chart labels over each other: {info['collisions']}"
             assert "could not be drawn" not in info["text"], f"{name}/{view}"
             for junk in ("undefined", "NaN", "[object"):
                 assert junk not in info["text"], f"{name}/{view} shows {junk}"

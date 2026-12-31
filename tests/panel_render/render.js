@@ -133,6 +133,7 @@ async function run(browser, src, r) {
         bill: sec("bill"),
         proof: sec("proof"),
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        collisions: [...window.__el.shadowRoot.querySelectorAll("main svg.chart")].flatMap((svg) => { const t = [...svg.querySelectorAll("text.lab")].map((e) => [e.textContent, e.getBoundingClientRect()]); return t.flatMap(([a, r], i) => t.slice(i + 1).filter(([, q]) => r.width && q.width && r.left < q.right - 2 && q.left < r.right - 2 && r.top < q.bottom - 2 && q.top < r.bottom - 2).map(([b]) => a + " / " + b)); }),
         charts: main.querySelectorAll("svg.chart").length,
         crosshairs: [...main.querySelectorAll("svg[data-chart]")].map((e) => e.dataset.chart),
         smallest: Math.min(...[...window.__el.shadowRoot.querySelectorAll("main *")].filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())).map((e) => parseFloat(getComputedStyle(e).fontSize))),

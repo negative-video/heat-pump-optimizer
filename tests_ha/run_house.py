@@ -719,6 +719,12 @@ async def check_next_start(hass: Hass, report: Report, published: dict) -> None:
     report.check("the heat starts when expected", low <= really <= high, f"starts at {really}, expected {start}")
     shown = published.get("next_start_earliest")
     report.check("next start on the entity", shown, f"nothing there, the panel has {start}")
+    if start["likely"]:
+        # The range that holds half the starts: inside the wide one, around the likely time, and on the entity.
+        times = [start.get(k) for k in ("earliest", "usual_from", "likely", "usual_to")] + [start["latest"] or start.get("usual_to")]
+        in_order = all(times) and times == sorted(times, key=datetime.fromisoformat)
+        report.check("the likely range sits inside the wide one", in_order, f"{start}")
+        report.check("likely range on the entity", published.get("next_start_usual_to"), f"nothing there, the panel has {start}")
 
 
 RATE_PLAN = {

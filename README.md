@@ -8,7 +8,7 @@ A Home Assistant integration that learns how your house and heat pump respond to
 
 After setup it only monitors: it learns and forecasts, and does not change the thermostat until you turn on the **Control** switch.
 
-![The panel in an earlier version: what it is doing, today's energy and cost, two savings figures and learning progress (sample data)](docs/images/home.png)
+![The top of the panel: indoor and outdoor now, today's cost, what comes next, and two days by hour with the forecast (sample data)](docs/images/panel.png)
 
 ## What it does
 
@@ -69,7 +69,7 @@ Everything else is under **Configure**, in four areas: **Data sources**, **House
 
 The panel lists what it is still waiting for:
 
-![The panel on the first day, in an earlier version: monitoring only, no savings figures yet, and the learning steps with what each still needs (sample data)](docs/images/home-first-day.png)
+![The panel on the first day: monitoring only, and the learning steps with what each still needs (sample data)](docs/images/first-day.png)
 
 ## The dashboard
 
@@ -83,11 +83,11 @@ One page. Each section has a line of figures and a chart. Tables and model check
 | **Savings** | Changes the twin tried, in money a month, with the model's error marked. |
 | **Accuracy** | Forecast and energy model error, against your thermostat and meter. |
 
-![The two-day chart in an earlier version: the last 24 hours and the forecast for the next 24](docs/images/today.png)
+![By outdoor temperature: each day's cost against its outdoor temperature, with the typical line and where the next 24 hours land (sample data)](docs/images/by-temperature.png)
+
+![Savings: changes the twin tried, in money a month. Accuracy: forecast error by lead time (sample data)](docs/images/savings-accuracy.png)
 
 No savings figure is shown while the twin's accuracy grade is poor, and a result smaller than the twin can tell reads "too small to tell yet". See [How it works](docs/how-it-works.md#how-the-twin-reports-savings).
-
-The screenshots are sample data from before 0.18, when the panel had five tabs. New ones are due.
 
 The integration also creates entities for your own dashboards and automations: 28 on a bare install, 22 of them switched on. See the [entity reference](docs/entities.md).
 

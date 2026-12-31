@@ -9,7 +9,7 @@ A checkpoint tells the integration the date and what changed. It does two things
 1. **Relearns the house from that day**, cleanly, without the old house mixed in.
 2. **Measures the change**: energy, cost, CO₂, and the house's own figures, before against after.
 
-![The card after a checkpoint, in an earlier version: "Since new windows", heating 25% less, the amount saved and the days it rests on (sample data)](images/checkpoint-home.png)
+![The card after a checkpoint: "Since new windows", heating 25% less, the amount saved and the days it rests on (sample data)](images/checkpoint-home.png)
 
 ## Adding one
 
@@ -72,7 +72,7 @@ Comparing last month's bill with this month's says little, because the weather, 
 - energy per degree-day
 - after an equipment change: heating and cooling draw, backup heat draw, and the temperature below which backup heat comes on
 
-![The before-and-now card, in an earlier version: the change, then each figure before and now, marked better or about the same, and what is still being learned (sample data)](images/checkpoint.png)
+![The before-and-now drawer: the change, then each figure before and now, marked better or about the same, and what is still being learned (sample data)](images/checkpoint.png)
 
 The proof is one click down, in the **Since (your change): method** drawer under the house chart: both sides in kWh, the difference in cost and CO₂, the margin, days left out, and the meter cross-check.
 

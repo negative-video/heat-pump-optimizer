@@ -14,12 +14,14 @@ from custom_components.heatpump_optimizer.engine.performance_model import Perfor
 from custom_components.heatpump_optimizer.engine.start_timing import (
     EARLY,
     LATE,
-    MARGINS_MIN,
+    LEARNED,
     MIDDLE,
     NextStart,
     StartWatch,
     gap_left,
     next_start,
+    part,
+    reach,
 )
 from custom_components.heatpump_optimizer.engine.thermal_simulator import ThermalSimulator
 from custom_components.heatpump_optimizer.engine.twin import DayInputs, RunTracker
@@ -158,15 +160,32 @@ class TestCoolingRunsAreLearned:
 
 
 class TestTheRange:
-    def _range(self, house, margins=(0.0, 0.0), start=68.0):
-        return next_start(NOW, _at(720), "thermostat", lambda z: _run(house, start=start, lean=z), margins)
+    def _range(self, house, learned=(0.0, 0.0, 0.0, 0.0, 0.0), start=68.0, now=NOW):
+        return next_start(now, _at(720), "thermostat", lambda z: _run(house, start=start, lean=z), learned, 18)
 
     def test_in_order_and_wider_with_margins(self):
-        bare, wide = self._range(_House()), self._range(_House(), (30.0, 60.0))
+        bare, wide = self._range(_House()), self._range(_House(), (2.0, 4.0, 0.0, 0.0, 0.0))
         assert bare.mode == "heat" and NOW <= bare.earliest < bare.at < bare.latest
-        assert bare.earliest - wide.earliest == timedelta(minutes=30)
-        assert wide.latest - bare.latest == timedelta(minutes=60)
-        assert (wide.soonest, wide.last) == (bare.soonest, bare.last)
+        assert bare.earliest > wide.earliest and wide.latest > bare.latest
+        assert (wide.soonest, wide.last, wide.at) == (bare.soonest, bare.last, bare.at)
+        assert bare.hour == 18
+
+    def test_the_margin_grows_with_the_time_to_that_end(self):
+        """Two minutes per root minute: 12 min for a start 36 min off, 24 min for one 144 min off."""
+        def before(soonest):
+            points = [SimpleNamespace(time=_at(soonest), hvac_mode="heat", hvac_running=True)]
+            found = next_start(NOW, _at(720), "thermostat", lambda z: points, (2.0, 0.0, 0.0, 0.0, 0.0))
+            return (found.soonest - found.earliest) / timedelta(minutes=1)
+
+        assert before(36) == pytest.approx(12) and before(144) == pytest.approx(24)
+        assert before(4) == pytest.approx(4)  # never before now
+
+    def test_half_the_starts_sit_inside_the_wider_range(self):
+        found = self._range(_House(), (2.0, 4.0, -1.5, -0.5, 1.0))
+        assert found.earliest <= found.usual_from < found.likely < found.usual_to <= found.latest
+        assert found.likely < found.at  # this home starts sooner than the run says
+        tight = self._range(_House(), (0.0, 0.0, -50.0, 0.0, 50.0))
+        assert (tight.usual_from, tight.usual_to) == (tight.earliest, tight.latest)
 
     def test_a_fast_house_is_surer_than_one_levelling_off(self):
         fast, slow = self._range(_House(drift=-2.0)), self._range(_House(drift=-0.3))
@@ -178,15 +197,17 @@ class TestTheRange:
         assert level.latest is None and level.earliest > NOW
 
     def test_it_never_begins_in_the_past(self):
-        assert self._range(_House(), (300.0, 0.0)).earliest == NOW
+        assert self._range(_House(), (300.0, 0.0, 0.0, 0.0, 0.0)).earliest == NOW
 
 
-def _found(soonest=60, at=90, last=120, margin=(45, 60), made=0, **over) -> NextStart:
+def _found(soonest=60, at=90, last=120, margin=(45, 60), made=0, usual=(80, 100), **over) -> NextStart:
     fields = {
         "made": _at(made), "until": _at(made + 720), "basis": "thermostat", "mode": "heat",
         "soonest": _at(soonest), "last": None if last is None else _at(last),
         "earliest": _at(max(made, soonest - margin[0])), "at": None if at is None else _at(at),
         "latest": None if last is None else _at(last + margin[1]),
+        "hour": 18, "likely": None if at is None else _at(at),
+        "usual_from": None if at is None else _at(usual[0]), "usual_to": None if at is None else _at(usual[1]),
     }  # fmt: skip
     return NextStart(**{**fields, **over})
 
@@ -200,26 +221,40 @@ class TestTheWatch:
 
     def test_what_is_written_down(self):
         watch = StartWatch()
-        assert self._settle(watch, 95) == ["2026-01-12", 0, 0, 5, True]
-        assert self._settle(watch, 40) == ["2026-01-12", 20, 0, -50, True]  # within the margin
-        assert self._settle(watch, 5) == ["2026-01-12", 55, 0, -85, False]
-        assert self._settle(watch, 200) == ["2026-01-12", 0, 80, 110, False]
+        assert self._settle(watch, 95) == ["2026-01-12", 0, 0, 5, True, 18, 60, 120, 90, True]
+        assert self._settle(watch, 40)[:5] == ["2026-01-12", 20, 0, -50, True]  # within the margin
+        assert self._settle(watch, 5)[:5] == ["2026-01-12", 55, 0, -85, False]
+        assert self._settle(watch, 200) == ["2026-01-12", 0, 80, 110, False, 18, 60, 120, 90, False]
         assert watch.open is None
 
-    def test_the_first_range_of_a_rest_is_the_one_judged(self):
+    def test_a_rest_is_judged_from_far_off_and_from_close_by(self):
+        """A range every half hour of the rest, each held against the one start that came."""
         watch = StartWatch()
         watch.hold(_found())
-        watch.hold(_found(soonest=300, at=320, last=340))
-        assert watch.open.at == _at(90)
+        watch.hold(_found(made=10))  # the same half hour: the first stands
+        watch.hold(_found(made=30, soonest=70))
+        assert [f.made for f in watch.held] == [_at(0), _at(30)] and watch.open.made == _at(0)
+        watch.note(_at(95), "heating", "heat")
+        assert [r[6] for r in watch.results] == [60, 40]  # minutes ahead of the soonest run
+        assert watch.held == []
 
     def test_no_start_at_all(self):
         watch = StartWatch()
         watch.hold(_found())
         watch.note(_at(720), "idle", "heat")
-        assert watch.results[-1] == ["2026-01-12", 0, 600, None, False]
+        assert watch.results[-1][:5] == ["2026-01-12", 0, 600, None, False]
         watch.hold(_found(at=None, last=None))
         watch.note(_at(720), "idle", "heat")
-        assert watch.results[-1][4] is True  # it had said so
+        assert watch.results[-1][4] is True and watch.results[-1][9] is None  # it had said so
+
+    def test_a_later_range_waits_for_its_own_end(self):
+        watch = StartWatch()
+        watch.hold(_found())
+        watch.hold(_found(made=60, soonest=100, at=120, last=140))
+        watch.note(_at(720), "idle", "heat")
+        assert len(watch.results) == 1 and [f.made for f in watch.held] == [_at(60)]
+        watch.note(_at(780), "idle", "heat")
+        assert len(watch.results) == 2 and watch.held == []
 
     def test_a_system_switched_off_or_handed_over_is_not_judged(self):
         watch = StartWatch()
@@ -228,17 +263,37 @@ class TestTheWatch:
         assert watch.open is None and not watch.results
         watch.hold(_found())
         watch.hold(_found(soonest=300, basis="plan"))
-        assert watch.open.basis == "plan" and not watch.results
+        assert watch.open.basis == "plan" and len(watch.held) == 1 and not watch.results
 
     def test_margins_follow_what_this_home_needed(self):
         watch = StartWatch()
         for i in range(19):
             self._settle(watch, 95 if i % 4 else 40)
-        assert watch.margins == MARGINS_MIN and watch.score() is None
+        assert watch.learned(18) == LEARNED and watch.score() is None
         for i in range(81):
             self._settle(watch, 95 if i % 4 else 40)
-        assert watch.margins == (20, 5.0)  # a quarter came 20 minutes sooner, none later
-        assert watch.score() == {"count": 100, "within": 100, "typical_off_min": 5}
+        before, after, low, middle, high = watch.learned(18)
+        # A quarter came 20 minutes sooner than the run an hour off, none later than five minutes.
+        assert before == pytest.approx(20 / reach(60)) and after == pytest.approx(5 / reach(120))
+        assert (low, middle, high) == pytest.approx((-50 / reach(90), 5 / reach(90), 5 / reach(90)))
+        assert watch.score() == {"count": 100, "within": 100, "typical_off_min": 5, "usual_count": 100, "usual_within": 74}
+
+    def test_each_quarter_of_the_day_is_learned_apart(self):
+        """Quiet nights, restless afternoons: a night's range is not widened by the afternoons."""
+        watch = StartWatch()
+        for i in range(30):
+            self._settle(watch, 95, _found(hour=23))
+            self._settle(watch, 95 if i % 3 else 30, _found(hour=14))
+        night, afternoon = watch.learned(1), watch.learned(13)
+        assert part(23) == part(1) != part(14) == part(13)
+        assert night[0] < afternoon[0] and night[0] == pytest.approx(5 / reach(60))
+        # A quarter with too few starts of its own goes by all of them.
+        assert watch.learned(6) == watch.learned(18) and night[0] < watch.learned(6)[0] <= afternoon[0]
+
+    def test_rows_from_before_the_lead_was_kept_are_counted_but_teach_nothing(self):
+        watch = StartWatch.from_dict({"open": _found().to_dict(), "results": [["2026-01-12", 170, 0, 5, True]] * 30})
+        assert watch.learned(18) == LEARNED and watch.open == _found()
+        assert watch.score()["count"] == 30 and watch.score()["usual_count"] == 0
 
     def test_nine_in_ten_on_each_side(self):
         """The margin learned from a hundred starts holds nine in ten of the next."""
@@ -246,8 +301,17 @@ class TestTheWatch:
         late = [round(90 * (i * 0.618034 % 1)) for i in range(300)]
         for minutes in late[:100]:
             self._settle(watch, 120 + minutes)
-        held = sum(m <= watch.margins[1] for m in late[100:]) / 200
+        held = sum(m <= watch.learned(18)[1] * reach(120) for m in late[100:]) / 200
         assert 0.86 <= held <= 0.96
+
+    def test_half_the_starts_in_the_usual_range(self):
+        watch = StartWatch()
+        off = [round(120 * (i * 0.618034 % 1)) - 60 for i in range(300)]
+        for minutes in off[:100]:
+            self._settle(watch, 90 + minutes, _found(soonest=20, last=160, margin=(20, 60)))
+        _, _, low, _, high = watch.learned(18)
+        held = sum(low * reach(90) <= m <= high * reach(90) for m in off[100:]) / 200
+        assert 0.42 <= held <= 0.58
 
 
 class TestTheLedger:
@@ -259,12 +323,12 @@ class TestTheLedger:
         common = {"indoor_temp": 67.0, "outdoor_temp": 40.0, "hvac_mode": "heat", "target_temp": 68.0}
         led.record_cycle(_at(90), hvac_action="idle", **common)
         led.record_cycle(_at(95), hvac_action="heating", **common)
-        assert TwinLedger.from_dict(led.to_dict(), "UTC").starts.results == [["2026-01-12", 0, 0, 5, True]]
+        assert TwinLedger.from_dict(led.to_dict(), "UTC").starts.results == [["2026-01-12", 0, 0, 5, True, 18, 60, 120, 90, True]]
 
     def test_a_ledger_from_before_this_or_with_a_broken_record_loads(self):
         data = TwinLedger("UTC", 40.0, -83.0).to_dict()
         for starts in (None, {"open": {"made": 3}}):
-            assert TwinLedger.from_dict({**data, "starts": starts}, "UTC").starts.margins == MARGINS_MIN
+            assert TwinLedger.from_dict({**data, "starts": starts}, "UTC").starts.learned(3) == LEARNED
 
     def test_a_background_job_does_not_lose_the_record(self):
         """An import works on a copy taken before it began and puts that in place."""
@@ -313,7 +377,7 @@ class TestPublishing:
         coord = _coordinator()
         shown = self._refresh(coord)
         assert shown["mode"] == "heat"
-        assert shown["earliest"] <= shown["likely"] <= shown["latest"]
+        assert shown["earliest"] <= shown["usual_from"] <= shown["likely"] <= shown["usual_to"] <= shown["latest"]
         assert coord.twin_ledger.starts.open is not None
 
     def test_nothing_while_it_runs_is_off_or_has_no_weather(self):
