@@ -1740,7 +1740,8 @@ function recoveriesTable(d, short) {
     }
     const backup = r.aux > 0.5 ? `<span class="cell-sub">${fmt(r.aux, 0)} min on backup heat</span>` : "";
     const bar = r.minutes == null ? "not reached" : r.minutes === 0 ? "already warm" : `<span class="inbar"><i style="width:${Math.min(100, (r.minutes / longest) * 100).toFixed(1)}%"></i></span>${fmt(r.minutes, 0)}${backup}`;
-    return [dayLabel(r.start.slice(0, 10)), hm(r.start), temp(r.out, 0), temp(r.in, 1), hm(r.arrived), bar, late];
+    // A thermostat that starts early was heating before its setpoint stepped: that is when the warm-up began.
+    return [dayLabel(r.start.slice(0, 10)), hm(r.began || r.start), temp(r.out, 0), temp(r.in, 1), hm(r.arrived), bar, late];
   });
   // What each planned morning expects of backup heat, and what a shallower setback is saving.
   const held = [];

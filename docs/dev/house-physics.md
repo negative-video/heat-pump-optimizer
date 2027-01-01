@@ -133,6 +133,29 @@ tomorrow (r = 0.16).
   let one stream of misses move nine coefficients, which then traded errors.
   It is capped at 0.3°F an hour, needs about five recent days at an hour, and
   fades when the house is not followed. The twin's own days do not use it.
+- **The pattern is what was running, not the clock** (one house's 11 days,
+  264 hours, January 2027). Hours with the blower running alone, nothing else:
+  0.38°F colder than the fit said, against 0.04 with the air still. Hours of
+  45 minutes or more of heating: 0.33°F warmer. An owner's automation ran the
+  blower for hours from about 11:30 PM to even out two bedrooms, so the
+  correction sat at its cap from 11 PM to 1 AM and looked like a habit of the
+  house. All six room sensors fell about twice as fast with the blower on
+  (1.0 to 1.3°F an hour against 0.55), none rose: it is not only mixing. Each
+  day's hours corrected from the other days: by the clock 0.461 to 0.44°F, by
+  blower and heating minutes 0.424 (nights 0.423, 0.373, 0.317).
+- **A blower term was tried and is not worth its relearn.** More loss while
+  the blower runs alone, fitted with the house, and the forecast given the
+  blower's usual share of each hour: it fits the same in both halves of the
+  export (0.024 and 0.033 a degree-hour against 0.042 of loss). The forecast
+  did not move (room sensors 0.707 to 0.706°F, next start 46.3 to 46.1
+  minutes): the clock pattern already carries an average night. Told when the
+  blower ran, the house went from 0.477 to 0.457°F and its lean from 0.10 to
+  0.02. The twin's heating hours on the house's 11 days went from 0.97 to 1.01
+  of the real ones, day by day 6.3 to 6.2 hours off in 64. On 20 months nothing
+  moved (day error 18.3% both, indoor 0.80 to 0.81°F).
+- **Heating by outdoor temperature is a straight line.** On 626 days each hour
+  of 45 minutes or more of heating was 0.0 to 0.2°F over the fit in every
+  band from under 15°F to 50°F. A slope seen in 11 days was their few hours.
 - **The twin's total energy is 3.3% over, and it is the strips.** The
   compressor is at 1.002 of the real energy (released: 0.995) and cooling days
   at 0.985 (0.968). Strips are at 1.13 in both, 1.48 in December 2025. The
@@ -224,6 +247,18 @@ runs), December 2026. The twin was running 13% more strip time than the house.
   1.5°F short when the thermostat's own reading was not: mornings after a deep
   setback, when the rooms were 2 to 3°F under the thermostat. Moving the line
   to match would be tuning the rule to hide that.
+- **At the mark the answer is close to a coin toss near 1°F short.** Plain
+  runs, no raised setpoint, under 28°F: 1.5°F or more short brought strips 98
+  times in 99, 1.0 to 1.5°F short 11 in 19, under 1.0°F once in 33. A run
+  starts about 1.0°F short, so this is whether the compressor gained anything
+  in half an hour. On a live morning at 24°F strips came 33 minutes into each
+  new run at 0.9 and 1.3°F short on the thermostat's own reading; the
+  simulated house sat 1.1°F short and got none, 50 minutes forecast against 75
+  real. With the line at 1.0°F that morning comes out at 75, and the 219 twin
+  days go from 1.08 to 1.30 of the real strip time (1.25°F: 1.22). The line
+  stays where the history puts it; each home's own starts record the gap and
+  move it once there are ten. That morning's outdoor forecast, 3.5°F warm,
+  cost another 15 minutes.
 - **How to look:** count from each restart and each raised setpoint, then tabulate starts
   against rows at risk. A start rate per 5-minute row reads small: 2% a row is
   one start in four hours, 70% a row is every time.

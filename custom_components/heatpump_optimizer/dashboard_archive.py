@@ -260,6 +260,9 @@ class DashboardArchive:
 
         self._last_heat_setpoint: float | None = None
         self._open_recovery: dict[str, Any] | None = None
+        # The heating run in progress: a thermostat that starts early is already
+        # heating when its setpoint steps, and that is when the warm-up began.
+        self._heat_run: dict[str, Any] | None = None
         self._recoveries: list[dict[str, Any]] = []
         # First day of the house as it is now (a checkpoint): the trend line
         # is fitted from this day on. Earlier days stay on the chart.
@@ -569,6 +572,20 @@ class DashboardArchive:
         stamp = local.strftime("%Y-%m-%dT%H:%M")
         previous = self._last_heat_setpoint
         open_ = self._open_recovery
+        run = self._heat_run
+        if hvac_action != "heating":
+            self._heat_run = None
+        elif run is None:
+            self._heat_run = {
+                "start": stamp,
+                "in": _round(indoor, 1),
+                "out": _round(outdoor, 1),
+                "heat": 0.0,
+                "aux": 0.0,
+            }
+        else:
+            run["heat"] += minutes
+            run["aux"] += minutes if aux_active else 0.0
 
         if open_ is None:
             rose = heat_setpoint is not None and previous is not None and heat_setpoint - previous >= RECOVERY_STEP_F
@@ -588,6 +605,11 @@ class DashboardArchive:
                 "planned_start": planned_start if controlled else None,
                 "deadline": deadline if controlled else stamp,
             }
+            if run is not None and hvac_action == "heating" and run["start"] < stamp:
+                # Already heating for it: the warm-up is counted from there.
+                open_.update(began=run["start"], heat=run["heat"], aux=run["aux"])
+                open_["in"] = run["in"] if run["in"] is not None else open_["in"]
+                open_["out"] = run["out"] if run["out"] is not None else open_["out"]
         else:
             if hvac_action == "heating":
                 open_["heat"] += minutes
@@ -599,7 +621,8 @@ class DashboardArchive:
         started = datetime.strptime(open_["start"], "%Y-%m-%dT%H:%M")
         elapsed = local.replace(tzinfo=None) - started
         if indoor is not None and indoor >= open_["to"] - RECOVERY_ARRIVE_TOLERANCE_F:
-            self._finish_recovery(stamp, int(round(elapsed.total_seconds() / 60.0)))
+            began = datetime.strptime(open_.get("began") or open_["start"], "%Y-%m-%dT%H:%M")
+            self._finish_recovery(stamp, int(round((local.replace(tzinfo=None) - began).total_seconds() / 60.0)))
         elif elapsed > RECOVERY_GIVE_UP or (heat_setpoint is not None and heat_setpoint < open_["to"] - 1.0):
             self._finish_recovery(None, None)
 
@@ -647,6 +670,7 @@ class DashboardArchive:
             "days": self._days,
             "last_heat_setpoint": self._last_heat_setpoint,
             "open_recovery": self._open_recovery,
+            "heat_run": self._heat_run,
             "recoveries": self._recoveries,
             "era_start": self.era_start,
         }
@@ -667,6 +691,8 @@ class DashboardArchive:
         archive._last_heat_setpoint = float(setpoint) if isinstance(setpoint, (int, float)) else None
         open_ = data.get("open_recovery")
         archive._open_recovery = open_ if isinstance(open_, dict) and "start" in open_ else None
+        run = data.get("heat_run")
+        archive._heat_run = run if isinstance(run, dict) and {"start", "in", "out", "heat", "aux"} <= set(run) else None
         archive._recoveries = [r for r in data.get("recoveries") or [] if isinstance(r, dict)][-MAX_RECOVERIES:]
         archive.era_start = data.get("era_start") or None
         return archive

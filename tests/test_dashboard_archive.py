@@ -230,6 +230,35 @@ class TestRecoveries:
         assert event["heat"] >= 140
         assert event["deadline"] == "2026-01-14T09:00"
 
+    def test_a_warm_up_begins_when_the_thermostat_started_heating_for_it(self):
+        """An early start is hours of heating before the setpoint steps.
+
+        The live table read "Started 6:34" for a morning the thermostat had
+        been heating since 4:12, and counted 26 minutes for a 167 minute warm-up.
+        """
+        archive = DashboardArchive()
+        state = {"indoor": 59.0}
+
+        def cycle(t):
+            early = (t.hour, t.minute) >= (4, 10) and t.hour < 22
+            stepped = (t.hour, t.minute) >= (6, 30) and t.hour < 22
+            if early and state["indoor"] < 63.0:
+                state["indoor"] += 1.0 / 12.0
+            return {
+                "indoor": round(state["indoor"], 2),
+                "heat_setpoint": 63.0 if stepped else 59.0,
+                "hvac_action": "heating" if early and state["indoor"] < 63.0 else "idle",
+                "controlled": False,
+            }
+
+        _run(archive, START, 14, cycle)
+        [event] = archive.to_dict()["recoveries"]
+        assert event["start"] == "2026-01-14T06:30" and event["began"] == "2026-01-14T04:10"
+        assert abs(event["in"] - 59.1) <= 0.1  # the house when heating began, not at the step
+        assert 200 <= event["minutes"] <= 215 and event["heat"] >= 195  # 59 to 62.5 at 1 F an hour, from 4:10
+        again = DashboardArchive.from_dict(archive.to_dict())
+        assert again.to_dict()["recoveries"] == [event]
+
     def test_a_thermostat_on_its_own_program_is_due_at_its_own_step(self):
         """Control off: the plan's 9:00 is not the house's deadline, the 6:30 step is.
 

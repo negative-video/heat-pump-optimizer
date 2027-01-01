@@ -443,4 +443,13 @@ def test_a_thermostat_on_its_own_program_is_not_judged_by_the_plan():
     own, run = card("thermostat", False), card("plan", True)
     assert "on time" not in own.lower() and "late" not in own and "Deadline" not in own
     assert "planned" not in own and "backup" in own  # what it used is still said
+
+    def started(record: dict) -> str:
+        """The Started cell of a one-row table, however the clock is written."""
+        data = json.dumps({"schedule": {"basis": "thermostat"}, "recoveries": [{**morning, "ctl": False, **record}]})
+        table = _node_eval(f"U = context({_hass('°F')}); recoveriesTable({data}, false)")
+        return re.findall(r"<td[^>]*>([^<]*)", table)[1]
+
+    # Heating for it since 3:09: that is when it started, not the 6:32 step.
+    assert started({"began": "2026-12-31T03:09"}) == started({"start": "2026-12-31T03:09"}) != started({})
     assert "All on time" in run and "113 min early" in run and "55 min backup" in run
