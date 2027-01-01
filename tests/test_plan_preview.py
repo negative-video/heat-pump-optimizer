@@ -8,7 +8,11 @@ from types import SimpleNamespace
 
 from custom_components.heatpump_optimizer.coordinator_data_builder import DataBuilderMixin
 from custom_components.heatpump_optimizer.engine.data_types import ScheduleEntry, SimulationPoint
+from custom_components.heatpump_optimizer.engine.performance_model import PerformanceModel
+from custom_components.heatpump_optimizer.engine.schedule_planner import hourly
+from custom_components.heatpump_optimizer.engine.thermal_simulator import ThermalSimulator
 from tests.test_frontend_panel import _hass, _node_eval, _source
+from tests.test_thermostat_schedule import _Coordinator, _history, _thermostat, _weather
 
 START = datetime(2026, 12, 11, 20, 0, tzinfo=UTC)
 
@@ -64,6 +68,83 @@ def test_the_dashboard_carries_the_planner_and_the_own_schedule():
         source = f.read()
     assert '"planner": d.get("planner"),' in source
     assert '"own_entries": (d.get("own_schedule_detail") or [])[:48],' in source
+
+
+# ── One start for both views ────────────────────────────────────────
+
+# Thursday 12:04, ten minutes into a heating run and 0.2 F under the setpoint:
+# a resting thermostat would wait, this one finishes its cycle. The thermostat
+# sets back at 22:00 and the plan at 23:00: until then the two hold the same
+# 64, so the house does the same in both.
+MIDDAY = datetime(2026, 11, 26, 12, 4, 50, tzinfo=UTC)
+SAME_UNTIL = datetime(2026, 11, 26, 22, 0, tzinfo=UTC)
+
+
+def _running_house():
+    house = _Coordinator(_history())
+    house.twin_ledger._heat_run_min = 10.0
+    state = _thermostat(indoor_temp=63.8, target_temp=64.0, hvac_action="heating")
+    return house, state, _weather(MIDDAY.replace(minute=0, second=0), hours=30, outdoor=38.0)
+
+
+def _plan_entries() -> list[ScheduleEntry]:
+    """Hourly, from the top of the hour, as the planner makes them."""
+    top = MIDDAY.replace(minute=0, second=0)
+    out = []
+    for h in range(24):
+        start = top + timedelta(hours=h)
+        night = start.hour >= 23 or start.hour < 9
+        out.append(ScheduleEntry(start_time=start, end_time=start + timedelta(hours=1), target_temp=59.0 if night else 64.0, mode="heat"))
+    return out
+
+
+def _before(hours: list[dict], when: datetime) -> list[dict]:
+    return [h for h in hours if datetime.fromisoformat(h["time"]) + timedelta(hours=1) <= when]
+
+
+def test_hours_with_the_same_setpoint_run_the_same_in_both_views():
+    house, state, weather = _running_house()
+    model = PerformanceModel.from_defaults()
+    own = hourly(house._thermostat_schedule_simulation(MIDDAY, MIDDAY + timedelta(hours=24), state, weather, model))
+    plan = hourly(house._plan_simulation(MIDDAY, state, weather, model, _plan_entries()))
+    shared = _before(own, SAME_UNTIL)
+    assert len(shared) == 9 and sum(h["run_min"] for h in shared) > 60
+    assert shared[0]["run_min"] > 0  # the run in progress is carried into both
+    assert _before(plan, SAME_UNTIL) == shared
+    # They part where the setpoints do: the thermostat warms up at 06:30, the plan at 09:00.
+    assert own[18]["run_min"] > plan[18]["run_min"] == 0
+
+
+def test_the_planner_alone_starts_from_a_resting_house_at_the_top_of_the_hour():
+    # What the plan view showed before: the same setpoints, a different first afternoon.
+    house, state, weather = _running_house()
+    model = PerformanceModel.from_defaults()
+    own = hourly(house._thermostat_schedule_simulation(MIDDAY, MIDDAY + timedelta(hours=24), state, weather, model))
+    ranked = hourly(ThermalSimulator(model).simulate(63.8, weather, _plan_entries()))
+    assert ranked[0]["time"] != own[0]["time"]
+    assert [h["run_min"] for h in ranked[:9]] != [h["run_min"] for h in own[:9]]
+
+
+def test_the_plan_view_has_nothing_without_a_reading_or_a_plan():
+    house, state, weather = _running_house()
+    model = PerformanceModel.from_defaults()
+    assert house._plan_simulation(MIDDAY, _thermostat(indoor_temp=None), weather, model, _plan_entries()) is None
+    assert house._plan_simulation(MIDDAY, state, weather, model, []) is None
+    assert house._plan_simulation(MIDDAY + timedelta(days=2), state, weather, model, _plan_entries()) is None
+
+
+def test_the_coordinator_publishes_the_plan_from_now():
+    import os
+
+    from tests.conftest import CC
+
+    with open(os.path.join(CC, "coordinator.py"), encoding="utf-8") as f:
+        source = f.read()
+    assert "plan_sim = self._plan_simulation(sim_now, " in source
+    assert "own_sim = self._thermostat_schedule_simulation(\n                    sim_now," in source
+    assert 'schedule.planner["hours"] = hourly(plan_sim)' in source
+    # In control, the forecast is that same run, not the planner's ranking run.
+    assert "schedule.simulation = plan_sim" in source
 
 
 # ── Panel ───────────────────────────────────────────────────────────

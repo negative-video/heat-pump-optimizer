@@ -39,6 +39,11 @@ EXPECTED_RANGES: dict[str, tuple[int, int]] = {
 }
 
 MODES = ("cool_1", "heat_1", "auxiliary_heat_1", "resist")
+# The modes the overall confidence is the weakest of. Backup heat is a stage of
+# heating that runs a few hours on the coldest mornings: its table is scored
+# under its own name and never sets the overall number. The morning it reached
+# 30 samples, its 9% took a house from 78% to "the model is not learning".
+OVERALL_MODES = ("cool_1", "heat_1", "resist")
 
 # Observations a bin needs before its recorded indoor temperature is trusted
 # as that bin's anchor.
@@ -652,11 +657,12 @@ class PerformanceProfiler:
         """Unsmoothed overall confidence: min across modes with enough data.
 
         Modes below MIN_OBS_FOR_CONFIDENCE observations are excluded so that a
-        seasonal mode (aux heat in July) does not peg the whole model at 0%.
+        seasonal mode (cooling in January) does not peg the whole model at 0%.
+        Backup heat is never one of them (OVERALL_MODES).
         """
         MIN_OBS_FOR_CONFIDENCE = 30
         confidences = []
-        for m in MODES:
+        for m in OVERALL_MODES:
             total = sum(acc.count for acc in self._bins[m].values())
             if total >= MIN_OBS_FOR_CONFIDENCE:
                 confidences.append(self._mode_confidence(m))
@@ -665,6 +671,14 @@ class PerformanceProfiler:
             return 0.0
 
         return min(confidences)
+
+    def conditioning_confidence(self) -> float:
+        """The better known of heating and cooling: whether the equipment has been learned at all.
+
+        The overall number is the weakest mode, so it drops when a new season's
+        first hours arrive. That is a house with more to learn, not a stuck one.
+        """
+        return max(self._mode_confidence("heat_1"), self._mode_confidence("cool_1"))
 
     def _mode_confidence(self, mode: str) -> float:
         """Confidence for a single mode.

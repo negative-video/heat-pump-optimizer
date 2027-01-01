@@ -186,6 +186,7 @@ from .engine.optimizer import ScheduleOptimizer
 from .engine.performance_model import PerformanceModel
 from .engine.precondition_planner import PreconditionPlanner
 from .engine.rates import plan_from_fields, rates_vary
+from .engine.schedule_planner import hourly
 from .engine.thermal_simulator import ThermalSimulator
 from .engine.twin_house import HouseModel
 from .faults import clear_fault, note_fault
@@ -1689,10 +1690,11 @@ class HeatPumpOptimizerCoordinator(
         self._forecast_basis = "plan"
         self._forecast_model = "house" if isinstance(active_model, HouseModel) else "tables"
         own_sim = None
+        sim_now = datetime.now(UTC)  # one start for every forecast made here
         if schedule and schedule.simulation and not self._optimizer_would_control:
             try:
                 own_sim = self._thermostat_schedule_simulation(
-                    datetime.now(UTC),
+                    sim_now,
                     schedule.entries[-1].end_time,
                     thermo_state,
                     forecast,
@@ -1700,9 +1702,22 @@ class HeatPumpOptimizerCoordinator(
                 )
             except (ValueError, TypeError, AttributeError, KeyError, IndexError):
                 _LOGGER.warning("Forecast under the thermostat's schedule failed", exc_info=True)
+        # The plan from the same start as that forecast, so hours with the same
+        # setpoint read the same in both (coordinator_twin._plan_simulation).
+        plan_sim = None
+        if schedule and schedule.simulation:
+            try:
+                plan_sim = self._plan_simulation(sim_now, thermo_state, forecast, active_model, schedule.entries)
+                clear_fault(self, "plan_simulation")
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+                note_fault(_LOGGER, self, "plan_simulation", "Forecast under the plan failed")
+        if plan_sim and isinstance(schedule.planner, dict):
+            schedule.planner["hours"] = hourly(plan_sim)
         if own_sim:
             schedule.simulation = own_sim
             self._forecast_basis = "thermostat"
+        elif schedule and schedule.simulation and not self._is_learning_active() and plan_sim:
+            schedule.simulation = plan_sim
         elif schedule and self._is_learning_active() and schedule.simulation:
             self._forecast_basis = "passive"
             passive_sim = self.simulator.simulate(

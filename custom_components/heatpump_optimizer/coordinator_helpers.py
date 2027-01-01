@@ -253,9 +253,14 @@ class HelpersMixin:
             self._fire_event(EVENT_BASELINE_COMPLETE, {"seasons": sorted(typical)})
 
     def _check_model_progress(self) -> None:
-        """Create or clear a repair issue if the model seems stuck."""
+        """Create or clear a repair issue if the model seems stuck.
+
+        Stuck is a week gone with neither heating nor cooling learned. The
+        overall confidence does not say that: it falls when a mode's first
+        hours arrive, which is the model learning something new.
+        """
         days = len(self.twin_ledger.inputs)
-        confidence = self.profiler.confidence(raw=True)
+        confidence = self.profiler.conditioning_confidence()
         if days >= 7 and confidence < 0.15:
             ir.async_create_issue(
                 self.hass,

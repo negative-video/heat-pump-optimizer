@@ -393,6 +393,25 @@ class TwinMixin:
         self._own_schedule_entries = entries
         return self._simulation_from(now, thermo_state, forecast, model, entries, own=True)(MIDDLE)
 
+    def _plan_simulation(
+        self, now: datetime, thermo_state: Any, forecast: list | None, model: Any, entries: list | None
+    ) -> list | None:
+        """Indoor forecast with the plan's setpoints held, from the house as it is now.
+
+        The planner ranks its candidates from a resting house at the top of the
+        hour. Shown beside the thermostat's own forecast, that start made hours
+        with the same setpoint run differently: 4.8 h against 5.1 h on a day the
+        two only parted at 22:00. So what is published of the plan starts where
+        that forecast does: this minute, the compressor as it is, the heat
+        earlier runs left in the air. None when there is nothing to simulate from.
+        """
+        if getattr(thermo_state, "indoor_temp", None) is None or not forecast or not entries:
+            return None
+        held = _between(entries, now, entries[-1].end_time)
+        if not held:
+            return None
+        return self._simulation_from(now, thermo_state, forecast, model, held, own=False)(MIDDLE)
+
     def _simulation_from(
         self, now: datetime, thermo_state: Any, forecast: list, model: Any, entries: list, own: bool
     ) -> Callable[[float], list]:

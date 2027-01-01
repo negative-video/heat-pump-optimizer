@@ -181,3 +181,41 @@ class TestBehaviourUsesRaw:
 
         assert "self.profiler.confidence(raw=True)" in body
         assert "self.profiler.confidence()" not in body
+
+
+# ── A new mode's first hours ─────────────────────────────────────────
+
+class TestFirstHoursOfAMode:
+    """Learning something new is not the model getting worse, or stuck."""
+
+    def _winter_house(self):
+        p = PerformanceProfiler()
+        _fill(p, "heat_1", 0, 55, 40, 1.0)
+        _fill(p, "resist", 20, 90, 40, -0.5)
+        return p
+
+    def test_backup_heat_does_not_set_the_overall_number(self):
+        # Seen live: 34 strip samples on a cold morning took 78% to 9%.
+        p = self._winter_house()
+        before = p.confidence(raw=True)
+        assert before > 0.7
+        _fill(p, "auxiliary_heat_1", 22, 27, 6, 2.0)  # 36 samples
+        assert 0.0 < p.confidence("auxiliary_heat_1") < 0.5
+        assert p.confidence(raw=True) == before
+
+    def test_backup_heat_keeps_its_own_score(self):
+        p = self._winter_house()
+        _fill(p, "auxiliary_heat_1", 0, 35, 40, 2.0)
+        assert p.confidence("auxiliary_heat_1") > 0.7
+
+    def test_the_first_cooling_day_still_pulls_the_overall_number_down(self):
+        # A new season is unproven: behavior goes back to careful.
+        p = self._winter_house()
+        _fill(p, "cool_1", 70, 75, 6, -3.0)
+        assert p.confidence(raw=True) < 0.5
+
+    def test_the_equipment_is_learned_once_one_of_heating_and_cooling_is(self):
+        p = self._winter_house()
+        _fill(p, "cool_1", 70, 75, 6, -3.0)
+        assert p.conditioning_confidence() > 0.7
+        assert PerformanceProfiler().conditioning_confidence() == 0.0

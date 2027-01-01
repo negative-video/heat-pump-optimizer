@@ -157,6 +157,25 @@ class PlanCandidate:
         return (float(bucket), round(self.cost if self.cost is not None else self.energy_kwh, 4))
 
 
+def hourly(simulation: list[SimulationPoint], limit: int = 24) -> list[dict[str, Any]]:
+    """A simulation hour by hour, for the panel: indoor at the start, minutes run, minutes on strips."""
+    hours: list[dict[str, Any]] = []
+    marks: list[tuple[float, float]] = []
+    last_key = None
+    for pt in simulation:
+        key = int(pt.time.timestamp()) // 3600
+        if key != last_key:
+            hours.append({"time": pt.time.isoformat(), "indoor": round(pt.indoor_temp, 1)})
+            marks.append((pt.cumulative_runtime_minutes, pt.cumulative_aux_minutes))
+            last_key = key
+    if simulation:
+        marks.append((simulation[-1].cumulative_runtime_minutes, simulation[-1].cumulative_aux_minutes))
+    for i, h in enumerate(hours):
+        h["run_min"] = round(max(0.0, marks[i + 1][0] - marks[i][0]))
+        h["aux_min"] = round(max(0.0, marks[i + 1][1] - marks[i][1]))
+    return hours[:limit]
+
+
 @dataclass
 class PlanResult:
     """What the planner decided, and what it decided against."""
@@ -194,29 +213,6 @@ class PlanResult:
             self.candidates or [self.flat],
             key=(lambda c: c.cost_key) if self.priced else (lambda c: c.rank_key),
         )
-        hours: list[dict[str, Any]] = []
-        last_key = None
-        for pt in self.chosen.simulation:
-            key = int(pt.time.timestamp()) // 3600
-            if key != last_key:
-                hours.append(
-                    {
-                        "time": pt.time.isoformat(),
-                        "indoor": round(pt.indoor_temp, 1),
-                        "_run": pt.cumulative_runtime_minutes,
-                        "_aux": pt.cumulative_aux_minutes,
-                    }
-                )
-                last_key = key
-        end = self.chosen.simulation[-1] if self.chosen.simulation else None
-        for i, h in enumerate(hours):
-            nxt = hours[i + 1] if i + 1 < len(hours) else None
-            run_to = nxt["_run"] if nxt else end.cumulative_runtime_minutes
-            aux_to = nxt["_aux"] if nxt else end.cumulative_aux_minutes
-            h["run_min"] = round(max(0.0, run_to - h["_run"]))
-            h["aux_min"] = round(max(0.0, aux_to - h["_aux"]))
-        for h in hours:
-            del h["_run"], h["_aux"]
         return {
             "gate_open": self.gate_open,
             "gate_reason": self.gate_reason,
@@ -228,7 +224,7 @@ class PlanResult:
             "chosen_cost": None if self.chosen.cost is None else round(self.chosen.cost, 3),
             "candidates": [row(c) for c in ranked[:limit]],
             "candidates_evaluated": self.candidates_evaluated,
-            "hours": hours[:24],
+            "hours": hourly(self.chosen.simulation),
         }
 
 

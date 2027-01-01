@@ -640,6 +640,17 @@ async def check_features(hass: Hass, report: Report) -> None:
     planned = (payload.get("schedule") or {}).get("entries") or []
     covered = any(datetime.fromisoformat(e["start"]) <= now < datetime.fromisoformat(e["end"]) for e in planned)
     report.check("the plan covers this hour", covered, f"now is {now.isoformat()}, the plan: {planned[:2]}")
+    # The panel draws the plan beside the thermostat's own forecast. Both start from the house as it
+    # is this minute: the planner's own run starts at the top of the hour, from a resting house.
+    drawn = payload.get("schedule") or {}
+    own_hours = [(h.get("time"), h.get("run_min")) for h in (drawn.get("forecast") or [])[:6]]
+    plan_hours = [(h.get("time"), h.get("run_min")) for h in ((drawn.get("planner") or {}).get("hours") or [])[:6]]
+    report.check(
+        "the plan view starts where the forecast does",
+        own_hours and [t for t, _ in plan_hours] == [t for t, _ in own_hours],
+        f"forecast {own_hours[:2]}, plan {plan_hours[:2]}",
+    )
+    report.note(f"minutes run, next hours: your settings {[m for _, m in own_hours]}, the plan {[m for _, m in plan_hours]}")
     fit = (payload.get("power") or {}).get("fit") or {}
     kw = fit.get("strip_kw")
     # Within a fifth. The fit reads this house's strips 15 to 17% small (7.5 to 7.7 kW of 9) in every
