@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.18.2
+
+### Fixed
+
+- **"The plan" and "Your settings" now agree where nothing differs.** The plan view was drawn from the planner's own ranking run, which started at the top of the hour with the compressor at rest. Hours with the same setpoint showed different run times. Both views now start from the house as it is at the same moment.
+- **The first backup heat of the season no longer raises "the model is not learning".** A handful of backup heat samples took the overall confidence from 78% to 9%. Backup heat no longer sets it, and the warning asks whether heating or cooling has been learned at all after a week.
+- **Backup heat is forecast at the morning setpoint step**, not half an hour after it, when the heat pump has already been running for the step. Measured on 20 months of one thermostat (18 of 19 starts) and two live mornings. Finished days are run again with the corrected rule after the update.
+- **The warm-up card counts backup heat and energy for its own night**, not for every night in the forecast.
+- **With the thermostat on its own program, warm-ups are no longer judged against the plan.** The log had "all on time" against warm-by times the thermostat never had. It now shows what happened, with no verdict, deadline or planned rows.
+- **A warm-up is timed from when the thermostat began heating for it.** A thermostat that starts early had been heating for hours by the setpoint step, so the log showed a 25-minute warm-up for a morning that took nearly three hours. Applies to warm-ups logged after the update.
+
 ## 0.18.1
 
 ### Changed
