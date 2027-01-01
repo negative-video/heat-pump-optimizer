@@ -200,7 +200,7 @@ class TestHourlyLog:
 
 
 class TestRecoveries:
-    def _morning(self, archive, rate_per_hour=1.0, step_hour=6, step_minute=30):
+    def _morning(self, archive, rate_per_hour=1.0, step_hour=6, step_minute=30, controlled=True):
         state = {"indoor": 60.0}
 
         def cycle(t):
@@ -213,6 +213,7 @@ class TestRecoveries:
                 "hvac_action": "heating" if stepped and state["indoor"] < 63.0 else "idle",
                 "planned_start": "2026-01-14T06:30",
                 "deadline": "2026-01-14T09:00",
+                "controlled": controlled,
             }
 
         _run(archive, START, 14, cycle)
@@ -228,6 +229,25 @@ class TestRecoveries:
         assert event["arrived"] in ("2026-01-14T08:55", "2026-01-14T09:00")
         assert event["heat"] >= 140
         assert event["deadline"] == "2026-01-14T09:00"
+
+    def test_a_thermostat_on_its_own_program_is_due_at_its_own_step(self):
+        """Control off: the plan's 9:00 is not the house's deadline, the 6:30 step is.
+
+        The live panel read "all on time" for two mornings the house reached
+        its setpoint 29 and 37 minutes after the thermostat asked for it.
+        """
+        archive = DashboardArchive()
+        self._morning(archive, rate_per_hour=3.0, controlled=False)
+        [event] = archive.to_dict()["recoveries"]
+        assert event["deadline"] == event["start"] == "2026-01-14T06:30"
+        assert event["planned_start"] is None and event["arrived"] > event["deadline"]
+
+    def test_a_morning_logged_with_the_plans_times_is_shown_with_its_own(self):
+        archive = DashboardArchive()
+        self._morning(archive, rate_per_hour=3.0, controlled=False)
+        archive._recoveries[0].update(planned_start="2026-01-14T06:00", deadline="2026-01-14T09:00")
+        [shown] = archive.payload(START + timedelta(hours=14), START + timedelta(hours=14))["recoveries"]
+        assert shown["deadline"] == "2026-01-14T06:30" and shown["planned_start"] is None
 
     def test_already_warm_is_zero_minutes(self):
         archive = DashboardArchive()

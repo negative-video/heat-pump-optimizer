@@ -167,7 +167,7 @@ SCHEMA_VERSION = 2
 
 _LOGGER = logging.getLogger(__name__)
 # Bumped when the house model or the simulated thermostat's strip or early start logic changes, so stored days run again.
-RULE_VERSION = 6
+RULE_VERSION = 7
 
 
 def _r(value: float | None, digits: int = 2) -> float | None:

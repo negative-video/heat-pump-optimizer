@@ -225,9 +225,9 @@ class TestAsksOnce:
     """A thermostat that decides on strips as its count ends, and not again until the count starts over.
 
     One house's 20 months: seven strip starts in ten came 30 minutes after
-    the compressor started or the setpoint rose. Past that, a house 1.5 F
-    short at 20 to 33 F outside went hours on the compressor alone. The twin
-    brought strips in the moment the gap was reached, and ran 13% too many.
+    the compressor started. Past that, a house 1.5 F short at 20 to 33 F
+    outside went hours on the compressor alone, unless the setpoint rose. The
+    twin brought strips in the moment the gap was reached, and ran 13% too many.
     """
 
     ONCE = {"runtime_min": 30.0, "lockout_f": 32.0, "start_gap_f": 1.5, "once": True}
@@ -247,14 +247,41 @@ class TestAsksOnce:
         pts = _run(_model(self.LOSING, aux_rule=self.ONCE), start=66.0)
         assert next(i for i, p in enumerate(pts) if p.aux_running) * 5 == 30
 
-    def test_a_raised_setpoint_starts_the_count_again(self):
+    def test_a_raised_setpoint_after_a_long_run_brings_them_at_once(self):
+        """The morning step after an early start.
+
+        The same house: with the compressor 45 minutes or more into a run when
+        the setpoint rose, 18 of 19 strip starts came in that 5-minute row, and
+        none 30 minutes after it. On two live mornings the forecast had them
+        half an hour late and half as long.
+        """
         schedule = [
             ScheduleEntry(T0, T0 + timedelta(hours=2), 66.0, "heat"),
             ScheduleEntry(T0 + timedelta(hours=2), T0 + timedelta(hours=6), 70.0, "heat"),
         ]
         pts = ThermalSimulator(_model(self.LEVEL, aux_rule=self.ONCE)).simulate(65.2, _forecast(), schedule)
         assert pts[0].hvac_running and not any(p.aux_running for p in pts[:24])
-        assert next(i for i, p in enumerate(pts) if p.aux_running) * 5 == 150  # 30 minutes after the step
+        assert next(i for i, p in enumerate(pts) if p.aux_running) * 5 == 120  # at the step
+
+    def test_a_raised_setpoint_early_in_a_run_waits_for_the_runtime(self):
+        """Ten minutes of compressor behind it: strips 30 minutes after the compressor started."""
+        sim = ThermalSimulator(_model(self.LOSING, aux_rule=self.ONCE))
+        schedule = [
+            ScheduleEntry(T0, T0 + timedelta(minutes=10), 66.0, "heat"),
+            ScheduleEntry(T0 + timedelta(minutes=10), T0 + timedelta(hours=6), 70.0, "heat"),
+        ]
+        pts = sim.simulate(65.5, _forecast(), schedule, initial_hvac_on=True, initial_mode="heat")
+        assert all(p.hvac_running for p in pts[:6])
+        assert next(i for i, p in enumerate(pts) if p.aux_running) * 5 == 30
+
+    def test_a_raised_setpoint_with_the_house_close_brings_none(self):
+        """A long run and a step that leaves the house 1.3 F short: asked, and the answer is no."""
+        schedule = [
+            ScheduleEntry(T0, T0 + timedelta(hours=2), 66.0, "heat"),
+            ScheduleEntry(T0 + timedelta(hours=2), T0 + timedelta(hours=6), 66.5, "heat"),
+        ]
+        pts = ThermalSimulator(_model(self.LEVEL, aux_rule=self.ONCE)).simulate(65.2, _forecast(), schedule)
+        assert not any(p.aux_running for p in pts)
 
     def test_a_run_already_under_way_keeps_its_count(self):
         sim = ThermalSimulator(_model(self.LOSING, aux_rule=self.ONCE))

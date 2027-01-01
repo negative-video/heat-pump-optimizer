@@ -233,6 +233,17 @@ def fit_runtime_to_weather(
     return best
 
 
+def _own_times(record: dict[str, Any]) -> dict[str, Any]:
+    """A logged warm-up with the times that applied to it.
+
+    Mornings logged earlier carry the optimizer's planned start and deadline
+    even when the thermostat ran its own program.
+    """
+    if record.get("ctl"):
+        return record
+    return {**record, "planned_start": None, "deadline": record.get("start")}
+
+
 class DashboardArchive:
     """Forecast scoring, hourly log and morning recoveries for the panel."""
 
@@ -572,8 +583,10 @@ class DashboardArchive:
                 "heat": 0.0,
                 "aux": 0.0,
                 "ctl": bool(controlled),
-                "planned_start": planned_start,
-                "deadline": deadline,
+                # The plan's times are the optimizer's. A thermostat on its own
+                # program is due at its own step, which is this moment.
+                "planned_start": planned_start if controlled else None,
+                "deadline": deadline if controlled else stamp,
             }
         else:
             if hvac_action == "heating":
@@ -620,8 +633,8 @@ class DashboardArchive:
             "fit": fit_runtime_to_weather([d for d in days if self.era_start is None or d["d"] >= self.era_start]),
             "era_start": self.era_start,
             "aux_day_hours": AUX_DAY_HOURS,
-            "recoveries": self._recoveries[-40:],
-            "open_recovery": self._open_recovery,
+            "recoveries": [_own_times(r) for r in self._recoveries[-40:]],
+            "open_recovery": _own_times(self._open_recovery) if self._open_recovery else None,
         }
 
     def to_dict(self) -> dict[str, Any]:

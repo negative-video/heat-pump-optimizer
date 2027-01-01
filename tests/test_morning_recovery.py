@@ -452,6 +452,19 @@ class TestStripAvoidance:
         assert not plan["strip_minutes"]
         assert "configured_night_floor" not in plan
 
+    def test_a_cold_morning_later_in_the_forecast_is_not_pinned_on_a_mild_one(self):
+        """Tonight mild, tomorrow night cold: tonight's warm-up expects no strips.
+
+        The live panel showed 55 minutes of backup heat for a 39 F morning. They
+        were the next morning's, simulated before it had a warm-up planned.
+        """
+        planner = _strip_planner(lockout_f=32.0)
+        forecast = _forecast(lambda i: 45.0 if i < 24 else 25.0, start=EVENING, hours=48)
+        _optimize(planner, forecast, indoor=63.0, now=EVENING)
+        mild, cold = planner.recovery_plan
+        assert mild["strip_minutes"] == 0 and "configured_night_floor" not in mild
+        assert cold["configured_strip_minutes"] > 0
+
     def test_never_warmer_than_the_sleep_band_allows(self):
         planner = _strip_planner(sleep_ceiling=61.0)
         _optimize(planner, _forecast(30.0, start=EVENING), indoor=63.0, now=EVENING)

@@ -929,7 +929,15 @@ class StrategicPlanner:
             )
             if simulation is None:
                 return start, win, None, None
-            return start, win, simulator.total_energy_kwh(simulation), simulator.total_aux_runtime(simulation)
+            # This night and its morning only. The simulation runs on through
+            # later nights that have no recovery planned yet, and their strips
+            # are not this morning's.
+            begins = win.deadline - timedelta(hours=NIGHT_LOOKBACK_HOURS)
+            own = [p for p in simulation if begins <= p.time < begins + timedelta(hours=24)]
+            if len(own) < 2:
+                return start, win, None, None
+            step_min = (own[1].time - own[0].time).total_seconds() / 60.0
+            return start, win, simulator.total_energy_kwh(own), step_min * sum(1 for p in own if p.aux_running)
 
         start, chosen, energy, strip_min = trial(window.night_floor, None)
         step: float | None = None

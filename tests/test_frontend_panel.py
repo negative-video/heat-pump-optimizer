@@ -418,3 +418,29 @@ def test_past_start_ranges_are_scored_in_the_drawer():
     assert "Wide range held 81 of the last 100 starts" in text and "Typical miss: 25 min." in text
     assert "Likely range held 52 of 100 (target half)." in text
     assert _node_eval("startRecord({plan: {}})") == ""
+
+
+def test_a_thermostat_on_its_own_program_is_not_judged_by_the_plan():
+    """Control off: the plan's mornings and its deadline are not what happens.
+
+    The live card read "All on time" against the plan's 9:00 for mornings the
+    house was warm 29 and 37 minutes after the thermostat's own 6:30 step, and
+    listed a planned warm-up the thermostat was never going to run.
+    """
+    morning = {
+        "start": "2026-12-31T06:32", "from": 59, "to": 63, "in": 60.1, "out": 24.3, "heat": 30, "aux": 30,
+        "planned_start": None, "deadline": "2026-12-31T06:32", "arrived": "2026-12-31T07:07", "minutes": 36,
+    }  # fmt: skip
+    plan = {"recovery": [{"start": "2099-01-02T10:00", "deadline": "2099-01-02T12:00", "strip_minutes": 55}]}
+
+    def card(basis: str, controlled: bool) -> str:
+        data = json.dumps(
+            {"generated": "2027-01-01T13:23", "schedule": {"basis": basis}, "plan": plan,
+             "recoveries": [{**morning, "ctl": controlled, "deadline": "2026-12-31T09:00" if controlled else morning["deadline"]}]}
+        )  # fmt: skip
+        return _node_eval(f"U = context({_hass('°F')}); recoveriesSummary({data}) + recoveriesTable({data}, false)")
+
+    own, run = card("thermostat", False), card("plan", True)
+    assert "on time" not in own.lower() and "late" not in own and "Deadline" not in own
+    assert "planned" not in own and "backup" in own  # what it used is still said
+    assert "All on time" in run and "113 min early" in run and "55 min backup" in run

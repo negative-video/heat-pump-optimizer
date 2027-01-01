@@ -1317,7 +1317,8 @@ function todayChart(d, W) {
     const bot = panes[panes.length - 1].bot;
     const out = [vline(sx(now), top, bot, "now")];
     const marks = [{ t: now, text: `Now ${clock(now)}`, strong: true }];
-    for (const r of (d.plan && d.plan.recovery) || []) {
+    // The plan's warm-up only where the plan is what is drawn: a thermostat on its own program has its own.
+    for (const r of (planned && d.plan && d.plan.recovery) || []) {
       const s = stampMs(r.start);
       const e = stampMs(r.deadline);
       if (s > now && s < t1) marks.push({ t: s, text: `Warm-up ${clock(s)}` });
@@ -1724,13 +1725,16 @@ function recoveriesTable(d, short) {
   const ran = logged.filter((r) => r.minutes == null || r.minutes > 5);
   const done = ran.slice(short ? -7 : -10);
   const warm = logged.length - ran.length;
-  const planned = ((d.plan && d.plan.recovery) || []).filter((p) => p.start && p.deadline && p.start > (d.generated || ""));
+  // Planned mornings only while the plan is in charge: with control off they are not what will happen.
+  const applied = (d.schedule || {}).basis === "plan";
+  const planned = ((applied && d.plan && d.plan.recovery) || []).filter((p) => p.start && p.deadline && p.start > (d.generated || ""));
   if (!done.length && !planned.length) return empty("No morning warm-ups logged yet.");
   const longest = Math.max(60, ...done.map((r) => r.minutes || 0));
   const hm = (s) => (s ? clock(stampMs(s)) : NONE);
   const rows = done.map((r) => {
     let late = "";
-    if (r.deadline && r.arrived) {
+    // On its own program the thermostat's step is the deadline: the minutes column is how late, and says it once.
+    if (r.ctl !== false && r.deadline && r.arrived) {
       const m = Math.round((stampMs(r.arrived) - stampMs(r.deadline)) / 60e3);
       late = m > 0 ? `${m} min late` : m < 0 ? `${-m} min early` : "on time";
     }
@@ -1747,8 +1751,11 @@ function recoveriesTable(d, short) {
       held.push(`<span>${dayLabel(p.start.slice(0, 10))}: holding ${setpoint(p.night_floor)} overnight, not ${setpoint(p.configured_night_floor)}, saves ${kwh(p.configured_energy_kwh - p.energy_kwh, 1)}</span>`);
     }
   }
+  const judged = planned.length || done.some((r) => r.ctl !== false);
+  const head = ["Day", "Started", ["Outdoor", "num wide"], ["Indoor", "num wide"], "Warm at", ["Minutes", "wrap"], "Deadline"];
+  const cut = (cells) => (judged ? cells : cells.slice(0, -1));
   return (
-    table(["Day", "Started", ["Outdoor", "num wide"], ["Indoor", "num wide"], "Warm at", ["Minutes", "wrap"], "Deadline"], rows) +
+    table(cut(head), rows.map((r) => (Array.isArray(r) ? cut(r) : { ...r, cells: cut(r.cells) }))) +
     (held.length || warm ? `<div class="statline">${warm ? `<span>${plural(warm, "other morning was", "other mornings were")} already warm</span>` : ""}${held.join("")}</div>` : "")
   );
 }
@@ -1893,7 +1900,7 @@ function recoveriesSummary(d) {
   if (!ran.length) return "";
   const warm = logged.length - ran.length;
   const lines = [`${plural(ran.length, "warm-up", "warm-ups")} in the last ${plural(logged.length, "morning", "mornings")}${warm ? `, the other ${warm} already warm` : ""}.`];
-  const timed = ran.filter((r) => r.deadline && r.arrived);
+  const timed = ran.filter((r) => r.ctl !== false && r.deadline && r.arrived);
   const late = timed.map((r) => Math.round((stampMs(r.arrived) - stampMs(r.deadline)) / 60e3)).filter((m) => m > 0);
   if (timed.length) lines.push(late.length ? `${late.length} of ${timed.length} late, by up to ${fmt(Math.max(...late), 0)} min.` : "All on time.");
   const took = ran.map((r) => num(r.minutes)).filter((m) => m != null);

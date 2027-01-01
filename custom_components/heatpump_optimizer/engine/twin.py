@@ -1508,13 +1508,15 @@ class HeatRunTracker:
 
 
 class StageClock:
-    """Minutes since a thermostat last had reason to start counting toward backup heat.
+    """Minutes since a thermostat last had reason to decide on backup heat.
 
     That is when the compressor began heating, when the heat setpoint rose, or
     when strips stopped with the compressor still running. One thermostat's
-    20 months: seven strip starts in ten came 30 minutes after one of these
-    and almost none later in the same run, however far short the house was
-    (docs/dev/house-physics.md).
+    20 months: seven strip starts in ten came 30 minutes after the compressor
+    began, almost none later in the same run however far short the house was,
+    and at once when the setpoint rose on a compressor already that far in
+    (docs/dev/house-physics.md). So a start kept with a few minutes here and a
+    long compressor run behind it came at a raised setpoint.
     """
 
     def __init__(self, minutes: float = 0.0, running: bool = False) -> None:

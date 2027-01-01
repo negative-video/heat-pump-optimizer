@@ -108,7 +108,7 @@ SETTLED_MIN = 120.0  # a run of unknown length has moved the air as far as it go
 #   reported: it is what the sensors will show.
 
 
-# A heat setpoint raised by this much asks for more heat: the count toward strips starts over.
+# A heat setpoint raised by this much asks for more heat: the thermostat decides on strips again.
 STAGE_SETPOINT_RISE_F = 0.5
 # How long after its count ends a thermostat that asks once is still deciding.
 STAGE_WINDOW_MIN = 10.0
@@ -235,8 +235,8 @@ class ThermalSimulator:
         # Compressor heating without a break, this call.
         heat_run_minutes = float(initial_run_minutes or 0.0) if heating_now else 0.0
         aux_on = bool(initial_strips_on) and heating_now  # strips latched on by the runtime rule
-        # The thermostat's count toward strips: from the compressor's start, a
-        # raised setpoint, or strips stopping (``twin.StageClock``).
+        # The thermostat's count toward strips: from the compressor's start or
+        # strips stopping. A raised setpoint asks again (``twin.StageClock``).
         staged_minutes = (
             heat_run_minutes if initial_staged_minutes is None or not heating_now else float(initial_staged_minutes)
         )
@@ -345,7 +345,11 @@ class ThermalSimulator:
                     # Same: Profile heating deltas already include drift.
                     rate = self._house.heating_delta(outdoor_temp, indoor_temp) + frost_adj
                     if staged_target is not None and target - staged_target >= STAGE_SETPOINT_RISE_F:
-                        staged_minutes = 0.0
+                        # A raised setpoint is a new question. A compressor
+                        # already past the runtime is asked now: the morning
+                        # step after an early start. One short of it is asked
+                        # when it gets there.
+                        staged_minutes = min(heat_run_minutes, float(aux_rule["runtime_min"])) if staged else 0.0
                     staged_target = target
                     if staged:
                         asks_once = bool(aux_rule.get("once"))

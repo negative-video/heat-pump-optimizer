@@ -195,10 +195,17 @@ Measured on 20 months of 5-minute rows (737 compressor heating runs, 220 strip
 runs), December 2026. The twin was running 13% more strip time than the house.
 
 - **It decides once, as a count ends.** The count starts when the compressor
-  starts, when the heat setpoint is raised, or when strips stop with the
-  compressor still running. 147 of 219 starts came in the one 5-minute row 30
-  to 35 minutes into that count. Counted from the compressor's start alone, 57
-  starts looked late: 25 of them were 30 minutes after a raised setpoint.
+  starts, or when strips stop with the compressor still running. 147 of 219
+  starts came in the one 5-minute row 30 to 35 minutes into that count.
+- **A raised setpoint asks again, at once.** With the compressor 45 minutes or
+  more into a run when the setpoint rose (the morning step after an early
+  start), 18 of 19 strip starts came in that same 5-minute row and none 30
+  minutes after it. With the compressor 5 to 25 minutes in, strips came 30
+  minutes after the compressor started, not after the step (7 of 7). The
+  simulator had restarted the count at the step, so on two live mornings at
+  24°F the forecast had strips half an hour late and half as long (January
+  2027). Over the 20 months the twin's strip time day by day came 3% closer
+  (24 days closer, 14 further) and the total did not move.
 - **At that moment it is nearly a rule.** Under 30°F and 1.5°F or more short,
   strips started about nine times in ten (119 of 129, seven of the misses in
   one fortnight). At 30 to 33°F about half the time, above 33
@@ -217,7 +224,7 @@ runs), December 2026. The twin was running 13% more strip time than the house.
   1.5°F short when the thermostat's own reading was not: mornings after a deep
   setback, when the rooms were 2 to 3°F under the thermostat. Moving the line
   to match would be tuning the rule to hide that.
-- **How to look:** count from each of the three restarts, then tabulate starts
+- **How to look:** count from each restart and each raised setpoint, then tabulate starts
   against rows at risk. A start rate per 5-minute row reads small: 2% a row is
   one start in four hours, 70% a row is every time.
 
